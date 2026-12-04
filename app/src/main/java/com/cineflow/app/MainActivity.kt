@@ -1,0 +1,572 @@
+package com.cineflow.app
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.cineflow.app.data.SupabaseManager
+import com.cineflow.app.data.local.AppDatabase
+import com.cineflow.app.data.local.DownloadStatus
+import com.cineflow.app.data.model.GroupedEpisode
+import com.cineflow.app.data.model.GroupedWork
+import com.cineflow.app.data.model.ResolvedLecteur
+import com.cineflow.app.data.model.StatutLecteur
+import com.cineflow.app.data.repository.SupabaseCatalogRepository
+import com.cineflow.app.extractor.WebViewStreamExtractor
+import com.cineflow.app.player.ExoPlayerActivity
+import com.cineflow.app.ui.screens.DownloadsScreen
+import com.cineflow.app.ui.screens.SeriesDetailScreen
+import com.cineflow.app.ui.screens.ServerSelectionScreen
+import com.cineflow.app.worker.DownloadQueueManager
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            CineFlowApp()
+        }
+    }
+}
+
+@Composable
+private fun CineFlowApp() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val repository = remember { SupabaseCatalogRepository() }
+    val extractor = remember { WebViewStreamExtractor(context) }
+    val downloadQueueManager = remember { DownloadQueueManager(context) }
+    val downloadDao = remember { AppDatabase.getDatabase(context).downloadDao() }
+
+    val downloads by downloadDao.getAllDownloads().collectAsState(initial = emptyList())
+    val downloadedKeys = remember(downloads) {
+        downloads.filter { it.status == DownloadStatus.COMPLETED.name }.map { it.id }.toSet()
+    }
+
+    var activeTab by remember { mutableStateOf("catalog") }
+    var catalog by remember { mutableStateOf<List<GroupedWork>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var catalogError by remember { mutableStateOf<String?>(null) }
+
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedTypeFilter by remember { mutableStateOf("tout") }
+
+    var selectedWork by remember { mutableStateOf<GroupedWork?>(null) }
+    var selectedEpisode by remember { mutableStateOf<GroupedEpisode?>(null) }
+    var isExtracting by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    var currentPlayingWork by remember { mutableStateOf<GroupedWork?>(null) }
+    var currentPlayingEpisode by remember { mutableStateOf<GroupedEpisode?>(null) }
+
+    lateinit var launchEpisodePlayback: (GroupedWork, GroupedEpisode, ResolvedLecteur) -> Unit
+
+    val playerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val work = currentPlayingWork ?: return@rememberLauncherForActivityResult
+            val currentEp = currentPlayingEpisode ?: return@rememberLauncherForActivityResult
+            val idx = work.episodes.indexOfFirst { it.key == currentEp.key }
+            val nextEp = work.episodes.getOrNull(idx + 1)
+            val nextLecteur = nextEp?.lecteurs?.firstOrNull { it.statut == StatutLecteur.ACTIF }
+                ?: nextEp?.lecteurs?.firstOrNull()
+            if (nextEp != null && nextLecteur != null) {
+                selectedEpisode = nextEp
+                launchEpisodePlayback(work, nextEp, nextLecteur)
+            }
+        }
+    }
+
+    launchEpisodePlayback = { work, episode, lecteur ->
+        scope.launch {
+            isExtracting = true
+            try {
+                val streamResult = extractor.extractWithFallback(episode, lecteur)
+                if (streamResult == null) {
+                    Toast.makeText(
+                        context,
+                        "Aucune source vidéo disponible pour cet épisode.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    currentPlayingWork = work
+                    currentPlayingEpisode = episode
+                    val hasNext = work.episodes.indexOfFirst { it.key == episode.key }
+                        .let { idx -> idx >= 0 && idx + 1 < work.episodes.size }
+
+                    val intent = Intent(context, ExoPlayerActivity::class.java).apply {
+                        putExtra("EXTRA_EPISODE_KEY", episode.key)
+                        putExtra("EXTRA_TITLE", "${work.titreSerie} • S${episode.saison} Ép.${episode.episode}")
+                        putExtra("EXTRA_VIDEO_URL", streamResult.streamUrl)
+                        putExtra("EXTRA_REFERER", streamResult.referer)
+                        putExtra("EXTRA_USER_AGENT", streamResult.userAgent)
+                        putExtra("EXTRA_ORIGIN", streamResult.origin)
+                        putExtra("EXTRA_HAS_NEXT", hasNext)
+                        putExtra("EXTRA_IS_OFFLINE", false)
+                    }
+                    playerLauncher.launch(intent)
+                }
+            } finally {
+                isExtracting = false
+            }
+        }
+    }
+
+    fun loadCatalog() {
+        if (!SupabaseManager.isConfigured) {
+            catalogError = "Connexion au catalogue non configurée (SUPABASE_URL / SUPABASE_ANON_KEY)."
+            return
+        }
+        scope.launch {
+            isLoading = true
+            catalogError = null
+            runCatching {
+                repository.fetchGroupedCatalog()
+            }.onSuccess { works ->
+                catalog = works
+            }.onFailure { err ->
+                catalogError = err.localizedMessage ?: "Impossible de charger le catalogue."
+            }
+            isLoading = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        loadCatalog()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    BackHandler(enabled = selectedEpisode != null || selectedWork != null) {
+        if (selectedEpisode != null) {
+            selectedEpisode = null
+        } else if (selectedWork != null) {
+            selectedWork = null
+        }
+    }
+
+    val darkColors = darkColorScheme(
+        primary = Color(0xFFDC2626),
+        background = Color(0xFF09090B),
+        surface = Color(0xFF18181B),
+        onPrimary = Color.White,
+        onBackground = Color.White,
+        onSurface = Color.White
+    )
+
+    MaterialTheme(colorScheme = darkColors) {
+        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF09090B))) {
+            val activeWork = selectedWork
+            val activeEpisode = selectedEpisode
+
+            when {
+                activeWork != null && activeEpisode != null -> {
+                    val seasonEpisodes = activeWork.episodes.filter { it.saison == activeEpisode.saison }
+                    ServerSelectionScreen(
+                        episode = activeEpisode,
+                        seasonEpisodes = seasonEpisodes,
+                        onBack = { selectedEpisode = null },
+                        onPlayStream = { lecteur ->
+                            launchEpisodePlayback(activeWork, activeEpisode, lecteur)
+                        },
+                        onDownloadEpisode = { lecteur ->
+                            downloadQueueManager.enqueueEpisode(activeWork, activeEpisode, lecteur)
+                            Toast.makeText(context, "Ajouté aux téléchargements", Toast.LENGTH_SHORT).show()
+                        },
+                        onBatchDownloadSeason = { episodes, lang ->
+                            downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang)
+                            Toast.makeText(context, "${episodes.size} épisodes ajoutés à la file", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }
+
+                activeWork != null -> {
+                    SeriesDetailScreen(
+                        work = activeWork,
+                        downloadedEpisodeKeys = downloadedKeys,
+                        onBack = { selectedWork = null },
+                        onSelectEpisode = { episode -> selectedEpisode = episode },
+                        onDownloadSeasonBatch = { _, episodes ->
+                            downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, null)
+                            Toast.makeText(context, "${episodes.size} épisodes ajoutés à la file", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }
+
+                else -> {
+                    Scaffold(
+                        containerColor = Color(0xFF09090B),
+                        bottomBar = {
+                            NavigationBar(containerColor = Color(0xFF121215)) {
+                                NavigationBarItem(
+                                    selected = activeTab == "catalog",
+                                    onClick = { activeTab = "catalog" },
+                                    icon = { Icon(Icons.Default.Movie, contentDescription = null) },
+                                    label = { Text("Catalogue") },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = Color(0xFFEF4444),
+                                        selectedTextColor = Color.White,
+                                        indicatorColor = Color(0xFF27272A)
+                                    )
+                                )
+                                NavigationBarItem(
+                                    selected = activeTab == "downloads",
+                                    onClick = { activeTab = "downloads" },
+                                    icon = {
+                                        BadgedBox(
+                                            badge = {
+                                                val activeDl = downloads.count {
+                                                    it.status == DownloadStatus.DOWNLOADING.name || it.status == DownloadStatus.QUEUED.name
+                                                }
+                                                if (activeDl > 0) {
+                                                    Badge { Text("$activeDl") }
+                                                }
+                                            }
+                                        ) {
+                                            Icon(Icons.Default.Download, contentDescription = null)
+                                        }
+                                    },
+                                    label = { Text("Téléchargements") },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = Color(0xFFEF4444),
+                                        selectedTextColor = Color.White,
+                                        indicatorColor = Color(0xFF27272A)
+                                    )
+                                )
+                            }
+                        }
+                    ) { innerPadding ->
+                        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                            if (activeTab == "downloads") {
+                                DownloadsScreen(
+                                    downloads = downloads,
+                                    onPlayOffline = { item ->
+                                        val intent = Intent(context, ExoPlayerActivity::class.java).apply {
+                                            putExtra("EXTRA_EPISODE_KEY", item.id)
+                                            putExtra("EXTRA_TITLE", "${item.title} • S${item.seasonNumber} Ép.${item.episodeNumber}")
+                                            putExtra("EXTRA_VIDEO_URL", item.streamUrl.ifBlank { item.localFilePath })
+                                            putExtra("EXTRA_REFERER", item.referer)
+                                            putExtra("EXTRA_USER_AGENT", item.userAgent.ifBlank { "CineFlow-Android/1.0" })
+                                            putExtra("EXTRA_ORIGIN", item.origin)
+                                            putExtra("EXTRA_HAS_NEXT", false)
+                                            putExtra("EXTRA_IS_OFFLINE", true)
+                                        }
+                                        context.startActivity(intent)
+                                    },
+                                    onPause = { downloadQueueManager.pauseDownload(it) },
+                                    onResume = { downloadQueueManager.resumeDownload(it) },
+                                    onDelete = { downloadQueueManager.deleteDownload(it) }
+                                )
+                            } else {
+                                val filteredCatalog = remember(catalog, searchQuery, selectedTypeFilter) {
+                                    val bySearch = repository.smartSearch(catalog, searchQuery)
+                                    if (selectedTypeFilter == "tout") bySearch
+                                    else bySearch.filter { it.type.equals(selectedTypeFilter, ignoreCase = true) }
+                                }
+
+                                CatalogHomeContent(
+                                    works = filteredCatalog,
+                                    isLoading = isLoading,
+                                    error = catalogError,
+                                    searchQuery = searchQuery,
+                                    onSearchChange = { searchQuery = it },
+                                    selectedType = selectedTypeFilter,
+                                    onTypeSelect = { selectedTypeFilter = it },
+                                    onRetry = { loadCatalog() },
+                                    onWorkClick = { selectedWork = it }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isExtracting) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xAA000000)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        color = Color(0xFF18181B),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.border(1.dp, Color(0xFF27272A), RoundedCornerShape(16.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CircularProgressIndicator(color = Color(0xFFDC2626))
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = "Préparation de la lecture…",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CatalogHomeContent(
+    works: List<GroupedWork>,
+    isLoading: Boolean,
+    error: String?,
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
+    selectedType: String,
+    onTypeSelect: (String) -> Unit,
+    onRetry: () -> Unit,
+    onWorkClick: (GroupedWork) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "CineFlow",
+                color = Color.White,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Black
+            )
+            IconButton(onClick = onRetry) {
+                Icon(Icons.Default.Refresh, contentDescription = "Actualiser", tint = Color(0xFFA1A1AA))
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchChange,
+            placeholder = { Text("Rechercher un film, une série, un animé…") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Color(0xFFDC2626),
+                unfocusedBorderColor = Color(0xFF27272A),
+                focusedContainerColor = Color(0xFF18181B),
+                unfocusedContainerColor = Color(0xFF18181B)
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        val filters = listOf("tout" to "Tout", "film" to "Films", "serie" to "Séries", "anime" to "Animés")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(filters) { (key, label) ->
+                FilterChip(
+                    selected = selectedType == key,
+                    onClick = { onTypeSelect(key) },
+                    label = { Text(label, fontWeight = FontWeight.SemiBold) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Color(0xFFDC2626),
+                        selectedLabelColor = Color.White,
+                        containerColor = Color(0xFF18181B),
+                        labelColor = Color(0xFFA1A1AA)
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        when {
+            isLoading -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color(0xFFDC2626))
+                }
+            }
+
+            error != null -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(20.dp)
+                    ) {
+                        Text(
+                            text = error,
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 14.sp
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = onRetry,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                        ) {
+                            Text("Réessayer")
+                        }
+                    }
+                }
+            }
+
+            works.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Aucun titre trouvé.",
+                        color = Color(0xFFA1A1AA),
+                        fontSize = 14.sp
+                    )
+                }
+            }
+
+            else -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 112.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    items(works, key = { it.id }) { work ->
+                        WorkPosterCard(work = work, onClick = { onWorkClick(work) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkPosterCard(
+    work: GroupedWork,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF18181B))
+                .border(1.dp, Color(0xFF27272A), RoundedCornerShape(14.dp))
+        ) {
+            if (work.posterUrl.isNotBlank()) {
+                AsyncImage(
+                    model = work.posterUrl,
+                    contentDescription = work.titreSerie,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = work.titreSerie.take(2).uppercase(),
+                        color = Color(0xFF71717A),
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+
+            if (work.rating > 0.0) {
+                Surface(
+                    color = Color(0xCC09090B),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = null,
+                            tint = Color(0xFFFBBF24),
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "${work.rating}",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = work.titreSerie,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = "${work.releaseYear} • ${work.episodes.size} ép.",
+            color = Color(0xFF71717A),
+            fontSize = 11.sp,
+            maxLines = 1
+        )
+    }
+}

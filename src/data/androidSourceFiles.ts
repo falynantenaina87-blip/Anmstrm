@@ -1095,14 +1095,16 @@ END $$;
 import com.cineflow.app.BuildConfig
 import io.github.jan.tennert.supabase.createSupabaseClient
 import io.github.jan.tennert.supabase.postgrest.Postgrest
-import io.github.jan.tennert.supabase.gotrue.GoTrue
 
 object SupabaseManager {
     val tmdbApiKey: String
         get() = BuildConfig.TMDB_API_KEY
 
+    val isConfigured: Boolean
+        get() = BuildConfig.SUPABASE_URL.isNotBlank() && BuildConfig.SUPABASE_ANON_KEY.isNotBlank()
+
     val client by lazy {
-        require(BuildConfig.SUPABASE_URL.isNotBlank() && BuildConfig.SUPABASE_ANON_KEY.isNotBlank()) {
+        require(isConfigured) {
             "SUPABASE_URL et SUPABASE_ANON_KEY doivent être définis dans local.properties ou les variables d'environnement."
         }
         createSupabaseClient(
@@ -1110,7 +1112,6 @@ object SupabaseManager {
             supabaseKey = BuildConfig.SUPABASE_ANON_KEY
         ) {
             install(Postgrest)
-            install(GoTrue)
         }
     }
 }
@@ -2210,10 +2211,10 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-val quoteChar = '"'
 fun readConfigLiteral(key: String): String {
-    val value = (localProperties.getProperty(key) ?: System.getenv(key) ?: "").trim()
-    return "\$quoteChar\$value\$quoteChar"
+    val raw = (localProperties.getProperty(key) ?: System.getenv(key) ?: "").trim()
+    val escaped = raw.replace("\\\\", "\\\\\\\\").replace("\\"", "\\\\\\"")
+    return "\\"\$escaped\\""
 }
 
 fun readSigningValue(propKey: String, envKey: String): String? {
@@ -2290,7 +2291,6 @@ dependencies {
 
     implementation(platform(libs.supabase.bom))
     implementation(libs.supabase.postgrest)
-    implementation(libs.supabase.gotrue)
     implementation(libs.ktor.client.android)
     implementation(libs.ktor.client.cio)
     implementation(libs.kotlinx.serialization.json)
@@ -2381,7 +2381,6 @@ androidx-navigation-compose = { group = "androidx.navigation", name = "navigatio
 
 supabase-bom = { group = "io.github.jan-tennert.supabase", name = "bom", version.ref = "supabase" }
 supabase-postgrest = { group = "io.github.jan-tennert.supabase", name = "postgrest-kt" }
-supabase-gotrue = { group = "io.github.jan-tennert.supabase", name = "auth-kt" }
 ktor-client-android = { group = "io.ktor", name = "ktor-client-android", version.ref = "ktor" }
 ktor-client-cio = { group = "io.ktor", name = "ktor-client-cio", version.ref = "ktor" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serializationJson" }
@@ -2467,22 +2466,25 @@ on:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
-          cache: gradle
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
 
       - name: Prepare local.properties from GitHub Secrets
         env:
@@ -2501,7 +2503,13 @@ jobs:
           SUPABASE_URL: \${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: \${{ secrets.SUPABASE_ANON_KEY }}
           TMDB_API_KEY: \${{ secrets.TMDB_API_KEY }}
-        run: ./gradlew assembleDebug
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug
+          else
+            gradle assembleDebug
+          fi
 
       - name: Build Signed Release APK (if keystore secret is set)
         env:
@@ -2516,7 +2524,11 @@ jobs:
           if [ -n "\$ANDROID_KEYSTORE_BASE64" ]; then
             echo "\$ANDROID_KEYSTORE_BASE64" | base64 --decode > app/release.keystore
             export ANDROID_KEYSTORE_PATH="app/release.keystore"
-            ./gradlew assembleRelease
+            if [ -f ./gradlew ]; then
+              ./gradlew assembleRelease
+            else
+              gradle assembleRelease
+            fi
           else
             echo "No release keystore configured; skipping assembleRelease."
           fi
