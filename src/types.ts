@@ -1,0 +1,128 @@
+export type WorkType = 'film' | 'serie' | 'anime';
+
+export type ServerStatus = 'actif' | 'mort';
+
+export type LanguageCode = 'VF' | 'MULTI' | 'VFF' | 'VFQ' | 'VOSTFR' | 'VO' | 'Inconnue';
+
+/**
+ * Représente une ligne brute de la table `public.films` dans Supabase.
+ * Plusieurs lignes peuvent exister pour le même épisode (ex: une ligne VF et une ligne VOSTFR).
+ */
+export interface RawFilmRow {
+  id: string;
+  titre_serie?: string | null;
+  titre?: string | null;
+  original_title?: string | null;
+  type?: string | null;
+  saison?: number | null;
+  episode?: number | null;
+  cle_tri?: number | null;
+  langue?: string | null;
+  poster_url?: string | null;
+  backdrop_url?: string | null;
+  synopsis?: string | null;
+  release_year?: number | null;
+  rating?: number | null;
+  genres?: string[] | string | null;
+  duration?: string | null;
+  tmdb_id?: number | null;
+  created_at?: string | null;
+}
+
+/**
+ * Représente une ligne brute de la table `public.lecteurs` dans Supabase.
+ */
+export interface RawLecteurRow {
+  id: string;
+  film_id: string;
+  nom_serveur?: string | null;
+  url_iframe: string;
+  langue?: string | null;
+  statut?: string | null;
+  qualite?: string | null;
+}
+
+/**
+ * Lecteur fusionné et enrichi avec sa langue normalisée.
+ */
+export interface MergedLecteur {
+  id: string;
+  film_id: string;
+  nom_serveur: string;
+  url_iframe: string;
+  langue: LanguageCode;
+  statut: ServerStatus;
+  qualite: string;
+}
+
+/**
+ * Un épisode unique obtenu après regroupement par (titre_serie + saison + episode)
+ * et fusion de tous les lecteurs de ses différentes fiches VF/VOSTFR.
+ */
+export interface GroupedEpisode {
+  key: string;
+  titre_serie: string;
+  saison: number;
+  episode: number;
+  cle_tri: number;
+  episode_title: string;
+  synopsis: string;
+  duration: string;
+  languages: LanguageCode[];
+  lecteurs: MergedLecteur[];
+  sourceFilmIds: string[];
+}
+
+/**
+ * Une œuvre complète regroupée pour le catalogue et l'écran de détail.
+ */
+export interface GroupedWork {
+  id: string;
+  titre_serie: string;
+  original_title?: string;
+  type: WorkType;
+  poster_url: string;
+  backdrop_url: string;
+  synopsis: string;
+  release_year: number;
+  rating: number;
+  genres: string[];
+  duration?: string;
+  tmdb_id?: number;
+  seasons: number[];
+  episodes: GroupedEpisode[];
+  availableLanguages: LanguageCode[];
+}
+
+export interface DownloadItem {
+  id: string;
+  workId: string;
+  title: string;
+  episodeTitle?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  language?: LanguageCode;
+  serverName?: string;
+  posterUrl: string;
+  progress: number; // 0 to 100
+  status: 'downloading' | 'queued' | 'completed' | 'paused' | 'error';
+  fileSize: string;
+  localPath?: string;
+  streamUrl?: string;
+  downloadDate: number | string;
+}
+
+export interface PlaybackProgress {
+  episodeKey: string;
+  positionSec: number;
+  durationSec: number;
+  updatedAt: number;
+}
+
+export interface AndroidFile {
+  path: string;
+  name: string;
+  category: 'Gradle' | 'SQL' | 'Data' | 'Extractor' | 'Player' | 'UI' | 'CI/CD' | 'Config';
+  language: string;
+  content: string;
+}

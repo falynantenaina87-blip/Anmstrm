@@ -1,0 +1,114 @@
+import { DownloadItem, GroupedEpisode, MergedLecteur } from '../types';
+import { getLanguagePriority } from './catalogLogic';
+
+/**
+ * Construit la chaîne de bascule automatique (failover) pour un épisode :
+ * 1. Le lecteur sélectionné en premier (s'il est actif)
+ * 2. Les autres lecteurs actifs de la MÊME langue
+ * 3. Les autres lecteurs actifs triés par priorité de langue puis nom_serveur
+ */
+export function resolveFallbackChain(
+  episode: GroupedEpisode,
+  primaryLecteur: MergedLecteur
+): MergedLecteur[] {
+  const activeLecteurs = episode.lecteurs.filter(l => l.statut === 'actif');
+  const others = activeLecteurs.filter(l => l.id !== primaryLecteur.id);
+
+  const sameLanguage = others.filter(l => l.langue === primaryLecteur.langue);
+  const otherLanguages = others
+    .filter(l => l.langue !== primaryLecteur.langue)
+    .sort((a, b) => {
+      const langDiff = getLanguagePriority(a.langue) - getLanguagePriority(b.langue);
+      if (langDiff !== 0) return langDiff;
+      return a.nom_serveur.localeCompare(b.nom_serveur, 'fr', { sensitivity: 'base' });
+    });
+
+  const chain: MergedLecteur[] = [];
+  if (primaryLecteur.statut === 'actif') {
+    chain.push(primaryLecteur);
+  }
+  chain.push(...sameLanguage, ...otherLanguages);
+  return chain;
+}
+
+/**
+ * Fait progresser la file d'attente de téléchargements en respectant
+ * la limite stricte de téléchargements simultanés (par défaut 2 max).
+ */
+export function advanceDownloadQueue(
+  items: DownloadItem[],
+  maxConcurrent: number = 2,
+  progressStep: number = 25
+): DownloadItem[] {
+  let activeCount = items.filter(item => item.status === 'downloading').length;
+
+  // 1. Avancer les téléchargements actifs
+  const updated = items.map(item => {
+    if (item.status !== 'downloading') return item;
+    const nextProgress = Math.min(100, item.progress + progressStep);
+    if (nextProgress >= 100) {
+      activeCount = Math.max(0, activeCount - 1);
+      return {
+        ...item,
+        progress: 100,
+        status: 'completed' as const
+      };
+    }
+    return {
+      ...item,
+      progress: nextProgress
+    };
+  });
+
+  // 2. Promouvoir les éléments 'queued' jusqu'à atteindre maxConcurrent
+  return updated.map(item => {
+    if (item.status === 'queued' && activeCount < maxConcurrent) {
+      activeCount++;
+      return {
+        ...item,
+        status: 'downloading' as const,
+        progress: Math.max(5, item.progress)
+      };
+    }
+    return item;
+  });
+}
+
+export function togglePauseResumeDownload(
+  items: DownloadItem[],
+  id: string,
+  maxConcurrent: number = 2
+): DownloadItem[] {
+  const activeCount = items.filter(i => i.status === 'downloading' && i.id !== id).length;
+
+  return items.map(item => {
+    if (item.id !== id) return item;
+    if (item.status === 'downloading' || item.status === 'queued') {
+      return { ...item, status: 'paused' as const };
+    }
+    if (item.status === 'paused' || item.status === 'error') {
+      return {
+        ...item,
+        status: activeCount < maxConcurrent ? ('downloading' as const) : ('queued' as const)
+      };
+    }
+    return item;
+  });
+}
+
+export function shouldOfferResume(positionSec: number, durationSec: number): boolean {
+  if (!Number.isFinite(positionSec) || !Number.isFinite(durationSec) || durationSec <= 0) {
+    return false;
+  }
+  return positionSec >= 5 && positionSec < durationSec - 10;
+}
+
+export function formatPlaybackTime(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  if (hrs > 0) return `${hrs}:${pad(mins)}:${pad(secs)}`;
+  return `${mins}:${pad(secs)}`;
+}

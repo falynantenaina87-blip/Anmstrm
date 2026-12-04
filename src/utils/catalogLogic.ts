@@ -1,0 +1,324 @@
+import {
+  RawFilmRow,
+  RawLecteurRow,
+  MergedLecteur,
+  GroupedEpisode,
+  GroupedWork,
+  LanguageCode,
+  WorkType,
+  ServerStatus
+} from '../types';
+
+const LANGUAGE_ORDER: Record<LanguageCode, number> = {
+  VF: 0,
+  MULTI: 1,
+  VFF: 2,
+  VFQ: 3,
+  VOSTFR: 4,
+  VO: 5,
+  Inconnue: 6
+};
+
+export function normalizeLanguage(raw?: string | null): LanguageCode {
+  if (!raw) return 'Inconnue';
+  const upper = raw.trim().toUpperCase();
+  if (upper === 'VF' || upper === 'FR' || upper === 'FRENCH') return 'VF';
+  if (upper === 'MULTI') return 'MULTI';
+  if (upper === 'VFF' || upper === 'TRUEFRENCH') return 'VFF';
+  if (upper === 'VFQ') return 'VFQ';
+  if (upper === 'VOSTFR' || upper === 'SUBFRENCH') return 'VOSTFR';
+  if (upper === 'VO' || upper === 'ENG' || upper === 'RAW') return 'VO';
+  return 'Inconnue';
+}
+
+export function getLanguagePriority(lang: LanguageCode): number {
+  return LANGUAGE_ORDER[lang] ?? 6;
+}
+
+function normalizeWorkType(raw?: string | null): WorkType {
+  const clean = (raw || '').trim().toLowerCase();
+  if (clean === 'film' || clean === 'movie') return 'film';
+  if (clean === 'anime' || clean === 'animé') return 'anime';
+  return 'serie';
+}
+
+function normalizeServerStatus(raw?: string | null): ServerStatus {
+  return (raw || '').trim().toLowerCase() === 'actif' ? 'actif' : 'mort';
+}
+
+function normalizeGenres(raw?: string[] | string | null): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map(g => g.trim()).filter(Boolean);
+  }
+  if (typeof raw === 'string') {
+    return raw
+      .split(',')
+      .map(g => g.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+/**
+ * Tri strict des lecteurs d'un épisode :
+ * 1. Statut : 'actif' avant 'mort'
+ * 2. Langue : VF > MULTI > VFF > VFQ > VOSTFR > VO > Inconnue
+ * 3. Nom du serveur : ordre alphabétique (nom_serveur ASC)
+ */
+export function sortLecteurs(lecteurs: MergedLecteur[]): MergedLecteur[] {
+  return [...lecteurs].sort((a, b) => {
+    const aActif = a.statut.toLowerCase() === 'actif' ? 0 : 1;
+    const bActif = b.statut.toLowerCase() === 'actif' ? 0 : 1;
+    if (aActif !== bActif) return aActif - bActif;
+
+    const langDiff = getLanguagePriority(a.langue) - getLanguagePriority(b.langue);
+    if (langDiff !== 0) return langDiff;
+
+    return a.nom_serveur.localeCompare(b.nom_serveur, 'fr', { sensitivity: 'base' });
+  });
+}
+
+/**
+ * Tri strict des épisodes :
+ * saison ASC -> episode ASC -> cle_tri ASC
+ */
+export function sortEpisodes(episodes: GroupedEpisode[]): GroupedEpisode[] {
+  return [...episodes].sort((a, b) => {
+    if (a.saison !== b.saison) return a.saison - b.saison;
+    if (a.episode !== b.episode) return a.episode - b.episode;
+    return a.cle_tri - b.cle_tri;
+  });
+}
+
+/**
+ * Regroupe les lignes brutes de `public.films` par `titre_serie + saison + episode`
+ * afin de fusionner les lecteurs de différentes fiches (ex: VF + VOSTFR) dans un seul épisode,
+ * puis regroupe les épisodes par `titre_serie` pour construire le catalogue.
+ */
+export function groupSupabaseCatalog(
+  filmRows: RawFilmRow[],
+  lecteurRows: RawLecteurRow[]
+): GroupedWork[] {
+  const lecteursByFilmId = new Map<string, RawLecteurRow[]>();
+  for (const row of lecteurRows) {
+    if (!row.film_id || !row.url_iframe) continue;
+    const existing = lecteursByFilmId.get(row.film_id) || [];
+    existing.push(row);
+    lecteursByFilmId.set(row.film_id, existing);
+  }
+
+  const worksMap = new Map<string, {
+    meta: {
+      titre_serie: string;
+      original_title?: string;
+      type: WorkType;
+      poster_url: string;
+      backdrop_url: string;
+      synopsis: string;
+      release_year: number;
+      rating: number;
+      genres: string[];
+      duration?: string;
+      tmdb_id?: number;
+    };
+    episodesMap: Map<string, {
+      titre_serie: string;
+      saison: number;
+      episode: number;
+      cle_tri: number;
+      episode_title: string;
+      synopsis: string;
+      duration: string;
+      lecteurs: MergedLecteur[];
+      sourceFilmIds: Set<string>;
+      languages: Set<LanguageCode>;
+    }>;
+  }>();
+
+  for (const film of filmRows) {
+    const rawSeriesTitle = (film.titre_serie || film.titre || 'Œuvre sans titre').trim();
+    const seriesKey = rawSeriesTitle.toLowerCase();
+    const workType = normalizeWorkType(film.type);
+    const saisonNum = typeof film.saison === 'number' && film.saison > 0 ? film.saison : 1;
+    const episodeNum = typeof film.episode === 'number' && film.episode > 0 ? film.episode : 1;
+    const ratingVal = typeof film.rating === 'number' && Number.isFinite(film.rating) ? film.rating : 0;
+    const yearVal = typeof film.release_year === 'number' && film.release_year > 0
+      ? film.release_year
+      : new Date().getFullYear();
+    const genresList = normalizeGenres(film.genres);
+    const posterUrl = (film.poster_url || '').trim();
+    const backdropUrl = (film.backdrop_url || film.poster_url || '').trim();
+    const synopsisText = (film.synopsis || '').trim();
+
+    if (!worksMap.has(seriesKey)) {
+      worksMap.set(seriesKey, {
+        meta: {
+          titre_serie: rawSeriesTitle,
+          original_title: film.original_title || undefined,
+          type: workType,
+          poster_url: posterUrl,
+          backdrop_url: backdropUrl,
+          synopsis: synopsisText,
+          release_year: yearVal,
+          rating: ratingVal,
+          genres: genresList,
+          duration: film.duration || undefined,
+          tmdb_id: film.tmdb_id ?? undefined
+        },
+        episodesMap: new Map()
+      });
+    }
+
+    const workEntry = worksMap.get(seriesKey)!;
+    if (ratingVal >= workEntry.meta.rating) {
+      workEntry.meta = {
+        ...workEntry.meta,
+        rating: ratingVal,
+        backdrop_url: backdropUrl || workEntry.meta.backdrop_url,
+        poster_url: posterUrl || workEntry.meta.poster_url,
+        synopsis: workEntry.meta.synopsis || synopsisText,
+        genres: workEntry.meta.genres.length > 0 ? workEntry.meta.genres : genresList,
+        tmdb_id: workEntry.meta.tmdb_id ?? (film.tmdb_id ?? undefined)
+      };
+    }
+
+    const epKey = `${seriesKey}::S${saisonNum}E${episodeNum}`;
+    if (!workEntry.episodesMap.has(epKey)) {
+      workEntry.episodesMap.set(epKey, {
+        titre_serie: rawSeriesTitle,
+        saison: saisonNum,
+        episode: episodeNum,
+        cle_tri: film.cle_tri ?? (saisonNum * 10000 + episodeNum),
+        episode_title: (film.titre || '').trim() || (workType === 'film' ? 'Film Complet' : `Épisode ${episodeNum}`),
+        synopsis: synopsisText,
+        duration: (film.duration || '').trim() || (workType === 'film' ? 'Film' : '24 min'),
+        lecteurs: [],
+        sourceFilmIds: new Set(),
+        languages: new Set()
+      });
+    }
+
+    const epEntry = workEntry.episodesMap.get(epKey)!;
+    epEntry.sourceFilmIds.add(film.id);
+
+    const rowLang = normalizeLanguage(film.langue);
+    if (rowLang !== 'Inconnue') {
+      epEntry.languages.add(rowLang);
+    }
+
+    const attachedLecteurs = lecteursByFilmId.get(film.id) || [];
+    for (const l of attachedLecteurs) {
+      const resolvedLang = normalizeLanguage(l.langue || film.langue);
+      if (resolvedLang !== 'Inconnue') {
+        epEntry.languages.add(resolvedLang);
+      }
+      epEntry.lecteurs.push({
+        id: l.id,
+        film_id: l.film_id,
+        nom_serveur: (l.nom_serveur || 'Serveur').trim(),
+        url_iframe: l.url_iframe.trim(),
+        langue: resolvedLang,
+        statut: normalizeServerStatus(l.statut),
+        qualite: (l.qualite || 'HD').trim()
+      });
+    }
+  }
+
+  const works: GroupedWork[] = [];
+  for (const [seriesKey, entry] of worksMap.entries()) {
+    const episodes: GroupedEpisode[] = [];
+    const workLanguages = new Set<LanguageCode>();
+    const seasonsSet = new Set<number>();
+
+    for (const [epKey, ep] of entry.episodesMap.entries()) {
+      const sortedLecteurs = sortLecteurs(ep.lecteurs);
+      const sortedLanguages = Array.from(ep.languages).sort(
+        (a, b) => getLanguagePriority(a) - getLanguagePriority(b)
+      );
+      sortedLanguages.forEach(l => workLanguages.add(l));
+      seasonsSet.add(ep.saison);
+
+      episodes.push({
+        key: epKey,
+        titre_serie: ep.titre_serie,
+        saison: ep.saison,
+        episode: ep.episode,
+        cle_tri: ep.cle_tri,
+        episode_title: ep.episode_title,
+        synopsis: ep.synopsis || entry.meta.synopsis,
+        duration: ep.duration,
+        languages: sortedLanguages,
+        lecteurs: sortedLecteurs,
+        sourceFilmIds: Array.from(ep.sourceFilmIds)
+      });
+    }
+
+    const sortedEpisodes = sortEpisodes(episodes);
+    const sortedSeasons = Array.from(seasonsSet).sort((a, b) => a - b);
+    const sortedWorkLangs = Array.from(workLanguages).sort(
+      (a, b) => getLanguagePriority(a) - getLanguagePriority(b)
+    );
+
+    works.push({
+      id: `work-${seriesKey.replace(/[^a-z0-9]+/g, '-')}`,
+      titre_serie: entry.meta.titre_serie,
+      original_title: entry.meta.original_title,
+      type: entry.meta.type,
+      poster_url: entry.meta.poster_url,
+      backdrop_url: entry.meta.backdrop_url,
+      synopsis: entry.meta.synopsis,
+      release_year: entry.meta.release_year,
+      rating: entry.meta.rating,
+      genres: entry.meta.genres,
+      duration: entry.meta.duration,
+      tmdb_id: entry.meta.tmdb_id,
+      seasons: sortedSeasons,
+      episodes: sortedEpisodes,
+      availableLanguages: sortedWorkLangs
+    });
+  }
+
+  return works;
+}
+
+/**
+ * Recherche intelligente avec classement par pertinence :
+ * 1. Correspondance exacte du titre
+ * 2. Le titre commence par la requête
+ * 3. Un mot du titre commence par la requête
+ * 4. Contient la requête dans le titre ou titre original
+ * 5. Contient la requête dans les genres ou le synopsis
+ */
+export function smartSearchWorks(works: GroupedWork[], rawQuery: string): GroupedWork[] {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return works;
+
+  const getScore = (work: GroupedWork): number => {
+    const title = (work.titre_serie || '').toLowerCase();
+    const orig = (work.original_title || '').toLowerCase();
+
+    if (title === query || orig === query) return 100;
+    if (title.startsWith(query) || orig.startsWith(query)) return 80;
+
+    const words = `${title} ${orig}`.split(/[\s:,\-!?]+/);
+    if (words.some(w => w.startsWith(query))) return 60;
+
+    if (title.includes(query) || orig.includes(query)) return 40;
+    if ((work.genres || []).some(g => g.toLowerCase().includes(query))) return 20;
+    if ((work.synopsis || '').toLowerCase().includes(query)) return 10;
+
+    return 0;
+  };
+
+  return works
+    .map(work => ({ work, score: getScore(work) }))
+    .filter(item => item.score > 0)
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (a.work.titre_serie.length !== b.work.titre_serie.length) {
+        return a.work.titre_serie.length - b.work.titre_serie.length;
+      }
+      return b.work.rating - a.work.rating;
+    })
+    .map(item => item.work);
+}
