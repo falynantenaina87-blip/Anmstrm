@@ -2356,7 +2356,7 @@ include(":app")
 agp = "8.7.2"
 kotlin = "2.0.21"
 ksp = "2.0.21-1.0.27"
-coreKtx = "1.15.0"
+coreKtx = "1.13.1"
 lifecycleRuntimeKtx = "2.8.7"
 activityCompose = "1.9.3"
 composeBom = "2024.11.00"
@@ -2365,8 +2365,8 @@ supabase = "3.0.2"
 ktor = "3.0.1"
 serializationJson = "1.7.3"
 room = "2.6.1"
-work = "2.10.0"
-media3 = "1.5.0"
+work = "2.9.1"
+media3 = "1.4.1"
 coil = "2.7.0"
 
 [libraries]
@@ -2423,6 +2423,7 @@ ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
         android:allowBackup="true"
         android:label="@string/app_name"
         android:supportsRtl="true"
+        android:theme="@style/Theme.CineFlow"
         android:usesCleartextTraffic="true">
 
         <activity
@@ -2439,7 +2440,8 @@ ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
             android:name=".player.ExoPlayerActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false"
-            android:screenOrientation="sensorLandscape" />
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.CineFlow" />
 
         <service
             android:name=".worker.CineFlowDownloadService"
@@ -2481,6 +2483,14 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Platform 35 & Accept Licenses
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -2493,6 +2503,9 @@ jobs:
           TMDB_API_KEY: \${{ secrets.TMDB_API_KEY }}
         run: |
           {
+            if [ -n "\$ANDROID_HOME" ]; then
+              echo "sdk.dir=\${ANDROID_HOME}"
+            fi
             echo "SUPABASE_URL=\${SUPABASE_URL}"
             echo "SUPABASE_ANON_KEY=\${SUPABASE_ANON_KEY}"
             echo "TMDB_API_KEY=\${TMDB_API_KEY}"
@@ -2506,9 +2519,9 @@ jobs:
         run: |
           if [ -f ./gradlew ]; then
             chmod +x gradlew
-            ./gradlew assembleDebug
+            ./gradlew assembleDebug --stacktrace
           else
-            gradle assembleDebug
+            gradle assembleDebug --stacktrace
           fi
 
       - name: Build Signed Release APK (if keystore secret is set)
@@ -2525,9 +2538,9 @@ jobs:
             echo "\$ANDROID_KEYSTORE_BASE64" | base64 --decode > app/release.keystore
             export ANDROID_KEYSTORE_PATH="app/release.keystore"
             if [ -f ./gradlew ]; then
-              ./gradlew assembleRelease
+              ./gradlew assembleRelease --stacktrace
             else
-              gradle assembleRelease
+              gradle assembleRelease --stacktrace
             fi
           else
             echo "No release keystore configured; skipping assembleRelease."

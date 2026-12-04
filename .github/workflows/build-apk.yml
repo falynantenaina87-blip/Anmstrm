@@ -20,6 +20,14 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Platform 35 & Accept Licenses
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -32,6 +40,9 @@ jobs:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
         run: |
           {
+            if [ -n "$ANDROID_HOME" ]; then
+              echo "sdk.dir=${ANDROID_HOME}"
+            fi
             echo "SUPABASE_URL=${SUPABASE_URL}"
             echo "SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}"
             echo "TMDB_API_KEY=${TMDB_API_KEY}"
@@ -45,9 +56,9 @@ jobs:
         run: |
           if [ -f ./gradlew ]; then
             chmod +x gradlew
-            ./gradlew assembleDebug
+            ./gradlew assembleDebug --stacktrace
           else
-            gradle assembleDebug
+            gradle assembleDebug --stacktrace
           fi
 
       - name: Build Signed Release APK (if keystore secret is set)
@@ -64,9 +75,9 @@ jobs:
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app/release.keystore
             export ANDROID_KEYSTORE_PATH="app/release.keystore"
             if [ -f ./gradlew ]; then
-              ./gradlew assembleRelease
+              ./gradlew assembleRelease --stacktrace
             else
-              gradle assembleRelease
+              gradle assembleRelease --stacktrace
             fi
           else
             echo "No release keystore configured; skipping assembleRelease."
