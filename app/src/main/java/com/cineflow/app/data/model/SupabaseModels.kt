@@ -268,7 +268,50 @@ data class GroupedWork(
     val seasons: List<Int>,
     val episodes: List<GroupedEpisode>,
     val hasExplicitYear: Boolean = false
-)
+) {
+    fun toCachedEntity(): com.cineflow.app.data.local.CachedWorkEntity {
+        return com.cineflow.app.data.local.CachedWorkEntity(
+            id = id,
+            mediaType = type,
+            titreSerie = titreSerie,
+            originalTitle = originalTitle.orEmpty(),
+            posterUrl = posterUrl,
+            backdropUrl = backdropUrl,
+            synopsis = synopsis,
+            releaseYear = releaseYear,
+            rating = rating,
+            genres = genres.joinToString(","),
+            duration = duration.orEmpty(),
+            tmdbId = tmdbId,
+            totalEpisodes = episodes.size,
+            seasonsCount = seasons.size.coerceAtLeast(1),
+            cleTri = episodes.firstOrNull()?.cleTri.orEmpty(),
+            hasExplicitYear = hasExplicitYear
+        )
+    }
+}
+
+fun com.cineflow.app.data.local.CachedWorkEntity.toGroupedWork(): GroupedWork {
+    val genreList = if (genres.isBlank()) emptyList() else genres.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    val seasonList = (1..seasonsCount.coerceAtLeast(1)).toList()
+    return GroupedWork(
+        id = id,
+        titreSerie = titreSerie,
+        originalTitle = originalTitle.takeIf { it.isNotBlank() },
+        type = mediaType,
+        posterUrl = posterUrl,
+        backdropUrl = backdropUrl,
+        synopsis = synopsis,
+        releaseYear = releaseYear,
+        rating = rating,
+        genres = genreList,
+        duration = duration.takeIf { it.isNotBlank() },
+        tmdbId = tmdbId,
+        seasons = seasonList,
+        episodes = emptyList(),
+        hasExplicitYear = hasExplicitYear
+    )
+}
 
 enum class ServiceStatus {
     CHECKING,

@@ -1,6 +1,8 @@
 package com.cineflow.app.data.repository
 
+import android.content.Context
 import com.cineflow.app.data.SupabaseManager
+import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -146,41 +148,54 @@ class SupabaseCatalogRepository {
         }
     }
 
+    companion object {
+        private const val FILM_SELECT_FIELDS = "id,media_type,titre,titre_serie,saison,episode,code_episode,annee,cle_tri,tmdb_id,slug"
+    }
+
     /**
      * Charge une tranche par `media_type` triée par `cle_tri ASC` sans télécharger `lecteurs` au démarrage.
+     * Tente d'abord la vue optimisée `catalogue_series` si créée dans Supabase, sinon bascule sur `films`.
      */
     suspend fun fetchCatalogPageForType(
         mediaType: String,
         offset: Int = 0,
-        pageSize: Int = 400
+        pageSize: Int = 300
     ): CatalogPageResult = withContext(Dispatchers.IO) {
         require(SupabaseManager.isConfigured) {
             "SUPABASE_URL et SUPABASE_ANON_KEY doivent être configurés."
         }
 
-        val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=*&media_type=eq.$mediaType&order=cle_tri.asc&offset=$offset&limit=$pageSize"
-        val res = supabaseGet(url, preferCount = true)
-        if (res.statusCode !in 200..299) {
-            val detail = res.body.take(180).ifBlank { "HTTP ${res.statusCode}" }
-            throw IllegalStateException("Supabase (${res.statusCode}) : $detail")
+        val viewUrl = "${SupabaseManager.supabaseUrl}/rest/v1/catalogue_series?select=*&media_type=eq.$mediaType&order=cle_tri.asc&offset=$offset&limit=$pageSize"
+        val viewRes = supabaseGet(viewUrl, preferCount = true)
+        val (filmRows, totalEst) = if (viewRes.statusCode in 200..299 && viewRes.body.isNotBlank() && viewRes.body != "[]") {
+            val rows = runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(viewRes.body) }.getOrDefault(emptyList())
+            rows to viewRes.totalEstimate
+        } else {
+            val fallbackUrl = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&media_type=eq.$mediaType&order=cle_tri.asc&offset=$offset&limit=$pageSize"
+            val res = supabaseGet(fallbackUrl, preferCount = true)
+            if (res.statusCode !in 200..299) {
+                val detail = res.body.take(180).ifBlank { "HTTP ${res.statusCode}" }
+                throw IllegalStateException("Supabase (${res.statusCode}) : $detail")
+            }
+            val rows = jsonParser.decodeFromString<List<FilmRowDto>>(res.body)
+            rows to res.totalEstimate
         }
 
-        val filmRows = jsonParser.decodeFromString<List<FilmRowDto>>(res.body)
         val grouped = groupAndSortWorks(filmRows, emptyList())
-        val enrichedHead = enrichInitialSlice(grouped, maxItems = 12)
+        val enrichedHead = enrichInitialSlice(grouped, maxItems = 8)
 
         CatalogPageResult(
             works = enrichedHead,
             hasMore = filmRows.size >= pageSize,
             nextOffset = offset + filmRows.size,
-            totalEstimate = res.totalEstimate
+            totalEstimate = totalEst
         )
     }
 
     /**
      * Charge un catalogue initial équilibré entre `film`, `serie` et `anime` (car `cle_tri` trie `1_film|...` en premier).
      */
-    suspend fun fetchInitialBalancedCatalog(perTypeLimit: Int = 400): BalancedCatalogResult =
+    suspend fun fetchInitialBalancedCatalog(perTypeLimit: Int = 300): BalancedCatalogResult =
         withContext(Dispatchers.IO) {
             require(SupabaseManager.isConfigured) {
                 "SUPABASE_URL et SUPABASE_ANON_KEY doivent être configurés."
@@ -209,13 +224,13 @@ class SupabaseCatalogRepository {
             }
         }
 
-    suspend fun fetchCatalogPage(offset: Int = 0, pageSize: Int = 1000): CatalogPageResult =
+    suspend fun fetchCatalogPage(offset: Int = 0, pageSize: Int = 500): CatalogPageResult =
         withContext(Dispatchers.IO) {
             require(SupabaseManager.isConfigured) {
                 "SUPABASE_URL et SUPABASE_ANON_KEY doivent être configurés."
             }
 
-            val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=*&order=cle_tri.asc&offset=$offset&limit=$pageSize"
+            val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&order=cle_tri.asc&offset=$offset&limit=$pageSize"
             val res = supabaseGet(url, preferCount = true)
             if (res.statusCode !in 200..299) {
                 val detail = res.body.take(180).ifBlank { "HTTP ${res.statusCode}" }
@@ -224,7 +239,7 @@ class SupabaseCatalogRepository {
 
             val filmRows = jsonParser.decodeFromString<List<FilmRowDto>>(res.body)
             val grouped = groupAndSortWorks(filmRows, emptyList())
-            val enrichedHead = enrichInitialSlice(grouped, maxItems = 18)
+            val enrichedHead = enrichInitialSlice(grouped, maxItems = 10)
 
             CatalogPageResult(
                 works = enrichedHead,
@@ -235,15 +250,15 @@ class SupabaseCatalogRepository {
         }
 
     /**
-     * Recherche distante sur toute la table `public.films` (utile pour les catalogues de 400k+ lignes).
+     * Recherche distante optimisée sur toute la table `public.films` (supporte dès 1 caractère, ex: "N").
      */
     suspend fun searchCatalogRemote(rawQuery: String): List<GroupedWork> = withContext(Dispatchers.IO) {
         val clean = rawQuery.trim().replace("(", " ").replace(")", " ").replace(",", " ").replace("*", " ").trim()
-        if (clean.length < 2 || !SupabaseManager.isConfigured) return@withContext emptyList()
+        if (clean.isBlank() || !SupabaseManager.isConfigured) return@withContext emptyList()
 
         val pattern = "*$clean*"
         val orExpr = URLEncoder.encode("(titre_serie.ilike.$pattern,titre.ilike.$pattern)", "UTF-8")
-        val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=*&or=$orExpr&order=cle_tri.asc&limit=400"
+        val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&or=$orExpr&order=cle_tri.asc&limit=100"
 
         val res = supabaseGet(url, preferCount = false)
         if (res.statusCode !in 200..299 || res.body.isBlank()) return@withContext emptyList()
@@ -251,7 +266,7 @@ class SupabaseCatalogRepository {
         val filmRows = runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }
             .getOrDefault(emptyList())
         val grouped = groupAndSortWorks(filmRows, emptyList())
-        enrichInitialSlice(grouped, maxItems = 12)
+        enrichInitialSlice(grouped, maxItems = 6)
     }
 
     /**
@@ -269,7 +284,7 @@ class SupabaseCatalogRepository {
                     if (id.all(Char::isDigit)) id else "\"${id.replace("\"", "")}\""
                 }
                 val encodedIn = URLEncoder.encode("($inExpr)", "UTF-8")
-                val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=*&id=in.$encodedIn&limit=50"
+                val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&id=in.$encodedIn&limit=50"
                 val res = supabaseGet(url, preferCount = false)
                 if (res.statusCode in 200..299 && res.body.isNotBlank()) {
                     runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }
@@ -280,7 +295,7 @@ class SupabaseCatalogRepository {
             val encodedTitle = URLEncoder.encode(work.titreSerie, "UTF-8")
             for (page in 0 until 3) {
                 val offset = page * 1000
-                val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=*&titre_serie=eq.$encodedTitle&media_type=eq.${work.type}&order=cle_tri.asc&offset=$offset&limit=1000"
+                val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&titre_serie=eq.$encodedTitle&media_type=eq.${work.type}&order=cle_tri.asc&offset=$offset&limit=1000"
                 val res = supabaseGet(url, preferCount = false)
                 if (res.statusCode !in 200..299 || res.body.isBlank()) break
                 val batch = runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }.getOrNull() ?: break
@@ -292,7 +307,7 @@ class SupabaseCatalogRepository {
                 val cleanTitle = work.titreSerie.replace("(", " ").replace(")", " ").replace(",", " ").replace("*", " ").trim()
                 if (cleanTitle.isNotBlank()) {
                     val orExpr = URLEncoder.encode("(titre_serie.ilike.*$cleanTitle*,titre.ilike.*$cleanTitle*)", "UTF-8")
-                    val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=*&media_type=eq.${work.type}&or=$orExpr&order=cle_tri.asc&limit=1000"
+                    val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&media_type=eq.${work.type}&or=$orExpr&order=cle_tri.asc&limit=1000"
                     val res = supabaseGet(url, preferCount = false)
                     if (res.statusCode in 200..299 && res.body.isNotBlank()) {
                         runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }
@@ -640,14 +655,29 @@ class SupabaseCatalogRepository {
         }
     }
 
-    suspend fun enrichWorkLazy(work: GroupedWork): GroupedWork = withContext(Dispatchers.IO) {
+    suspend fun enrichWorkLazy(work: GroupedWork, context: Context? = null): GroupedWork = withContext(Dispatchers.IO) {
         val hasAllVisuals = work.posterUrl.isNotBlank() &&
             work.backdropUrl.isNotBlank() &&
             work.synopsis.isNotBlank()
         if (hasAllVisuals) return@withContext work
 
         metadataCache[work.id]?.let { cached ->
-            return@withContext applyEnrichedMetadata(work, cached)
+            val applied = applyEnrichedMetadata(work, cached)
+            if (context != null && applied.posterUrl.isNotBlank()) {
+                runCatching {
+                    val db = AppDatabase.getDatabase(context)
+                    db.cachedWorkDao().updateMetadata(
+                        id = applied.id,
+                        posterUrl = applied.posterUrl,
+                        backdropUrl = applied.backdropUrl,
+                        synopsis = applied.synopsis,
+                        rating = applied.rating,
+                        tmdbId = applied.tmdbId,
+                        releaseYear = applied.releaseYear
+                    )
+                }
+            }
+            return@withContext applied
         }
 
         enrichSemaphore.withPermit {
@@ -678,7 +708,22 @@ class SupabaseCatalogRepository {
 
             if (resolved != null) {
                 metadataCache[work.id] = resolved
-                applyEnrichedMetadata(work, resolved)
+                val enrichedWork = applyEnrichedMetadata(work, resolved)
+                if (context != null && enrichedWork.posterUrl.isNotBlank()) {
+                    runCatching {
+                        val db = AppDatabase.getDatabase(context)
+                        db.cachedWorkDao().updateMetadata(
+                            id = enrichedWork.id,
+                            posterUrl = enrichedWork.posterUrl,
+                            backdropUrl = enrichedWork.backdropUrl,
+                            synopsis = enrichedWork.synopsis,
+                            rating = enrichedWork.rating,
+                            tmdbId = enrichedWork.tmdbId,
+                            releaseYear = enrichedWork.releaseYear
+                        )
+                    }
+                }
+                enrichedWork
             } else {
                 metadataCache[work.id] = EnrichedMetadata()
                 work
@@ -992,5 +1037,54 @@ class SupabaseCatalogRepository {
                     .thenByDescending { it.first.rating }
             )
             .map { it.first }
+    }
+
+    suspend fun syncBatchToRoom(context: Context, works: List<GroupedWork>) = withContext(Dispatchers.IO) {
+        if (works.isEmpty()) return@withContext
+        val db = AppDatabase.getDatabase(context)
+        val entities = works.map { it.toCachedEntity() }
+        db.cachedWorkDao().insertAll(entities)
+    }
+
+    suspend fun loadFromRoom(
+        context: Context,
+        mediaType: String,
+        limit: Int = 50,
+        offset: Int = 0
+    ): List<GroupedWork> = withContext(Dispatchers.IO) {
+        val db = AppDatabase.getDatabase(context)
+        val entities = if (mediaType == "tout") {
+            db.cachedWorkDao().getAllPaged(limit = limit, offset = offset)
+        } else {
+            db.cachedWorkDao().getByTypePaged(mediaType = mediaType, limit = limit, offset = offset)
+        }
+        entities.map { it.toGroupedWork() }
+    }
+
+    suspend fun searchRoom(
+        context: Context,
+        query: String,
+        mediaType: String,
+        limit: Int = 80,
+        offset: Int = 0
+    ): List<GroupedWork> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isBlank()) return@withContext emptyList()
+        val db = AppDatabase.getDatabase(context)
+        val entities = if (mediaType == "tout") {
+            db.cachedWorkDao().searchAll(query = clean, limit = limit, offset = offset)
+        } else {
+            db.cachedWorkDao().searchByType(query = clean, mediaType = mediaType, limit = limit, offset = offset)
+        }
+        entities.map { it.toGroupedWork() }
+    }
+
+    suspend fun countRoom(context: Context, mediaType: String): Int = withContext(Dispatchers.IO) {
+        val db = AppDatabase.getDatabase(context)
+        if (mediaType == "tout") {
+            db.cachedWorkDao().countAll()
+        } else {
+            db.cachedWorkDao().countByType(mediaType)
+        }
     }
 }

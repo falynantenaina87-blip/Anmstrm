@@ -47,6 +47,77 @@ data class PlaybackProgressEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "cached_works",
+    indices = [
+        Index(value = ["mediaType"]),
+        Index(value = ["titreSerie"]),
+        Index(value = ["mediaType", "titreSerie"]),
+        Index(value = ["cleTri"])
+    ]
+)
+data class CachedWorkEntity(
+    @PrimaryKey val id: String,
+    val mediaType: String,
+    val titreSerie: String,
+    val originalTitle: String = "",
+    val posterUrl: String = "",
+    val backdropUrl: String = "",
+    val synopsis: String = "",
+    val releaseYear: Int = 0,
+    val rating: Double = 0.0,
+    val genres: String = "",
+    val duration: String = "",
+    val tmdbId: Int? = null,
+    val totalEpisodes: Int = 0,
+    val seasonsCount: Int = 1,
+    val cleTri: String = "",
+    val hasExplicitYear: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Dao
+interface CachedWorkDao {
+    @Query("SELECT * FROM cached_works ORDER BY cleTri ASC, titreSerie ASC LIMIT :limit OFFSET :offset")
+    suspend fun getAllPaged(limit: Int, offset: Int): List<CachedWorkEntity>
+
+    @Query("SELECT * FROM cached_works WHERE mediaType = :mediaType ORDER BY cleTri ASC, titreSerie ASC LIMIT :limit OFFSET :offset")
+    suspend fun getByTypePaged(mediaType: String, limit: Int, offset: Int): List<CachedWorkEntity>
+
+    @Query("SELECT * FROM cached_works WHERE titreSerie LIKE '%' || :query || '%' OR originalTitle LIKE '%' || :query || '%' ORDER BY CASE WHEN titreSerie LIKE :query || '%' THEN 0 ELSE 1 END, titreSerie ASC LIMIT :limit OFFSET :offset")
+    suspend fun searchAll(query: String, limit: Int = 60, offset: Int = 0): List<CachedWorkEntity>
+
+    @Query("SELECT * FROM cached_works WHERE mediaType = :mediaType AND (titreSerie LIKE '%' || :query || '%' OR originalTitle LIKE '%' || :query || '%') ORDER BY CASE WHEN titreSerie LIKE :query || '%' THEN 0 ELSE 1 END, titreSerie ASC LIMIT :limit OFFSET :offset")
+    suspend fun searchByType(query: String, mediaType: String, limit: Int = 60, offset: Int = 0): List<CachedWorkEntity>
+
+    @Query("SELECT * FROM cached_works WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): CachedWorkEntity?
+
+    @Query("SELECT COUNT(*) FROM cached_works")
+    suspend fun countAll(): Int
+
+    @Query("SELECT COUNT(*) FROM cached_works WHERE mediaType = :mediaType")
+    suspend fun countByType(mediaType: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(works: List<CachedWorkEntity>)
+
+    @Query("UPDATE cached_works SET posterUrl = CASE WHEN :posterUrl != '' THEN :posterUrl ELSE posterUrl END, backdropUrl = CASE WHEN :backdropUrl != '' THEN :backdropUrl ELSE backdropUrl END, synopsis = CASE WHEN :synopsis != '' THEN :synopsis ELSE synopsis END, rating = CASE WHEN :rating > 0.0 THEN :rating ELSE rating END, tmdbId = COALESCE(:tmdbId, tmdbId), releaseYear = CASE WHEN :releaseYear > 0 THEN :releaseYear ELSE releaseYear END, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateMetadata(
+        id: String,
+        posterUrl: String,
+        backdropUrl: String,
+        synopsis: String,
+        rating: Double,
+        tmdbId: Int?,
+        releaseYear: Int,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("DELETE FROM cached_works")
+    suspend fun clearAll()
+}
+
 @Dao
 interface DownloadDao {
     @Query("SELECT * FROM downloaded_episodes ORDER BY seasonNumber ASC, episodeNumber ASC")
@@ -106,13 +177,18 @@ interface PlaybackProgressDao {
 }
 
 @Database(
-    entities = [DownloadedEpisodeEntity::class, PlaybackProgressEntity::class],
-    version = 6,
+    entities = [
+        DownloadedEpisodeEntity::class,
+        PlaybackProgressEntity::class,
+        CachedWorkEntity::class
+    ],
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun downloadDao(): DownloadDao
     abstract fun playbackProgressDao(): PlaybackProgressDao
+    abstract fun cachedWorkDao(): CachedWorkDao
 
     companion object {
         @Volatile

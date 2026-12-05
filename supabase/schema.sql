@@ -62,3 +62,24 @@ BEGIN
     END IF;
 END $$;
 
+-- 5. Vue optimisée "catalogue_series" (1 ligne par série/animé/film au lieu de 454 000 lignes)
+-- Permet au téléphone de charger directement la liste des œuvres distinctes avec instantanéité
+CREATE OR REPLACE VIEW public.catalogue_series AS
+SELECT DISTINCT ON (media_type, COALESCE(titre_serie, titre))
+    id,
+    media_type,
+    COALESCE(titre_serie, titre) AS titre,
+    titre_serie,
+    saison,
+    episode,
+    code_episode,
+    annee,
+    slug,
+    cle_tri,
+    tmdb_id
+FROM public.films
+ORDER BY media_type, COALESCE(titre_serie, titre), cle_tri ASC;
+
+-- Accès public pour la clé anon
+GRANT SELECT ON public.catalogue_series TO anon, authenticated;
+

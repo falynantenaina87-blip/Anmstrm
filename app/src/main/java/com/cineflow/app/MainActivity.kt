@@ -104,6 +104,8 @@ private fun CineFlowApp() {
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedTypeFilter by remember { mutableStateOf("tout") }
+    var searchResults by remember { mutableStateOf<List<GroupedWork>?>(null) }
+    var isSearchingRemote by remember { mutableStateOf(false) }
 
     var selectedWork by remember { mutableStateOf<GroupedWork?>(null) }
     var selectedEpisode by remember { mutableStateOf<GroupedEpisode?>(null) }
@@ -239,21 +241,35 @@ private fun CineFlowApp() {
             connectionHealth = ConnectionHealth()
             val healthDeferred = async { repository.checkConnections() }
 
+            // 1. Chargement instantané depuis le cache local Room SQLite (0 ms, 0 Mo de RAM supplémentaire)
+            val cached = repository.loadFromRoom(context, selectedTypeFilter, limit = 50, offset = 0)
+            if (cached.isNotEmpty()) {
+                catalog = cached
+                isLoading = false
+            }
+
             if (!SupabaseManager.isConfigured) {
                 connectionHealth = healthDeferred.await()
-                catalogError = "Connexion Supabase non configurée (SUPABASE_URL / SUPABASE_ANON_KEY)."
+                if (cached.isEmpty()) {
+                    catalogError = "Connexion Supabase non configurée (SUPABASE_URL / SUPABASE_ANON_KEY)."
+                }
                 isLoading = false
                 return@launch
             }
 
+            // 2. Synchronisation en tâche de fond avec Supabase et écriture dans Room
             runCatching {
-                repository.fetchInitialBalancedCatalog(perTypeLimit = 400)
+                repository.fetchInitialBalancedCatalog(perTypeLimit = 300)
             }.onSuccess { balanced ->
-                catalog = balanced.works
+                repository.syncBatchToRoom(context, balanced.works)
+                val fresh = repository.loadFromRoom(context, selectedTypeFilter, limit = 50, offset = 0)
+                catalog = if (fresh.isNotEmpty()) fresh else balanced.works
                 offsetsByType = balanced.offsetsByType
                 hasMoreByType = balanced.hasMoreByType
             }.onFailure { err ->
-                catalogError = err.localizedMessage ?: "Impossible de charger le catalogue."
+                if (catalog.isEmpty()) {
+                    catalogError = err.localizedMessage ?: "Impossible de charger le catalogue."
+                }
             }
             connectionHealth = healthDeferred.await()
             isLoading = false
@@ -261,36 +277,65 @@ private fun CineFlowApp() {
     }
 
     fun loadMoreCatalog() {
-        val targetTypes = if (selectedTypeFilter == "tout") {
-            listOf("film", "serie", "anime").filter { hasMoreByType[it] == true }
-        } else {
-            listOf(selectedTypeFilter).filter { hasMoreByType[it] == true }
-        }
-        if (targetTypes.isEmpty() || isLoadingMore || !SupabaseManager.isConfigured) return
+        if (isLoadingMore) return
         scope.launch {
             isLoadingMore = true
-            runCatching {
-                val fetched = targetTypes.map { t ->
-                    t to async {
-                        repository.fetchCatalogPageForType(
-                            mediaType = t,
-                            offset = offsetsByType[t] ?: 0,
-                            pageSize = 400
-                        )
-                    }
-                }.map { (t, def) -> t to def.await() }
+            val currentCount = catalog.size
 
-                val incomingWorks = fetched.flatMap { it.second.works }
-                catalog = repository.mergeWorks(catalog, incomingWorks)
-                offsetsByType = offsetsByType + fetched.associate { (t, p) -> t to p.nextOffset }
-                hasMoreByType = hasMoreByType + fetched.associate { (t, p) -> t to p.hasMore }
+            // 1. Lire d'abord la tranche suivante dans la base locale Room
+            val localNext = repository.loadFromRoom(
+                context = context,
+                mediaType = selectedTypeFilter,
+                limit = 40,
+                offset = currentCount
+            )
+            if (localNext.isNotEmpty()) {
+                catalog = catalog + localNext
+                isLoadingMore = false
+                return@launch
+            }
+
+            // 2. Sinon, interroger la page suivante sur Supabase
+            if (!SupabaseManager.isConfigured) {
+                isLoadingMore = false
+                return@launch
+            }
+
+            val targetTypes = if (selectedTypeFilter == "tout") {
+                listOf("film", "serie", "anime").filter { hasMoreByType[it] == true }
+            } else {
+                listOf(selectedTypeFilter).filter { hasMoreByType[it] == true }
+            }
+            if (targetTypes.isNotEmpty()) {
+                runCatching {
+                    val fetched = targetTypes.map { t ->
+                        t to async {
+                            repository.fetchCatalogPageForType(
+                                mediaType = t,
+                                offset = offsetsByType[t] ?: 0,
+                                pageSize = 300
+                            )
+                        }
+                    }.map { (t, def) -> t to def.await() }
+
+                    val incomingWorks = fetched.flatMap { it.second.works }
+                    repository.syncBatchToRoom(context, incomingWorks)
+                    val freshFromRoom = repository.loadFromRoom(
+                        context = context,
+                        mediaType = selectedTypeFilter,
+                        limit = 40,
+                        offset = currentCount
+                    )
+                    catalog = catalog + if (freshFromRoom.isNotEmpty()) freshFromRoom else incomingWorks
+                    offsetsByType = offsetsByType + fetched.associate { (t, p) -> t to p.nextOffset }
+                    hasMoreByType = hasMoreByType + fetched.associate { (t, p) -> t to p.hasMore }
+                }
             }
             isLoadingMore = false
         }
     }
 
     fun updateWorkInCatalog(updated: GroupedWork) {
-        catalog = catalog.map { if (it.id == updated.id) updated else it }
         if (selectedWork?.id == updated.id) {
             selectedWork = updated
         }
@@ -302,10 +347,6 @@ private fun CineFlowApp() {
             runCatching {
                 repository.fetchLecteursForEpisode(ep)
             }.onSuccess { hydratedEp ->
-                catalog = catalog.map { w ->
-                    if (w.id != workId) w
-                    else w.copy(episodes = w.episodes.map { if (it.key == hydratedEp.key) hydratedEp else it })
-                }
                 selectedWork = selectedWork?.let { w ->
                     if (w.id != workId) w
                     else w.copy(episodes = w.episodes.map { if (it.key == hydratedEp.key) hydratedEp else it })
@@ -325,17 +366,33 @@ private fun CineFlowApp() {
         }
     }
 
-    // Recherche distante légère dans toute la base Supabase (même 454k+ entrées)
-    LaunchedEffect(searchQuery) {
+    // Recherche instantanée dans SQLite local + enrichissement distant avec Supabase
+    LaunchedEffect(searchQuery, selectedTypeFilter) {
         val q = searchQuery.trim()
-        if (q.length < 2 || !SupabaseManager.isConfigured) return@LaunchedEffect
-        delay(350)
-        runCatching {
-            repository.searchCatalogRemote(q)
-        }.onSuccess { remoteWorks ->
-            if (remoteWorks.isNotEmpty()) {
-                catalog = repository.mergeWorks(catalog, remoteWorks)
+        if (q.isBlank()) {
+            searchResults = null
+            isSearchingRemote = false
+            return@LaunchedEffect
+        }
+
+        // 1. Recherche instantanée dans SQLite local (Room) -> 0 ms, trouve les animés en N immédiatement
+        val localMatch = repository.searchRoom(context, q, selectedTypeFilter)
+        searchResults = localMatch
+
+        // 2. Recherche distante en tâche de fond sur Supabase pour enrichir avec les résultats distants
+        if (SupabaseManager.isConfigured) {
+            delay(300)
+            isSearchingRemote = true
+            runCatching {
+                repository.searchCatalogRemote(q)
+            }.onSuccess { remoteWorks ->
+                if (remoteWorks.isNotEmpty()) {
+                    repository.syncBatchToRoom(context, remoteWorks)
+                    val updatedLocal = repository.searchRoom(context, q, selectedTypeFilter)
+                    searchResults = if (updatedLocal.isNotEmpty()) updatedLocal else remoteWorks
+                }
             }
+            isSearchingRemote = false
         }
     }
 
@@ -489,10 +546,13 @@ private fun CineFlowApp() {
                                     onDelete = { downloadQueueManager.deleteDownload(it) }
                                 )
                             } else {
-                                val filteredCatalog = remember(catalog, searchQuery, selectedTypeFilter) {
-                                    val bySearch = repository.smartSearch(catalog, searchQuery)
-                                    if (selectedTypeFilter == "tout") bySearch
-                                    else bySearch.filter { it.type.equals(selectedTypeFilter, ignoreCase = true) }
+                                val displayedWorks = remember(catalog, searchResults, searchQuery, selectedTypeFilter) {
+                                    if (searchQuery.isNotBlank()) {
+                                        searchResults ?: emptyList()
+                                    } else {
+                                        if (selectedTypeFilter == "tout") catalog
+                                        else catalog.filter { it.type.equals(selectedTypeFilter, ignoreCase = true) }
+                                    }
                                 }
 
                                 val hasMoreForFilter = if (selectedTypeFilter == "tout") {
@@ -502,9 +562,11 @@ private fun CineFlowApp() {
                                 }
 
                                 CatalogHomeContent(
-                                    works = filteredCatalog,
+                                    works = displayedWorks,
+                                    repository = repository,
                                     isLoading = isLoading,
                                     isLoadingMore = isLoadingMore,
+                                    isSearchingRemote = isSearchingRemote,
                                     hasMore = hasMoreForFilter && searchQuery.isBlank(),
                                     onLoadMore = { loadMoreCatalog() },
                                     connectionHealth = connectionHealth,
@@ -512,21 +574,23 @@ private fun CineFlowApp() {
                                     searchQuery = searchQuery,
                                     onSearchChange = { searchQuery = it },
                                     selectedType = selectedTypeFilter,
-                                    onTypeSelect = { selectedTypeFilter = it },
-                                    onRetry = { loadCatalog() },
-                                    onEnsurePoster = { work ->
+                                    onTypeSelect = { newType ->
+                                        selectedTypeFilter = newType
                                         scope.launch {
-                                            val enriched = repository.enrichWorkLazy(work)
-                                            if (enriched != work) {
-                                                updateWorkInCatalog(enriched)
+                                            val fromRoom = repository.loadFromRoom(context, newType, limit = 50, offset = 0)
+                                            if (fromRoom.isNotEmpty()) {
+                                                catalog = fromRoom
+                                            } else if (SupabaseManager.isConfigured) {
+                                                loadCatalog()
                                             }
                                         }
                                     },
+                                    onRetry = { loadCatalog() },
                                     onWorkClick = { work ->
                                         selectedWork = work
                                         scope.launch {
                                             val hydrated = repository.hydrateWorkEpisodes(work)
-                                            updateWorkInCatalog(hydrated)
+                                            selectedWork = hydrated
                                         }
                                     }
                                 )
@@ -675,8 +739,10 @@ private fun ConnectionChip(
 @Composable
 private fun CatalogHomeContent(
     works: List<GroupedWork>,
+    repository: SupabaseCatalogRepository,
     isLoading: Boolean,
     isLoadingMore: Boolean,
+    isSearchingRemote: Boolean,
     hasMore: Boolean,
     onLoadMore: () -> Unit,
     connectionHealth: ConnectionHealth,
@@ -686,7 +752,6 @@ private fun CatalogHomeContent(
     selectedType: String,
     onTypeSelect: (String) -> Unit,
     onRetry: () -> Unit,
-    onEnsurePoster: (GroupedWork) -> Unit,
     onWorkClick: (GroupedWork) -> Unit
 ) {
     Column(
@@ -719,6 +784,15 @@ private fun CatalogHomeContent(
             onValueChange = onSearchChange,
             placeholder = { Text("Rechercher un film, une série, un animé…") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = {
+                if (isSearchingRemote) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = Color(0xFFDC2626)
+                    )
+                }
+            },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -783,7 +857,7 @@ private fun CatalogHomeContent(
             works.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = "Aucun titre trouvé.",
+                        text = if (isSearchingRemote) "Recherche dans le catalogue…" else "Aucun titre trouvé.",
                         color = Color(0xFFA1A1AA),
                         fontSize = 14.sp
                     )
@@ -798,12 +872,11 @@ private fun CatalogHomeContent(
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
                     items(works, key = { it.id }) { work ->
-                        LaunchedEffect(work.id) {
-                            if (work.posterUrl.isBlank()) {
-                                onEnsurePoster(work)
-                            }
-                        }
-                        WorkPosterCard(work = work, onClick = { onWorkClick(work) })
+                        WorkPosterCard(
+                            work = work,
+                            repository = repository,
+                            onClick = { onWorkClick(work) }
+                        )
                     }
 
                     if (hasMore) {
@@ -846,8 +919,21 @@ private fun CatalogHomeContent(
 @Composable
 private fun WorkPosterCard(
     work: GroupedWork,
+    repository: SupabaseCatalogRepository,
     onClick: () -> Unit
 ) {
+    val context = LocalContext.current
+    var posterUrl by remember(work.id, work.posterUrl) { mutableStateOf(work.posterUrl) }
+
+    LaunchedEffect(work.id) {
+        if (posterUrl.isBlank()) {
+            val enriched = repository.enrichWorkLazy(work, context)
+            if (enriched.posterUrl.isNotBlank()) {
+                posterUrl = enriched.posterUrl
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -861,11 +947,10 @@ private fun WorkPosterCard(
                 .background(Color(0xFF18181B))
                 .border(1.dp, Color(0xFF27272A), RoundedCornerShape(14.dp))
         ) {
-            if (work.posterUrl.isNotBlank()) {
-                val context = LocalContext.current
-                val imageRequest = remember(work.posterUrl) {
+            if (posterUrl.isNotBlank()) {
+                val imageRequest = remember(posterUrl) {
                     ImageRequest.Builder(context)
-                        .data(work.posterUrl)
+                        .data(posterUrl)
                         .size(360, 540)
                         .setHeader(
                             "User-Agent",
