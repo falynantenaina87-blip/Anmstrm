@@ -286,10 +286,12 @@ class WebViewStreamExtractor(private val context: Context) {
             }
             var cursor = argsIdx + 2
             while (cursor < html.length && html[cursor].isWhitespace()) cursor++
-            val (payload, afterPayload) = readJsQuotedString(html, cursor) ?: run {
+            val payloadPair = readJsQuotedString(html, cursor)
+            if (payloadPair == null) {
                 searchFrom = argsIdx + 2
                 continue
             }
+            val (payload, afterPayload) = payloadPair
             cursor = afterPayload
             while (cursor < html.length && (html[cursor] == ',' || html[cursor].isWhitespace())) cursor++
             val radixStart = cursor
@@ -300,10 +302,12 @@ class WebViewStreamExtractor(private val context: Context) {
             while (cursor < html.length && html[cursor].isDigit()) cursor++
             while (cursor < html.length && (html[cursor] == ',' || html[cursor].isWhitespace())) cursor++
 
-            val (dictRaw, afterDict) = readJsQuotedString(html, cursor) ?: run {
+            val dictPair = readJsQuotedString(html, cursor)
+            if (dictPair == null) {
                 searchFrom = afterPayload
                 continue
             }
+            val (dictRaw, afterDict) = dictPair
             val dict = dictRaw.split('|')
             val decoded = Regex("\\b[0-9a-zA-Z]+\\b").replace(payload) { m ->
                 val idx = decodeRadixToken(m.value, radix)
