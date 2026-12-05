@@ -63,7 +63,7 @@ interface DownloadDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDownload(episode: DownloadedEpisodeEntity)
 
-    @Query("UPDATE downloaded_episodes SET status = :status, progress = :progress, streamUrl = :streamUrl, localPath = :localPath, referer = :referer, userAgent = :userAgent, origin = :origin, cookie = :cookie, errorMessage = '' WHERE id = :id")
+    @Query("UPDATE downloaded_episodes SET status = :status, progress = :progress, streamUrl = :streamUrl, localFilePath = :localPath, referer = :referer, userAgent = :userAgent, origin = :origin, cookie = :cookie, errorMessage = '' WHERE id = :id")
     suspend fun updateDownloadState(
         id: String,
         status: String,
