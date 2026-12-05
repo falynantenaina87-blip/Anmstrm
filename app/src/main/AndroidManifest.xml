@@ -26,7 +26,7 @@
 
         <activity
             android:name=".player.ExoPlayerActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale"
             android:exported="false"
             android:hardwareAccelerated="true"
             android:screenOrientation="sensorLandscape"

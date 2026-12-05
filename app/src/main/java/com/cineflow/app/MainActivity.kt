@@ -159,7 +159,9 @@ private fun CineFlowApp() {
         val hasNext = work.episodes.indexOfFirst { it.key == episode.key }
             .let { idx -> idx >= 0 && idx + 1 < work.episodes.size }
 
-        val activeServers = episode.lecteurs.filter { it.statut == StatutLecteur.ACTIF && it.urlIframe.isNotBlank() }
+        val activeServers = episode.lecteurs
+            .filter { it.statut == StatutLecteur.ACTIF && it.urlIframe.isNotBlank() }
+            .take(20)
         val serversJson = runCatching { Json.encodeToString(activeServers) }.getOrDefault("")
 
         val intent = Intent(context, ExoPlayerActivity::class.java).apply {
@@ -177,7 +179,16 @@ private fun CineFlowApp() {
             putExtra("EXTRA_ACTIVE_SERVER_ID", activeServerId)
             putExtra("EXTRA_SERVERS_JSON", serversJson)
         }
-        playerLauncher.launch(intent)
+        runCatching {
+            playerLauncher.launch(intent)
+        }.onFailure { err ->
+            runCatching {
+                context.startActivity(intent)
+            }.onFailure { fallbackErr ->
+                val msg = fallbackErr.localizedMessage ?: err.localizedMessage ?: "Erreur d'ouverture du lecteur."
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     launchEpisodePlayback = { work, episode, lecteur ->
@@ -463,7 +474,15 @@ private fun CineFlowApp() {
                                             putExtra("EXTRA_HAS_NEXT", false)
                                             putExtra("EXTRA_IS_OFFLINE", true)
                                         }
-                                        context.startActivity(intent)
+                                        runCatching {
+                                            context.startActivity(intent)
+                                        }.onFailure { err ->
+                                            Toast.makeText(
+                                                context,
+                                                err.localizedMessage ?: "Impossible d'ouvrir le lecteur hors-ligne.",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
                                     },
                                     onPause = { downloadQueueManager.pauseDownload(it) },
                                     onResume = { downloadQueueManager.resumeDownload(it) },

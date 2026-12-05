@@ -90,6 +90,7 @@ jobs:
         with:
           name: CineFlow-Debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          compression-level: 9
 
       - name: Upload Release APK Artifact
         if: hashFiles('app/build/outputs/apk/release/app-release.apk') != ''
@@ -97,3 +98,4 @@ jobs:
         with:
           name: CineFlow-Release-APK
           path: app/build/outputs/apk/release/app-release.apk
+          compression-level: 9

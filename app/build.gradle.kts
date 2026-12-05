@@ -48,6 +48,8 @@ android {
         buildConfigField("String", "SUPABASE_URL", readConfigLiteral("SUPABASE_URL"))
         buildConfigField("String", "SUPABASE_ANON_KEY", readConfigLiteral("SUPABASE_ANON_KEY"))
         buildConfigField("String", "TMDB_API_KEY", readConfigLiteral("TMDB_API_KEY"))
+
+        resourceConfigurations += listOf("fr", "en")
     }
 
     val releaseStorePath = readSigningValue("storeFile", "ANDROID_KEYSTORE_PATH")
@@ -90,6 +92,22 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+    }
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE",
+                "META-INF/LICENSE.txt",
+                "META-INF/NOTICE",
+                "META-INF/NOTICE.txt",
+                "META-INF/INDEX.LIST",
+                "DebugProbesKt.bin"
+            )
+        }
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 }
 

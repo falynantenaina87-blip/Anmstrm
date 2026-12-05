@@ -1,9 +1,11 @@
 package com.cineflow.app.player
 
 import android.annotation.SuppressLint
-import android.content.pm.ActivityInfo
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
@@ -12,7 +14,9 @@ import android.view.WindowInsetsController
 import android.webkit.CookieManager
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -30,7 +34,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
-import com.cineflow.app.ui.icons.CineFlowIcons
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +64,7 @@ import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.local.PlaybackProgressDao
 import com.cineflow.app.data.local.PlaybackProgressEntity
 import com.cineflow.app.data.model.ResolvedLecteur
+import com.cineflow.app.ui.icons.CineFlowIcons
 import com.cineflow.app.worker.CineFlowDownloadService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -71,110 +75,173 @@ import java.io.ByteArrayInputStream
 @OptIn(UnstableApi::class)
 class ExoPlayerActivity : ComponentActivity() {
     private var exoPlayer: ExoPlayer? = null
-    private lateinit var trackSelector: DefaultTrackSelector
-    private lateinit var progressDao: PlaybackProgressDao
+    private var trackSelector: DefaultTrackSelector? = null
+    private var progressDao: PlaybackProgressDao? = null
     private var currentEpisodeKey: String = ""
-    private val jsonParser = Json { ignoreUnknownKeys = true }
+    private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        enableImmersiveFullscreen()
 
-        currentEpisodeKey = intent.getStringExtra("EXTRA_EPISODE_KEY") ?: ""
-        val title = intent.getStringExtra("EXTRA_TITLE") ?: ""
-        val videoUrl = intent.getStringExtra("EXTRA_VIDEO_URL") ?: ""
-        val iframeUrl = intent.getStringExtra("EXTRA_IFRAME_URL") ?: ""
-        val referer = intent.getStringExtra("EXTRA_REFERER") ?: ""
-        val userAgent = intent.getStringExtra("EXTRA_USER_AGENT") ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-        val origin = intent.getStringExtra("EXTRA_ORIGIN") ?: ""
-        val cookie = intent.getStringExtra("EXTRA_COOKIE") ?: ""
-        val hasNextEpisode = intent.getBooleanExtra("EXTRA_HAS_NEXT", false)
-        val isOffline = intent.getBooleanExtra("EXTRA_IS_OFFLINE", false)
-        val startInWebMode = intent.getBooleanExtra("EXTRA_USE_WEB_PLAYER", false) || videoUrl.isBlank()
-        val activeServerId = intent.getStringExtra("EXTRA_ACTIVE_SERVER_ID") ?: ""
-        val serversJson = intent.getStringExtra("EXTRA_SERVERS_JSON") ?: ""
-        val availableServers = runCatching {
-            if (serversJson.isNotBlank()) jsonParser.decodeFromString<List<ResolvedLecteur>>(serversJson)
-            else emptyList()
-        }.getOrDefault(emptyList())
+        val playerColors = darkColorScheme(
+            primary = Color(0xFFDC2626),
+            background = Color.Black,
+            surface = Color(0xFF18181B),
+            onPrimary = Color.White,
+            onBackground = Color.White,
+            onSurface = Color.White
+        )
 
-        progressDao = AppDatabase.getDatabase(applicationContext).playbackProgressDao()
-        trackSelector = DefaultTrackSelector(this)
+        var fatalInitError: String? = null
+        var title = ""
+        var iframeUrl = ""
+        var startInWebMode = true
+        var isOffline = false
+        var hasNextEpisode = false
+        var activeServerId = ""
+        var availableServers: List<ResolvedLecteur> = emptyList()
+        var player: ExoPlayer? = null
 
-        val player: ExoPlayer? = if (!startInWebMode && videoUrl.isNotBlank()) {
-            runCatching {
-                buildExoPlayer(
-                    url = videoUrl,
-                    referer = referer,
-                    userAgent = userAgent,
-                    origin = origin,
-                    cookie = cookie,
-                    isOffline = isOffline
-                )
-            }.getOrNull()
-        } else {
-            null
-        }
-        exoPlayer = player
+        try {
+            currentEpisodeKey = intent?.getStringExtra("EXTRA_EPISODE_KEY").orEmpty()
+            title = intent?.getStringExtra("EXTRA_TITLE").orEmpty()
+            val videoUrl = intent?.getStringExtra("EXTRA_VIDEO_URL").orEmpty()
+            iframeUrl = intent?.getStringExtra("EXTRA_IFRAME_URL").orEmpty()
+            val referer = intent?.getStringExtra("EXTRA_REFERER").orEmpty()
+            val userAgent = intent?.getStringExtra("EXTRA_USER_AGENT")
+                ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            val origin = intent?.getStringExtra("EXTRA_ORIGIN").orEmpty()
+            val cookie = intent?.getStringExtra("EXTRA_COOKIE").orEmpty()
+            hasNextEpisode = intent?.getBooleanExtra("EXTRA_HAS_NEXT", false) ?: false
+            isOffline = intent?.getBooleanExtra("EXTRA_IS_OFFLINE", false) ?: false
+            startInWebMode = (intent?.getBooleanExtra("EXTRA_USE_WEB_PLAYER", false) ?: false) || videoUrl.isBlank()
+            activeServerId = intent?.getStringExtra("EXTRA_ACTIVE_SERVER_ID").orEmpty()
+            val serversJson = intent?.getStringExtra("EXTRA_SERVERS_JSON").orEmpty()
+            availableServers = runCatching {
+                if (serversJson.isNotBlank()) jsonParser.decodeFromString<List<ResolvedLecteur>>(serversJson)
+                else emptyList()
+            }.getOrDefault(emptyList())
 
-        if (player != null) {
-            lifecycleScope.launch {
-                val saved = progressDao.getProgress(currentEpisodeKey)
-                if (saved != null && saved.positionMs > 5_000L && saved.positionMs < saved.durationMs - 10_000L) {
-                    player.seekTo(saved.positionMs)
+            if (!startInWebMode && videoUrl.isNotBlank()) {
+                val dao = runCatching {
+                    AppDatabase.getDatabase(applicationContext).playbackProgressDao()
+                }.getOrNull()
+                progressDao = dao
+
+                val selector = runCatching { DefaultTrackSelector(this) }.getOrNull()
+                trackSelector = selector
+
+                if (selector != null) {
+                    player = runCatching {
+                        buildExoPlayer(
+                            url = videoUrl,
+                            referer = referer,
+                            userAgent = userAgent,
+                            origin = origin,
+                            cookie = cookie,
+                            isOffline = isOffline,
+                            selector = selector
+                        )
+                    }.getOrNull()
                 }
-                repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    while (true) {
-                        if (player.isPlaying && player.duration > 0 && currentEpisodeKey.isNotBlank()) {
-                            progressDao.saveProgress(
-                                PlaybackProgressEntity(
-                                    episodeKey = currentEpisodeKey,
-                                    positionMs = player.currentPosition,
-                                    durationMs = player.duration
-                                )
-                            )
+                exoPlayer = player
+
+                if (player != null && dao != null) {
+                    val activePlayer = player
+                    lifecycleScope.launch {
+                        val saved = runCatching { dao.getProgress(currentEpisodeKey) }.getOrNull()
+                        if (saved != null && saved.positionMs > 5_000L && saved.positionMs < saved.durationMs - 10_000L) {
+                            activePlayer.seekTo(saved.positionMs)
                         }
-                        delay(5_000L)
+                        repeatOnLifecycle(Lifecycle.State.STARTED) {
+                            while (true) {
+                                if (activePlayer.isPlaying && activePlayer.duration > 0 && currentEpisodeKey.isNotBlank()) {
+                                    runCatching {
+                                        dao.saveProgress(
+                                            PlaybackProgressEntity(
+                                                episodeKey = currentEpisodeKey,
+                                                positionMs = activePlayer.currentPosition,
+                                                durationMs = activePlayer.duration
+                                            )
+                                        )
+                                    }
+                                }
+                                delay(5_000L)
+                            }
+                        }
                     }
+                }
+            }
+        } catch (t: Throwable) {
+            fatalInitError = t.localizedMessage ?: t.javaClass.simpleName
+        }
+
+        setContent {
+            MaterialTheme(colorScheme = playerColors) {
+                if (fatalInitError != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black)
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "Impossible d'ouvrir le lecteur : $fatalInitError",
+                                color = Color(0xFFFCA5A5),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            OutlinedButton(onClick = { finish() }) {
+                                Text("Retour", color = Color.White)
+                            }
+                        }
+                    }
+                } else {
+                    NativePlayerOverlayScreen(
+                        title = title,
+                        player = player,
+                        initialIframeUrl = iframeUrl,
+                        initialWebMode = startInWebMode || player == null,
+                        isOffline = isOffline,
+                        trackSelector = trackSelector,
+                        hasNextEpisode = hasNextEpisode,
+                        availableServers = availableServers,
+                        initialServerId = activeServerId,
+                        onBack = { finish() },
+                        onNextEpisode = {
+                            setResult(RESULT_OK)
+                            finish()
+                        }
+                    )
                 }
             }
         }
 
-        setContent {
-            NativePlayerOverlayScreen(
-                title = title,
-                player = player,
-                initialIframeUrl = iframeUrl,
-                initialWebMode = startInWebMode || player == null,
-                isOffline = isOffline,
-                trackSelector = trackSelector,
-                hasNextEpisode = hasNextEpisode,
-                availableServers = availableServers,
-                initialServerId = activeServerId,
-                onBack = { finish() },
-                onNextEpisode = {
-                    setResult(RESULT_OK)
-                    finish()
-                }
-            )
+        window.decorView.post {
+            runCatching { enableImmersiveFullscreen() }
         }
     }
 
     override fun onStop() {
         super.onStop()
         val player = exoPlayer ?: return
+        val dao = progressDao ?: return
         if (currentEpisodeKey.isNotBlank() && player.duration > 0) {
             val pos = player.currentPosition
             val dur = player.duration
             lifecycleScope.launch(Dispatchers.IO) {
-                progressDao.saveProgress(
-                    PlaybackProgressEntity(
-                        episodeKey = currentEpisodeKey,
-                        positionMs = pos,
-                        durationMs = dur
+                runCatching {
+                    dao.saveProgress(
+                        PlaybackProgressEntity(
+                            episodeKey = currentEpisodeKey,
+                            positionMs = pos,
+                            durationMs = dur
+                        )
                     )
-                )
+                }
             }
         }
     }
@@ -185,7 +252,8 @@ class ExoPlayerActivity : ComponentActivity() {
         userAgent: String,
         origin: String,
         cookie: String,
-        isOffline: Boolean
+        isOffline: Boolean,
+        selector: DefaultTrackSelector
     ): ExoPlayer {
         val headers = buildMap {
             if (referer.isNotBlank()) put("Referer", referer)
@@ -219,7 +287,7 @@ class ExoPlayerActivity : ComponentActivity() {
         val mediaItem = mediaItemBuilder.build()
 
         return ExoPlayer.Builder(this)
-            .setTrackSelector(trackSelector)
+            .setTrackSelector(selector)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
             .apply {
@@ -236,7 +304,7 @@ class ExoPlayerActivity : ComponentActivity() {
     }
 
     private fun enableImmersiveFullscreen() {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.let { controller ->
                 controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
                 controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -253,7 +321,7 @@ class ExoPlayerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        exoPlayer?.release()
+        runCatching { exoPlayer?.release() }
         exoPlayer = null
     }
 }
@@ -266,7 +334,7 @@ private fun NativePlayerOverlayScreen(
     initialIframeUrl: String,
     initialWebMode: Boolean,
     isOffline: Boolean,
-    trackSelector: DefaultTrackSelector,
+    trackSelector: DefaultTrackSelector?,
     hasNextEpisode: Boolean,
     availableServers: List<ResolvedLecteur>,
     initialServerId: String,
@@ -320,7 +388,6 @@ private fun NativePlayerOverlayScreen(
         }
     }
 
-    // Si ExoPlayer reste bloqué en buffering > 12s sans démarrer, basculer sur le lecteur Web intégré
     LaunchedEffect(useWebMode, isBuffering) {
         if (!useWebMode && isBuffering && player != null && currentIframeUrl.isNotBlank() && !isOffline) {
             delay(12_000L)
@@ -338,6 +405,7 @@ private fun NativePlayerOverlayScreen(
                 reloadKey = reloadNonce,
                 onLoadingChanged = { isWebLoading = it },
                 onFullscreenChanged = { isVideoFullscreen = it },
+                onReloadRequested = { reloadNonce++ },
                 modifier = Modifier.fillMaxSize()
             )
             if (isWebLoading && !isVideoFullscreen) {
@@ -480,7 +548,7 @@ private fun NativePlayerOverlayScreen(
                         }
                     }
 
-                    if (!useWebMode && player != null) {
+                    if (!useWebMode && player != null && trackSelector != null) {
                         AssistChip(
                             onClick = {
                                 val nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
@@ -545,6 +613,7 @@ private fun extractRegistrableDomain(host: String): String {
  * Lecteur WebView verrouillé exclusivement pour la lecture vidéo d'un lien iframe :
  * - Aucune barre d'adresse ni navigation libre vers d'autres sites
  * - Blocage des popups (window.open / onCreateWindow / boîtes JS) et des régies pub
+ * - Gestion de onRenderProcessGone pour éviter qu'un crash du moteur Web ne ferme l'app
  * - Support natif du plein écran HTML5 vidéo (onShowCustomView / onHideCustomView)
  */
 @SuppressLint("SetJavaScriptEnabled")
@@ -554,6 +623,7 @@ private fun LockedVideoWebPlayer(
     reloadKey: Int,
     onLoadingChanged: (Boolean) -> Unit,
     onFullscreenChanged: (Boolean) -> Unit,
+    onReloadRequested: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val adDomains = remember {
@@ -567,46 +637,10 @@ private fun LockedVideoWebPlayer(
         )
     }
 
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var webInitError by remember(url, reloadKey) { mutableStateOf<String?>(null) }
-    var customFullscreenView by remember { mutableStateOf<View?>(null) }
-    var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
-    val webViewRef = remember { mutableStateOf<WebView?>(null) }
-
-    BackHandler(enabled = customFullscreenView != null) {
-        runCatching { customViewCallback?.onCustomViewHidden() }
-        customFullscreenView = null
-        customViewCallback = null
-        onFullscreenChanged(false)
-    }
-
-    DisposableEffect(url, reloadKey) {
-        onDispose {
-            runCatching { customViewCallback?.onCustomViewHidden() }
-            customFullscreenView = null
-            customViewCallback = null
-            onFullscreenChanged(false)
-            webViewRef.value?.let { wv ->
-                runCatching {
-                    wv.stopLoading()
-                    wv.loadUrl("about:blank")
-                    wv.removeAllViews()
-                    wv.destroy()
-                }
-            }
-            webViewRef.value = null
-        }
-    }
-
-    if (webInitError != null) {
-        Box(modifier = modifier.background(Color.Black), contentAlignment = Alignment.Center) {
-            Text(
-                text = webInitError ?: "Lecteur vidéo indisponible sur cet appareil.",
-                color = Color(0xFFFCA5A5),
-                fontSize = 14.sp
-            )
-        }
-        return
-    }
+    var customFullscreenView by remember(url, reloadKey) { mutableStateOf<View?>(null) }
+    var customViewCallback by remember(url, reloadKey) { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
     val antiPopupJs = remember {
         """
@@ -622,13 +656,60 @@ private fun LockedVideoWebPlayer(
         """.trimIndent()
     }
 
+    LaunchedEffect(url, reloadKey) {
+        onLoadingChanged(true)
+        onFullscreenChanged(false)
+    }
+
+    BackHandler(enabled = customFullscreenView != null) {
+        runCatching { customViewCallback?.onCustomViewHidden() }
+        customFullscreenView = null
+        customViewCallback = null
+        onFullscreenChanged(false)
+    }
+
+    DisposableEffect(url, reloadKey) {
+        onDispose {
+            runCatching { customViewCallback?.onCustomViewHidden() }
+            customFullscreenView = null
+            customViewCallback = null
+            onFullscreenChanged(false)
+            onLoadingChanged(false)
+        }
+    }
+
+    if (webInitError != null) {
+        Box(modifier = modifier.background(Color.Black).padding(24.dp), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = webInitError ?: "Lecteur vidéo indisponible sur cet appareil.",
+                    color = Color(0xFFFCA5A5),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(
+                    onClick = {
+                        webInitError = null
+                        onReloadRequested()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                ) {
+                    Text("Réessayer")
+                }
+            }
+        }
+        return
+    }
+
     Box(modifier = modifier.background(Color.Black)) {
         key(url, reloadKey) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     try {
-                        val initialDomain = extractRegistrableDomain(Uri.parse(url).host.orEmpty())
+                        val parsedHost = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
+                        val initialDomain = extractRegistrableDomain(parsedHost)
                         var initialPageLoaded = false
                         val allowedDomains = mutableSetOf<String>().apply {
                             if (initialDomain.isNotBlank()) add(initialDomain)
@@ -651,7 +732,10 @@ private fun LockedVideoWebPlayer(
                                 loadWithOverviewMode = true
                                 useWideViewPort = true
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                userAgentString = userAgentString.replace("; wv)", ")").replace("Version/4.0 ", "")
+                                val rawUa = userAgentString.orEmpty()
+                                if (rawUa.isNotBlank()) {
+                                    userAgentString = rawUa.replace("; wv)", ")").replace("Version/4.0 ", "")
+                                }
                             }
                             runCatching {
                                 CookieManager.getInstance().setAcceptCookie(true)
@@ -688,16 +772,20 @@ private fun LockedVideoWebPlayer(
 
                                 override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                                     if (view == null) return
-                                    customViewCallback?.onCustomViewHidden()
-                                    customFullscreenView = view
-                                    customViewCallback = callback
-                                    onFullscreenChanged(true)
+                                    mainHandler.post {
+                                        runCatching { customViewCallback?.onCustomViewHidden() }
+                                        customFullscreenView = view
+                                        customViewCallback = callback
+                                        onFullscreenChanged(true)
+                                    }
                                 }
 
                                 override fun onHideCustomView() {
-                                    customFullscreenView = null
-                                    customViewCallback = null
-                                    onFullscreenChanged(false)
+                                    mainHandler.post {
+                                        customFullscreenView = null
+                                        customViewCallback = null
+                                        onFullscreenChanged(false)
+                                    }
                                 }
                             }
                             webViewClient = object : WebViewClient() {
@@ -713,11 +801,9 @@ private fun LockedVideoWebPlayer(
                                     if (request?.isForMainFrame == true) {
                                         val targetDomain = extractRegistrableDomain(host)
                                         if (!initialPageLoaded && targetDomain.isNotBlank()) {
-                                            // Autoriser uniquement la redirection initiale de l'embed (ex: lien court -> lecteur)
                                             allowedDomains.add(targetDomain)
                                             return false
                                         }
-                                        // Bloquer toute sortie hors du domaine du lecteur vidéo
                                         if (targetDomain.isNotBlank() && !allowedDomains.contains(targetDomain)) {
                                             return true
                                         }
@@ -727,14 +813,25 @@ private fun LockedVideoWebPlayer(
 
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     super.onPageStarted(view, url, favicon)
-                                    onLoadingChanged(true)
+                                    mainHandler.post { onLoadingChanged(true) }
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
                                     initialPageLoaded = true
-                                    onLoadingChanged(false)
-                                    view?.evaluateJavascript(antiPopupJs, null)
+                                    mainHandler.post { onLoadingChanged(false) }
+                                    runCatching { view?.evaluateJavascript(antiPopupJs, null) }
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    super.onReceivedError(view, request, error)
+                                    if (request?.isForMainFrame == true) {
+                                        mainHandler.post { onLoadingChanged(false) }
+                                    }
                                 }
 
                                 override fun shouldInterceptRequest(
@@ -747,14 +844,38 @@ private fun LockedVideoWebPlayer(
                                     }
                                     return super.shouldInterceptRequest(view, request)
                                 }
+
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?
+                                ): Boolean {
+                                    mainHandler.post {
+                                        onLoadingChanged(false)
+                                        webInitError = "Le moteur vidéo a redémarré. Appuyez sur Réessayer ou changez de serveur."
+                                    }
+                                    return true
+                                }
                             }
-                            onLoadingChanged(true)
-                            loadUrl(url)
-                            webViewRef.value = this
+                            post { runCatching { loadUrl(url) } }
                         }
                     } catch (t: Throwable) {
-                        webInitError = t.localizedMessage ?: "Erreur d’initialisation du lecteur vidéo."
+                        mainHandler.post {
+                            onLoadingChanged(false)
+                            webInitError = t.localizedMessage ?: "Erreur d’initialisation du lecteur vidéo."
+                        }
                         FrameLayout(ctx)
+                    }
+                },
+                onRelease = { view ->
+                    if (view is WebView) {
+                        runCatching {
+                            view.stopLoading()
+                            view.webChromeClient = null
+                            view.webViewClient = WebViewClient()
+                            (view.parent as? ViewGroup)?.removeView(view)
+                            view.removeAllViews()
+                            view.destroy()
+                        }
                     }
                 }
             )
@@ -777,10 +898,12 @@ private fun LockedVideoWebPlayer(
                                 )
                             )
                         }
+                    },
+                    onRelease = { container ->
+                        runCatching { container.removeAllViews() }
                     }
                 )
             }
         }
     }
 }
-
