@@ -108,7 +108,7 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
 
   const featuredWork = works[0];
 
-  if (!isConfigured) {
+  if (!isConfigured && works.length === 0) {
     return (
       <div className="py-16 flex items-center justify-center">
         <div className="max-w-lg w-full bg-zinc-900 border border-zinc-800 rounded-3xl p-8 md:p-10 text-center space-y-5 shadow-2xl">
@@ -208,6 +208,31 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
         </div>
       )}
       
+      {!isConfigured && (
+        <div className="bg-gradient-to-r from-red-950/40 via-zinc-900 to-zinc-900 border border-red-500/30 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-lg">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-red-600/20 border border-red-500/30 text-red-400 flex items-center justify-center shrink-0">
+              <Database className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-white text-xs sm:text-sm font-bold">
+                Mode Démo actif (Échantillons HLS & MP4)
+              </p>
+              <p className="text-zinc-400 text-xs">
+                Catalogue de démonstration prêt à lire et télécharger. Connectez votre projet Supabase pour charger vos 450k+ fiches réelles.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenConfig}
+            className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold shrink-0 transition-all shadow cursor-pointer"
+          >
+            Connecter Supabase
+          </button>
+        </div>
+      )}
+
       {/* Hero Banner */}
       {!searchQuery && featuredWork && (
         <section className="relative rounded-3xl overflow-hidden border border-zinc-800/80 bg-zinc-900 shadow-2xl">

@@ -27,6 +27,7 @@ import { PlayerModal } from './components/PlayerModal';
 import { DownloadsView } from './components/DownloadsView';
 import { AndroidCodeExplorer } from './components/AndroidCodeExplorer';
 import { SupabaseConfigModal } from './components/SupabaseConfigModal';
+import { MOCK_CATALOG } from './data/mockCatalog';
 import { CheckCircle2 } from 'lucide-react';
 
 const PROGRESS_STORAGE_KEY = 'cineflow_playback_progress';
@@ -170,11 +171,14 @@ export default function App() {
     const healthPromise = checkConnectionStatus(supabaseUrl, supabaseKey, activeTmdbKey);
 
     if (!supabaseUrl.trim() || !supabaseKey.trim()) {
-      setGroupedWorks([]);
+      setGroupedWorks(MOCK_CATALOG);
       setCatalogError(null);
       setHasMoreByType({ film: false, serie: false, anime: false });
       setOffsetsByType({ film: 0, serie: 0, anime: 0 });
-      setConnectionStatus(await healthPromise);
+      setConnectionStatus({
+        supabase: { status: 'not_configured', detail: 'Mode Démo (Local)' },
+        tmdb: { status: 'not_configured', detail: 'Échantillons intégrés' }
+      });
       return;
     }
 
