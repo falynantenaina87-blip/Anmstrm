@@ -119,6 +119,8 @@ export interface ConnectionStatus {
   tmdb: ServiceCheckResult;
 }
 
+export type DownloadQuality = 'Auto' | '1080p' | '720p' | '480p' | '360p' | '240p';
+
 export interface DownloadItem {
   id: string;
   workId: string;
@@ -127,6 +129,7 @@ export interface DownloadItem {
   seasonNumber?: number;
   episodeNumber?: number;
   language?: LanguageCode;
+  quality?: DownloadQuality;
   serverName?: string;
   posterUrl: string;
   progress: number; // 0 to 100

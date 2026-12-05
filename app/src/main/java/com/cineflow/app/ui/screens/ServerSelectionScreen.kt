@@ -1,6 +1,7 @@
 package com.cineflow.app.ui.screens
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -19,10 +20,104 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cineflow.app.data.model.DownloadQuality
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.LangueCode
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
+
+@Composable
+fun DownloadQualityDialog(
+    title: String,
+    subtitle: String? = null,
+    initialQuality: DownloadQuality = DownloadQuality.Q480,
+    onDismiss: () -> Unit,
+    onConfirm: (DownloadQuality) -> Unit
+) {
+    var pickedQuality by remember { mutableStateOf(initialQuality) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF18181B),
+        titleContentColor = Color.White,
+        textContentColor = Color(0xFFE4E4E7),
+        title = {
+            Column {
+                Text(
+                    text = title,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = subtitle,
+                        color = Color(0xFFA1A1AA),
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                DownloadQuality.entries.forEach { quality ->
+                    val selected = pickedQuality == quality
+                    Surface(
+                        color = if (selected) Color(0xFF27272A) else Color(0xFF09090B),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) Color(0xFFDC2626) else Color(0xFF27272A),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable { pickedQuality = quality }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = quality.label,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = quality.hint,
+                                    color = Color(0xFFA1A1AA),
+                                    fontSize = 11.sp
+                                )
+                            }
+                            RadioButton(
+                                selected = selected,
+                                onClick = { pickedQuality = quality },
+                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFFDC2626))
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(pickedQuality) },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("Télécharger (${pickedQuality.label})", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Annuler", color = Color(0xFFA1A1AA))
+            }
+        }
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -33,12 +128,14 @@ fun ServerSelectionScreen(
     onRefreshLecteurs: () -> Unit = {},
     onBack: () -> Unit,
     onPlayStream: (ResolvedLecteur) -> Unit,
-    onDownloadEpisode: (ResolvedLecteur) -> Unit,
-    onBatchDownloadSeason: (List<GroupedEpisode>, LangueCode?) -> Unit
+    onDownloadEpisode: (ResolvedLecteur, DownloadQuality) -> Unit,
+    onBatchDownloadSeason: (List<GroupedEpisode>, LangueCode?, DownloadQuality) -> Unit
 ) {
     var selectedLanguage by remember(episode.key) {
         mutableStateOf<LangueCode?>(null)
     }
+    var pendingSingleQualityLecteur by remember { mutableStateOf<ResolvedLecteur?>(null) }
+    var showBatchQualityDialog by remember { mutableStateOf(false) }
 
     val filteredLecteurs = remember(episode, selectedLanguage) {
         if (selectedLanguage == null) episode.lecteurs
@@ -49,6 +146,30 @@ fun ServerSelectionScreen(
         mutableStateOf(
             filteredLecteurs.firstOrNull { it.statut == StatutLecteur.ACTIF }
                 ?: filteredLecteurs.firstOrNull()
+        )
+    }
+
+    pendingSingleQualityLecteur?.let { lecteurToDownload ->
+        DownloadQualityDialog(
+            title = "Choisir la qualité",
+            subtitle = "${episode.titreSerie} • S${episode.saison} Ép.${episode.episode}",
+            onDismiss = { pendingSingleQualityLecteur = null },
+            onConfirm = { quality ->
+                pendingSingleQualityLecteur = null
+                onDownloadEpisode(lecteurToDownload, quality)
+            }
+        )
+    }
+
+    if (showBatchQualityDialog) {
+        DownloadQualityDialog(
+            title = "Qualité du lot (${seasonEpisodes.size} épisodes)",
+            subtitle = selectedLanguage?.let { "Langue sélectionnée : ${it.label}" } ?: "Toutes langues (priorité VF)",
+            onDismiss = { showBatchQualityDialog = false },
+            onConfirm = { quality ->
+                showBatchQualityDialog = false
+                onBatchDownloadSeason(seasonEpisodes, selectedLanguage, quality)
+            }
         )
     }
 
@@ -189,72 +310,72 @@ fun ServerSelectionScreen(
                     }
                 }
             } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(filteredLecteurs, key = { it.id }) { lecteur ->
-                    val isSelected = selectedLecteur?.id == lecteur.id
-                    val isActif = lecteur.statut == StatutLecteur.ACTIF
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(filteredLecteurs, key = { it.id }) { lecteur ->
+                        val isSelected = selectedLecteur?.id == lecteur.id
+                        val isActif = lecteur.statut == StatutLecteur.ACTIF
 
-                    Surface(
-                        onClick = { if (isActif) selectedLecteur = lecteur },
-                        color = if (isSelected) Color(0xFF27272A) else Color(0xFF18181B),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(
-                                width = if (isSelected) 1.5.dp else 1.dp,
-                                color = if (isSelected) Color(0xFFDC2626) else Color(0xFF27272A),
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Surface(
+                            onClick = { if (isActif) selectedLecteur = lecteur },
+                            color = if (isSelected) Color(0xFF27272A) else Color(0xFF18181B),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) Color(0xFFDC2626) else Color(0xFF27272A),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
                         ) {
-                            Column {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = lecteur.nomServeur,
-                                        color = if (isActif) Color.White else Color(0xFF71717A),
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 15.sp
-                                    )
-                                    Surface(
-                                        color = Color(0xFF3F3F46),
-                                        shape = RoundedCornerShape(6.dp)
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
-                                            text = lecteur.langue.label,
-                                            color = Color.White,
-                                            fontSize = 10.sp,
+                                            text = lecteur.nomServeur,
+                                            color = if (isActif) Color.White else Color(0xFF71717A),
                                             fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            fontSize = 15.sp
                                         )
+                                        Surface(
+                                            color = Color(0xFF3F3F46),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = lecteur.langue.label,
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
                                     }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = if (isActif) "Disponible • ${lecteur.qualite}" else "Indisponible actuellement",
+                                        color = if (isActif) Color(0xFF34D399) else Color(0xFFF87171),
+                                        fontSize = 12.sp
+                                    )
                                 }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = if (isActif) "Disponible • ${lecteur.qualite}" else "Indisponible actuellement",
-                                    color = if (isActif) Color(0xFF34D399) else Color(0xFFF87171),
-                                    fontSize = 12.sp
+
+                                RadioButton(
+                                    selected = isSelected,
+                                    enabled = isActif,
+                                    onClick = { if (isActif) selectedLecteur = lecteur }
                                 )
                             }
-
-                            RadioButton(
-                                selected = isSelected,
-                                enabled = isActif,
-                                onClick = { if (isActif) selectedLecteur = lecteur }
-                            )
                         }
                     }
                 }
-            }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -278,7 +399,7 @@ fun ServerSelectionScreen(
                 }
 
                 OutlinedButton(
-                    onClick = { selectedLecteur?.let(onDownloadEpisode) },
+                    onClick = { selectedLecteur?.let { pendingSingleQualityLecteur = it } },
                     enabled = selectedLecteur != null,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -294,7 +415,7 @@ fun ServerSelectionScreen(
             if (seasonEpisodes.size > 1) {
                 Spacer(modifier = Modifier.height(10.dp))
                 TextButton(
-                    onClick = { onBatchDownloadSeason(seasonEpisodes, selectedLanguage) },
+                    onClick = { showBatchQualityDialog = true },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(

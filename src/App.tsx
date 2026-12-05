@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ConnectionStatus,
+  DownloadQuality,
   GroupedEpisode,
   GroupedWork,
   DownloadItem,
@@ -374,7 +375,7 @@ export default function App() {
         setDownloads(prev =>
           prev.map(d =>
             d.id === item.id
-              ? { ...d, progress: 100, status: 'completed', fileSize: 'Flux HD' }
+              ? { ...d, progress: 100, status: 'completed', fileSize: item.quality && item.quality !== 'Auto' ? `Flux ${item.quality}` : 'Flux HD' }
               : d
           )
         );
@@ -495,7 +496,11 @@ export default function App() {
     });
   };
 
-  const handleDownloadEpisode = (episode: GroupedEpisode, lecteur: MergedLecteur) => {
+  const handleDownloadEpisode = (
+    episode: GroupedEpisode,
+    lecteur: MergedLecteur,
+    quality: DownloadQuality = 'Auto'
+  ) => {
     const parentWork = groupedWorks.find(w => w.titre_serie === episode.titre_serie);
     if (!parentWork) return;
 
@@ -514,6 +519,7 @@ export default function App() {
       seasonNumber: episode.saison,
       episodeNumber: episode.episode,
       language: lecteur.langue,
+      quality,
       serverName: lecteur.nom_serveur,
       posterUrl: parentWork.poster_url,
       progress: 0,
@@ -524,14 +530,15 @@ export default function App() {
     };
 
     setDownloads(prev => [newItem, ...prev]);
-    showToast(`« ${episode.episode_title} » ajouté à la file d'attente.`);
+    showToast(`« ${episode.episode_title} » ajouté en ${quality}.`);
   };
 
   const handleDownloadSeasonBatch = async (
     work: GroupedWork,
     season: number,
     episodes: GroupedEpisode[],
-    languageFilter?: LanguageCode | null
+    languageFilter?: LanguageCode | null,
+    quality: DownloadQuality = 'Auto'
   ) => {
     let hydratedEpisodes = episodes;
     const missingIds = Array.from(
@@ -580,6 +587,7 @@ export default function App() {
         seasonNumber: ep.saison,
         episodeNumber: ep.episode,
         language: bestLecteur.langue,
+        quality,
         serverName: bestLecteur.nom_serveur,
         posterUrl: work.poster_url,
         progress: 0,
@@ -596,7 +604,7 @@ export default function App() {
     }
 
     setDownloads(prev => [...toAdd, ...prev]);
-    showToast(`${toAdd.length} épisodes de la saison ${season} ajoutés (2 max en parallèle).`);
+    showToast(`${toAdd.length} épisodes de la saison ${season} ajoutés en ${quality}.`);
   };
 
   const handleTogglePauseResume = (id: string) => {

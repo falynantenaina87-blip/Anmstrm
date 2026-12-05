@@ -3,6 +3,7 @@ package com.cineflow.app.worker
 import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.work.*
 import com.cineflow.app.data.local.AppDatabase
@@ -15,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.concurrent.TimeUnit
 
 @OptIn(UnstableApi::class)
 class DownloadQueueManager(private val context: Context) {
@@ -24,7 +26,12 @@ class DownloadQueueManager(private val context: Context) {
     private val repository = SupabaseCatalogRepository()
     private val scope = CoroutineScope(Dispatchers.IO)
 
-    fun enqueueEpisode(work: GroupedWork, episode: GroupedEpisode, lecteur: ResolvedLecteur) {
+    fun enqueueEpisode(
+        work: GroupedWork,
+        episode: GroupedEpisode,
+        lecteur: ResolvedLecteur,
+        targetQuality: DownloadQuality = DownloadQuality.AUTO
+    ) {
         scope.launch {
             val activeServersJson = Json.encodeToString(
                 episode.lecteurs.filter { it.statut == StatutLecteur.ACTIF }
@@ -42,6 +49,7 @@ class DownloadQueueManager(private val context: Context) {
                     posterUrl = work.posterUrl,
                     iframeUrl = lecteur.urlIframe,
                     fallbackLecteursJson = activeServersJson,
+                    targetQuality = targetQuality.label,
                     status = DownloadStatus.QUEUED.name
                 )
             )
@@ -52,7 +60,8 @@ class DownloadQueueManager(private val context: Context) {
     fun enqueueSeasonBatch(
         work: GroupedWork,
         episodes: List<GroupedEpisode>,
-        preferredLanguage: LangueCode? = null
+        preferredLanguage: LangueCode? = null,
+        targetQuality: DownloadQuality = DownloadQuality.AUTO
     ) {
         scope.launch {
             val missingIds = episodes
@@ -72,13 +81,17 @@ class DownloadQueueManager(private val context: Context) {
             }
 
             for (ep in hydratedEpisodes) {
-                val chosen = (preferredLanguage?.let { lang ->
-                    ep.lecteurs.firstOrNull { it.statut == StatutLecteur.ACTIF && it.langue == lang }
-                }) ?: ep.lecteurs.firstOrNull { it.statut == StatutLecteur.ACTIF } ?: continue
+                val active = ep.lecteurs.filter { it.statut == StatutLecteur.ACTIF }
+                val langFiltered = if (preferredLanguage != null) {
+                    active.filter { it.langue == preferredLanguage }.ifEmpty { active }
+                } else {
+                    active
+                }
+                val chosen = (if (targetQuality != DownloadQuality.AUTO) {
+                    langFiltered.firstOrNull { it.qualite.contains(targetQuality.label, ignoreCase = true) }
+                } else null) ?: langFiltered.firstOrNull() ?: continue
 
-                val activeServersJson = Json.encodeToString(
-                    ep.lecteurs.filter { it.statut == StatutLecteur.ACTIF }
-                )
+                val activeServersJson = Json.encodeToString(active)
 
                 dao.insertDownload(
                     DownloadedEpisodeEntity(
@@ -93,6 +106,7 @@ class DownloadQueueManager(private val context: Context) {
                         posterUrl = work.posterUrl,
                         iframeUrl = chosen.urlIframe,
                         fallbackLecteursJson = activeServersJson,
+                        targetQuality = targetQuality.label,
                         status = DownloadStatus.QUEUED.name
                     )
                 )
@@ -104,7 +118,7 @@ class DownloadQueueManager(private val context: Context) {
     fun pauseDownload(episodeKey: String) {
         scope.launch {
             workManager.cancelUniqueWork("dl_$episodeKey")
-            dao.updateStatus(episodeKey, DownloadStatus.PAUSED.name)
+            dao.updateStatusKeepProgress(episodeKey, DownloadStatus.PAUSED.name)
             runCatching {
                 DownloadService.sendSetStopReason(
                     context, CineFlowDownloadService::class.java, episodeKey, 1, false
@@ -115,12 +129,18 @@ class DownloadQueueManager(private val context: Context) {
 
     fun resumeDownload(episodeKey: String) {
         scope.launch {
-            dao.updateProgress(episodeKey, DownloadStatus.QUEUED.name, 0)
-            runCatching {
-                DownloadService.sendSetStopReason(
-                    context, CineFlowDownloadService::class.java, episodeKey, 0, false
+            val existing = CineFlowDownloadService.getExistingDownload(context, episodeKey)
+            if (existing != null && existing.state == Download.STATE_COMPLETED) {
+                dao.updateProgressAndSize(
+                    id = episodeKey,
+                    status = DownloadStatus.COMPLETED.name,
+                    progress = 100,
+                    fileSize = CineFlowDownloadService.formatFileSize(existing.bytesDownloaded)
                 )
+                return@launch
             }
+            // Conserver la progression actuelle au lieu de tout remettre à 0 %
+            dao.updateStatusKeepProgress(episodeKey, DownloadStatus.QUEUED.name)
             scheduleNextIfSlotFree(forceReplace = true)
         }
     }
@@ -149,6 +169,7 @@ class DownloadQueueManager(private val context: Context) {
             .forEach { entity ->
                 val request = OneTimeWorkRequestBuilder<DownloadWorker>()
                     .setInputData(workDataOf("EPISODE_KEY" to entity.id))
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                     .setConstraints(
                         Constraints.Builder()
                             .setRequiredNetworkType(NetworkType.CONNECTED)

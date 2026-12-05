@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { GroupedWork, GroupedEpisode } from '../types';
+import { GroupedWork, GroupedEpisode, DownloadQuality } from '../types';
+import { DownloadQualityModal } from './DownloadQualityModal';
 import { X, Play, Download, Star, Calendar, Clock, CheckCircle2, Layers, Film } from 'lucide-react';
 
 interface DetailModalProps {
@@ -7,7 +8,13 @@ interface DetailModalProps {
   onClose: () => void;
   onSelectEpisode: (episode: GroupedEpisode, seasonEpisodes: GroupedEpisode[]) => void;
   onLoadSeasonLecteurs?: (work: GroupedWork, season: number, seasonEpisodes: GroupedEpisode[]) => void;
-  onDownloadSeasonBatch: (work: GroupedWork, season: number, episodes: GroupedEpisode[]) => void;
+  onDownloadSeasonBatch: (
+    work: GroupedWork,
+    season: number,
+    episodes: GroupedEpisode[],
+    languageFilter?: null,
+    quality?: DownloadQuality
+  ) => void;
   downloadedKeys: string[];
 }
 
@@ -20,6 +27,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   downloadedKeys
 }) => {
   const [selectedSeason, setSelectedSeason] = useState<number>(work.seasons[0] || 1);
+  const [showBatchQualityModal, setShowBatchQualityModal] = useState(false);
 
   useEffect(() => {
     setSelectedSeason(work.seasons[0] || 1);
@@ -142,7 +150,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               {seasonEpisodes.length > 1 && (
                 <button
                   type="button"
-                  onClick={() => onDownloadSeasonBatch(work, selectedSeason, seasonEpisodes)}
+                  onClick={() => setShowBatchQualityModal(true)}
                   disabled={allSeasonDownloaded}
                   className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all ${
                     allSeasonDownloaded
@@ -257,6 +265,18 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         </div>
 
       </div>
+
+      {showBatchQualityModal && (
+        <DownloadQualityModal
+          title={`Qualité pour la saison ${selectedSeason}`}
+          subtitle={`${work.titre_serie} • ${seasonEpisodes.length} épisode(s)`}
+          onClose={() => setShowBatchQualityModal(false)}
+          onConfirm={quality => {
+            setShowBatchQualityModal(false);
+            onDownloadSeasonBatch(work, selectedSeason, seasonEpisodes, null, quality);
+          }}
+        />
+      )}
     </div>
   );
 };

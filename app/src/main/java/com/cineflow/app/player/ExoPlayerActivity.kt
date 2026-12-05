@@ -478,6 +478,8 @@ private fun NativePlayerOverlayScreen(
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
                     .background(Color(0x99000000))
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween

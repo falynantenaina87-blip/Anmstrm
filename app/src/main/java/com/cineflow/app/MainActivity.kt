@@ -377,13 +377,13 @@ private fun CineFlowApp() {
                         onPlayStream = { lecteur ->
                             launchEpisodePlayback(activeWork, activeEpisode, lecteur)
                         },
-                        onDownloadEpisode = { lecteur ->
-                            downloadQueueManager.enqueueEpisode(activeWork, activeEpisode, lecteur)
-                            Toast.makeText(context, "Ajouté aux téléchargements", Toast.LENGTH_SHORT).show()
+                        onDownloadEpisode = { lecteur, quality ->
+                            downloadQueueManager.enqueueEpisode(activeWork, activeEpisode, lecteur, quality)
+                            Toast.makeText(context, "Téléchargement ajouté (${quality.label})", Toast.LENGTH_SHORT).show()
                         },
-                        onBatchDownloadSeason = { episodes, lang ->
-                            downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang)
-                            Toast.makeText(context, "${episodes.size} épisodes ajoutés à la file", Toast.LENGTH_SHORT).show()
+                        onBatchDownloadSeason = { episodes, lang, quality ->
+                            downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
+                            Toast.makeText(context, "${episodes.size} épisodes ajoutés (${quality.label})", Toast.LENGTH_SHORT).show()
                         }
                     )
                 }
@@ -407,9 +407,9 @@ private fun CineFlowApp() {
                                 }
                             }
                         },
-                        onDownloadSeasonBatch = { _, episodes ->
-                            downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, null)
-                            Toast.makeText(context, "${episodes.size} épisodes ajoutés à la file", Toast.LENGTH_SHORT).show()
+                        onDownloadSeasonBatch = { _, episodes, quality ->
+                            downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, null, quality)
+                            Toast.makeText(context, "${episodes.size} épisodes ajoutés (${quality.label})", Toast.LENGTH_SHORT).show()
                         }
                     )
                 }

@@ -25,6 +25,7 @@ data class DownloadedEpisodeEntity(
     val posterUrl: String,
     val iframeUrl: String,
     val fallbackLecteursJson: String = "[]",
+    val targetQuality: String = "Auto",
     val streamUrl: String = "",
     val referer: String = "",
     val userAgent: String = "",
@@ -79,6 +80,12 @@ interface DownloadDao {
     @Query("UPDATE downloaded_episodes SET status = :status, progress = :progress, errorMessage = '' WHERE id = :id")
     suspend fun updateProgress(id: String, status: String, progress: Int)
 
+    @Query("UPDATE downloaded_episodes SET status = :status, progress = :progress, fileSize = CASE WHEN :fileSize != '' THEN :fileSize ELSE fileSize END, errorMessage = '' WHERE id = :id")
+    suspend fun updateProgressAndSize(id: String, status: String, progress: Int, fileSize: String)
+
+    @Query("UPDATE downloaded_episodes SET status = :status, errorMessage = '' WHERE id = :id")
+    suspend fun updateStatusKeepProgress(id: String, status: String)
+
     @Query("UPDATE downloaded_episodes SET status = :status, progress = :progress, errorMessage = :errorMessage WHERE id = :id")
     suspend fun updateError(id: String, status: String, progress: Int, errorMessage: String)
 
@@ -100,7 +107,7 @@ interface PlaybackProgressDao {
 
 @Database(
     entities = [DownloadedEpisodeEntity::class, PlaybackProgressEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

@@ -176,12 +176,14 @@ private fun DownloadItemCard(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
 
+                    val qualityTag = item.targetQuality.takeIf { it.isNotBlank() } ?: "Auto"
+                    val sizeSuffix = item.fileSize.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
                     val statusLabel = when {
-                        isCompleted -> "Prêt hors-ligne • ${item.language}"
-                        isDownloading -> "Téléchargement ${item.progress}% • ${item.language}"
-                        isPaused -> "En pause (${item.progress}%)"
+                        isCompleted -> "Prêt hors-ligne • ${item.language} • $qualityTag$sizeSuffix"
+                        isDownloading -> "Téléchargement ${item.progress}% • ${item.language} • $qualityTag$sizeSuffix"
+                        isPaused -> "En pause (${item.progress}%) • $qualityTag$sizeSuffix"
                         isError -> item.errorMessage.ifBlank { "Échec • Appuyez sur Reprendre" }
-                        else -> "En file d'attente • ${item.language}"
+                        else -> "En file d'attente • ${item.language} • $qualityTag"
                     }
                     val statusColor = when {
                         isCompleted -> Color(0xFF34D399)

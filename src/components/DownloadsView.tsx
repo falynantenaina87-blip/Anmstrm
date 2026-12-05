@@ -136,6 +136,11 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                             {item.language}
                           </span>
                         )}
+                        {item.quality && (
+                          <span className="bg-zinc-950 border border-zinc-700 text-zinc-200 text-[11px] font-bold px-2 py-0.5 rounded-md">
+                            {item.quality}
+                          </span>
+                        )}
                         <span className="text-xs text-zinc-400">{item.fileSize}</span>
                       </div>
 

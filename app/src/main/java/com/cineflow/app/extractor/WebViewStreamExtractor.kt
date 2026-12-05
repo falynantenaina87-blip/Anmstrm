@@ -1,9 +1,7 @@
 package com.cineflow.app.extractor
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -18,6 +16,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.cineflow.app.data.model.DownloadQuality
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
@@ -26,6 +25,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
@@ -38,9 +38,16 @@ data class StreamResult(
     val usedLecteur: ResolvedLecteur
 )
 
+private data class DiscoveredCandidate(
+    val url: String,
+    val qualityHeight: Int? = null,
+    val headers: Map<String, String> = emptyMap(),
+    val pageUrl: String = ""
+)
+
 /**
- * Extracteur WebView avec blocage des publicités/popups, auto-clic sur les lecteurs paresseux,
- * inspection DOM/Performance, extraction des cookies et bascule rapide.
+ * Extracteur WebView résilient avec détection multi-format (HLS .m3u8, DASH .mpd, MP4, WebM, MKV, etc.),
+ * interception JS (fetch/XHR/video/jwplayer/iframes imbriqués) et sélection intelligente selon la qualité voulue.
  */
 class WebViewStreamExtractor(private val context: Context) {
 
@@ -49,12 +56,13 @@ class WebViewStreamExtractor(private val context: Context) {
         "popads.net", "popcash.net", "adsterra.com", "exoclick.com",
         "propellerads.com", "juicyads.com", "adnxs.com", "trafficjunky.net",
         "mc.yandex.ru", "onclickalgo.com", "acscdn.com", "histats.com",
-        "tsyndicate.com", "highperformanceformat.com", "realsrv.com"
+        "tsyndicate.com", "highperformanceformat.com", "realsrv.com",
+        "clickadu.com", "hilltopads.net", "admaven.com", "monetag.com"
     )
 
     private val decoyKeywords = listOf(
         "vast", "preroll", "doubleclick", "googlesyndication", "blank.mp4",
-        "empty.mp4", "/ads/", "adserver", "adservice", "popads"
+        "empty.mp4", "/ads/", "adserver", "adservice", "popads", "favicon"
     )
 
     fun normalizeUrl(raw: String): String {
@@ -73,43 +81,103 @@ class WebViewStreamExtractor(private val context: Context) {
             lower.contains(".mp4") ||
             lower.contains(".webm") ||
             lower.contains(".m4v") ||
-            lower.contains("googlevideo.com/videoplayback")
+            lower.contains(".mkv") ||
+            lower.contains(".mov") ||
+            lower.contains("googlevideo.com/videoplayback") ||
+            lower.contains("mime=video")
     }
 
     private fun isLikelyStreamUrl(rawUrl: String): Boolean {
         val lower = rawUrl.trim().lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+        if (lower.startsWith("blob:") || lower.startsWith("data:")) return false
         if (decoyKeywords.any { lower.contains(it) }) return false
-        if (lower.endsWith(".js") || lower.endsWith(".css") || lower.endsWith(".png") ||
-            lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp") ||
-            lower.endsWith(".woff2") || lower.endsWith(".svg") || lower.endsWith(".vtt")
+
+        val pathPart = lower.substringBefore('?').substringBefore('#')
+        if (pathPart.endsWith(".js") || pathPart.endsWith(".css") || pathPart.endsWith(".png") ||
+            pathPart.endsWith(".jpg") || pathPart.endsWith(".jpeg") || pathPart.endsWith(".webp") ||
+            pathPart.endsWith(".woff2") || pathPart.endsWith(".woff") || pathPart.endsWith(".svg") ||
+            pathPart.endsWith(".vtt") || pathPart.endsWith(".srt") || pathPart.endsWith(".ico") ||
+            pathPart.endsWith(".gif") || pathPart.endsWith(".ts") || pathPart.endsWith(".m4s")
         ) {
             return false
         }
+
         return lower.contains(".m3u8") ||
             lower.contains(".mpd") ||
             lower.contains(".mp4") ||
+            lower.contains(".webm") ||
             lower.contains(".m4v") ||
+            lower.contains(".mkv") ||
+            lower.contains(".mov") ||
             lower.contains("master.txt") ||
             lower.contains("playlist.txt") ||
             lower.contains("/get_video") ||
-            lower.contains("googlevideo.com/videoplayback")
+            lower.contains("googlevideo.com/videoplayback") ||
+            lower.contains("mime=video") ||
+            lower.contains("type=mp4") ||
+            lower.contains("format=mp4")
     }
 
-    private fun findActivity(ctx: Context): Activity? {
-        var current: Context? = ctx
-        while (current is ContextWrapper) {
-            if (current is Activity) return current
-            current = current.baseContext
+    private fun parseQualityHeight(labelOrUrl: String?): Int? {
+        if (labelOrUrl.isNullOrBlank()) return null
+        val match = Regex("(2160|1440|1080|720|480|360|240|144)p?", RegexOption.IGNORE_CASE)
+            .find(labelOrUrl)
+        return match?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
+
+    private fun isAdaptivePlaylist(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains(".m3u8") || lower.contains(".mpd") ||
+            lower.contains("master.txt") || lower.contains("playlist.txt")
+    }
+
+    private fun chooseBestCandidate(
+        candidates: List<DiscoveredCandidate>,
+        targetQuality: DownloadQuality
+    ): DiscoveredCandidate? {
+        if (candidates.isEmpty()) return null
+
+        // Si l'utilisateur veut une qualité spécifique (ex: 360p, 480p),
+        // préférer un flux adaptatif HLS/DASH (Media3 DownloadHelper extraira exactement cette piste),
+        // sinon choisir le flux direct le plus proche <= maxHeight.
+        val adaptive = candidates.firstOrNull { isAdaptivePlaylist(it.url) }
+        if (targetQuality != DownloadQuality.AUTO && adaptive != null) {
+            return adaptive
         }
-        return null
+
+        val withHeights = candidates.map { c ->
+            c to (c.qualityHeight ?: parseQualityHeight(c.url))
+        }
+
+        if (targetQuality == DownloadQuality.AUTO) {
+            val highestDirect = withHeights
+                .filter { it.second != null }
+                .maxByOrNull { it.second ?: 0 }
+                ?.first
+            return adaptive ?: highestDirect ?: candidates.first()
+        }
+
+        val targetH = targetQuality.maxHeight
+        val fitting = withHeights
+            .filter { (_, h) -> h != null && h <= targetH }
+            .maxByOrNull { it.second ?: 0 }
+            ?.first
+        if (fitting != null) return fitting
+
+        val lowestKnown = withHeights
+            .filter { (_, h) -> h != null }
+            .minByOrNull { it.second ?: Int.MAX_VALUE }
+            ?.first
+        return lowestKnown ?: adaptive ?: candidates.first()
     }
 
     suspend fun extractWithFallback(
         episode: GroupedEpisode,
         primaryLecteur: ResolvedLecteur,
-        timeoutPerServerMs: Long = 6_000L,
-        maxCandidates: Int = 3
+        targetQuality: DownloadQuality = DownloadQuality.AUTO,
+        timeoutPerServerMs: Long = 14_000L,
+        maxCandidates: Int = 6
     ): StreamResult? {
         val primaryNormalized = primaryLecteur.copy(urlIframe = normalizeUrl(primaryLecteur.urlIframe))
 
@@ -118,6 +186,10 @@ class WebViewStreamExtractor(private val context: Context) {
             .filter { it.statut == StatutLecteur.ACTIF }
 
         val sameLanguage = activeOthers.filter { it.langue == primaryNormalized.langue }
+            .sortedByDescending { c ->
+                val qh = parseQualityHeight(c.qualite)
+                if (targetQuality != DownloadQuality.AUTO && qh != null && qh == targetQuality.maxHeight) 1 else 0
+            }
         val otherLanguages = activeOthers.filter { it.langue != primaryNormalized.langue }
 
         val orderedCandidates = buildList {
@@ -128,7 +200,7 @@ class WebViewStreamExtractor(private val context: Context) {
 
         for (candidate in orderedCandidates) {
             val cleanUrl = normalizeUrl(candidate.urlIframe)
-            if (isDirectMediaUrl(cleanUrl)) {
+            if (isDirectMediaUrl(cleanUrl) && !cleanUrl.contains(".html", ignoreCase = true)) {
                 val uri = runCatching { Uri.parse(cleanUrl) }.getOrNull()
                 val origin = if (uri?.host != null) "${uri.scheme ?: "https"}://${uri.host}" else ""
                 return StreamResult(
@@ -142,7 +214,10 @@ class WebViewStreamExtractor(private val context: Context) {
             }
 
             val captured = withTimeoutOrNull(timeoutPerServerMs) {
-                extractSingleServer(candidate.copy(urlIframe = cleanUrl))
+                extractSingleServer(
+                    lecteur = candidate.copy(urlIframe = cleanUrl),
+                    targetQuality = targetQuality
+                )
             }
             if (captured != null) {
                 return captured
@@ -152,7 +227,10 @@ class WebViewStreamExtractor(private val context: Context) {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun extractSingleServer(lecteur: ResolvedLecteur): StreamResult? =
+    private suspend fun extractSingleServer(
+        lecteur: ResolvedLecteur,
+        targetQuality: DownloadQuality
+    ): StreamResult? =
         withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { continuation ->
                 val mainHandler = Handler(Looper.getMainLooper())
@@ -173,7 +251,10 @@ class WebViewStreamExtractor(private val context: Context) {
                             setSupportMultipleWindows(false)
                             javaScriptCanOpenWindowsAutomatically = false
                             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            userAgentString = userAgentString.replace("; wv)", ")").replace("Version/4.0 ", "")
+                            val rawUa = userAgentString.orEmpty()
+                            if (rawUa.isNotBlank()) {
+                                userAgentString = rawUa.replace("; wv)", ")").replace("Version/4.0 ", "")
+                            }
                         }
                     }
                 }.getOrNull()
@@ -195,7 +276,10 @@ class WebViewStreamExtractor(private val context: Context) {
                 webView.layout(0, 0, 1280, 720)
 
                 val defaultUserAgent = webView.settings.userAgentString
+                    ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
                 val resolved = AtomicBoolean(false)
+                val graceScheduled = AtomicBoolean(false)
+                val discovered = CopyOnWriteArrayList<DiscoveredCandidate>()
                 var currentPageUrl = iframeUrl
 
                 fun destroySafe() {
@@ -204,32 +288,35 @@ class WebViewStreamExtractor(private val context: Context) {
                         runCatching {
                             (webView.parent as? ViewGroup)?.removeView(webView)
                             webView.stopLoading()
-                            webView.loadUrl("about:blank")
+                            webView.webChromeClient = null
+                            webView.webViewClient = WebViewClient()
                             webView.removeAllViews()
                             webView.destroy()
                         }
                     }
                 }
 
-                fun completeWithStream(
-                    streamUrl: String,
-                    headers: Map<String, String> = emptyMap()
-                ) {
-                    if (!isLikelyStreamUrl(streamUrl)) return
+                fun finalizeBestCandidate() {
                     if (!resolved.compareAndSet(false, true)) return
-
                     mainHandler.post {
+                        val best = chooseBestCandidate(discovered.toList(), targetQuality)
+                        if (best == null) {
+                            destroySafe()
+                            if (continuation.isActive) continuation.resume(null)
+                            return@post
+                        }
+                        val pageRef = best.pageUrl.ifBlank { currentPageUrl }.ifBlank { iframeUrl }
                         val cookieStr = runCatching {
-                            val c1 = CookieManager.getInstance().getCookie(streamUrl).orEmpty()
-                            val c2 = CookieManager.getInstance().getCookie(currentPageUrl).orEmpty()
+                            val c1 = CookieManager.getInstance().getCookie(best.url).orEmpty()
+                            val c2 = CookieManager.getInstance().getCookie(pageRef).orEmpty()
                             listOf(c1, c2).filter { it.isNotBlank() }.distinct().joinToString("; ")
                         }.getOrDefault("")
 
                         val result = StreamResult(
-                            streamUrl = streamUrl.trim(),
-                            referer = headers["Referer"] ?: currentPageUrl.ifBlank { iframeUrl },
-                            userAgent = headers["User-Agent"] ?: defaultUserAgent,
-                            origin = headers["Origin"] ?: baseOrigin,
+                            streamUrl = best.url.trim(),
+                            referer = best.headers["Referer"] ?: pageRef,
+                            userAgent = best.headers["User-Agent"] ?: defaultUserAgent,
+                            origin = best.headers["Origin"] ?: baseOrigin,
                             cookie = cookieStr,
                             usedLecteur = lecteur
                         )
@@ -240,42 +327,117 @@ class WebViewStreamExtractor(private val context: Context) {
                     }
                 }
 
+                fun recordCandidate(
+                    streamUrl: String,
+                    qualityLabel: String? = null,
+                    headers: Map<String, String> = emptyMap()
+                ) {
+                    val clean = normalizeUrl(streamUrl)
+                    if (!isLikelyStreamUrl(clean)) return
+                    if (resolved.get()) return
+
+                    val qh = parseQualityHeight(qualityLabel) ?: parseQualityHeight(clean)
+                    if (discovered.none { it.url == clean }) {
+                        discovered.add(
+                            DiscoveredCandidate(
+                                url = clean,
+                                qualityHeight = qh,
+                                headers = headers,
+                                pageUrl = currentPageUrl
+                            )
+                        )
+                    }
+
+                    // Si on a déjà une playlist adaptative (HLS/DASH) ou mode Auto direct sans variante attendue,
+                    // laisser une courte fenêtre (900ms) pour capter d'éventuelles résolutions MP4/m3u8 puis conclure.
+                    if (isAdaptivePlaylist(clean) || targetQuality == DownloadQuality.AUTO) {
+                        if (graceScheduled.compareAndSet(false, true)) {
+                            mainHandler.postDelayed({ finalizeBestCandidate() }, 700L)
+                        }
+                    } else if (qh != null && qh == targetQuality.maxHeight) {
+                        finalizeBestCandidate()
+                    } else if (graceScheduled.compareAndSet(false, true)) {
+                        mainHandler.postDelayed({ finalizeBestCandidate() }, 1_300L)
+                    }
+                }
+
                 val jsBridge = object {
                     @JavascriptInterface
-                    fun onStreamFound(url: String?) {
+                    fun onStreamFound(url: String?, quality: String?) {
                         if (!url.isNullOrBlank()) {
-                            completeWithStream(url)
+                            recordCandidate(url, quality)
                         }
                     }
                 }
                 webView.addJavascriptInterface(jsBridge, "CineFlowBridge")
 
-                val probeJs = """
+                val hookAndProbeJs = """
                     (function() {
                       try {
+                        if (!window.__cfHooked) {
+                          window.__cfHooked = true;
+                          var origOpen = XMLHttpRequest.prototype.open;
+                          XMLHttpRequest.prototype.open = function(method, url) {
+                            try { if (url) CineFlowBridge.onStreamFound(String(url), ''); } catch (e) {}
+                            return origOpen.apply(this, arguments);
+                          };
+                          if (window.fetch) {
+                            var origFetch = window.fetch;
+                            window.fetch = function(input) {
+                              try {
+                                var u = typeof input === 'string' ? input : (input && input.url);
+                                if (u) CineFlowBridge.onStreamFound(String(u), '');
+                              } catch (e) {}
+                              return origFetch.apply(this, arguments);
+                            };
+                          }
+                        }
+
                         var selectors = [
                           '.vjs-big-play-button', '.jw-icon-display', '.plyr__control--overlaid',
-                          '.play-button', '#play', 'button[aria-label*="play" i]', 'video'
+                          '.play-button', '#play', 'button[aria-label*="play" i]', '[class*="play-btn" i]', 'video'
                         ];
                         for (var i = 0; i < selectors.length; i++) {
-                          var el = document.querySelector(selectors[i]);
-                          if (el && typeof el.click === 'function') { el.click(); }
+                          var els = document.querySelectorAll(selectors[i]);
+                          for (var x = 0; x < els.length; x++) {
+                            if (els[x] && typeof els[x].click === 'function') { els[x].click(); }
+                          }
                         }
-                        var vids = document.querySelectorAll('video, source');
+
+                        var sources = document.querySelectorAll('video source, source');
+                        for (var s = 0; s < sources.length; s++) {
+                          var sUrl = sources[s].src || sources[s].getAttribute('src');
+                          var sLabel = sources[s].getAttribute('label') || sources[s].getAttribute('size') || sources[s].getAttribute('data-res') || '';
+                          if (sUrl && sUrl.indexOf('http') === 0) {
+                            CineFlowBridge.onStreamFound(sUrl, sLabel);
+                          }
+                        }
+
+                        var vids = document.querySelectorAll('video');
                         for (var j = 0; j < vids.length; j++) {
                           var src = vids[j].currentSrc || vids[j].src || vids[j].getAttribute('src');
                           if (src && src.indexOf('http') === 0 && src.indexOf('blob:') !== 0) {
-                            CineFlowBridge.onStreamFound(src);
-                            return;
+                            CineFlowBridge.onStreamFound(src, '');
                           }
                         }
+
+                        if (typeof jwplayer === 'function') {
+                          try {
+                            var pl = jwplayer().getPlaylist && jwplayer().getPlaylist();
+                            if (pl && pl[0] && pl[0].sources) {
+                              pl[0].sources.forEach(function(item) {
+                                if (item && item.file) CineFlowBridge.onStreamFound(item.file, item.label || '');
+                              });
+                            }
+                          } catch (e) {}
+                        }
+
                         if (window.performance && performance.getEntriesByType) {
                           var entries = performance.getEntriesByType('resource');
                           for (var k = entries.length - 1; k >= 0; k--) {
                             var name = entries[k].name || '';
-                            if (/\.(m3u8|mpd|mp4)(\?|$)/i.test(name) || name.indexOf('/get_video') !== -1) {
-                              CineFlowBridge.onStreamFound(name);
-                              return;
+                            if (/\.(m3u8|mpd|mp4|webm|m4v)(\?|$)/i.test(name) || name.indexOf('/get_video') !== -1 || name.indexOf('videoplayback') !== -1) {
+                              CineFlowBridge.onStreamFound(name, '');
                             }
                           }
                         }
@@ -301,27 +463,29 @@ class WebViewStreamExtractor(private val context: Context) {
                         val scheme = request?.url?.scheme?.lowercase().orEmpty()
                         val host = request?.url?.host.orEmpty()
 
-                        if (scheme != "http" && scheme != "https") {
-                            return true
-                        }
-                        if (adDomains.any { host.contains(it, ignoreCase = true) }) {
-                            return true
-                        }
+                        if (scheme != "http" && scheme != "https") return true
+                        if (adDomains.any { host.contains(it, ignoreCase = true) }) return true
                         if (request?.isForMainFrame == true && url.isNotBlank()) {
                             currentPageUrl = url
                         }
                         return false
                     }
 
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        if (!url.isNullOrBlank()) currentPageUrl = url
+                        runCatching { view?.evaluateJavascript(hookAndProbeJs, null) }
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         if (!url.isNullOrBlank()) currentPageUrl = url
                         if (resolved.get()) return
-                        view?.evaluateJavascript(probeJs, null)
-                        listOf(700L, 1800L, 3200L).forEach { delayMs ->
+                        runCatching { view?.evaluateJavascript(hookAndProbeJs, null) }
+                        listOf(600L, 1_600L, 3_000L, 5_000L, 7_500L).forEach { delayMs ->
                             mainHandler.postDelayed({
                                 if (!resolved.get() && continuation.isActive) {
-                                    view?.evaluateJavascript(probeJs, null)
+                                    runCatching { view?.evaluateJavascript(hookAndProbeJs, null) }
                                 }
                             }, delayMs)
                         }
@@ -339,7 +503,7 @@ class WebViewStreamExtractor(private val context: Context) {
                         }
 
                         if (!resolved.get() && isLikelyStreamUrl(url)) {
-                            completeWithStream(url, request.requestHeaders ?: emptyMap())
+                            recordCandidate(url, null, request.requestHeaders ?: emptyMap())
                         }
                         return super.shouldInterceptRequest(view, request)
                     }

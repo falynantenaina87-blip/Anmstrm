@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.cineflow.app.data.model.DownloadQuality
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.GroupedWork
 
@@ -38,11 +39,12 @@ fun SeriesDetailScreen(
     onBack: () -> Unit,
     onSelectEpisode: (GroupedEpisode) -> Unit,
     onSeasonSelected: (Int) -> Unit = {},
-    onDownloadSeasonBatch: (season: Int, episodes: List<GroupedEpisode>) -> Unit
+    onDownloadSeasonBatch: (season: Int, episodes: List<GroupedEpisode>, quality: DownloadQuality) -> Unit
 ) {
     var selectedSeason by remember(work.id) {
         mutableIntStateOf(work.seasons.firstOrNull() ?: 1)
     }
+    var showBatchQualityDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(work.id, selectedSeason) {
         onSeasonSelected(selectedSeason)
@@ -50,6 +52,18 @@ fun SeriesDetailScreen(
 
     val seasonEpisodes = remember(work, selectedSeason) {
         work.episodes.filter { it.saison == selectedSeason }
+    }
+
+    if (showBatchQualityDialog && seasonEpisodes.isNotEmpty()) {
+        DownloadQualityDialog(
+            title = "Qualité pour la saison $selectedSeason",
+            subtitle = "${work.titreSerie} • ${seasonEpisodes.size} épisode(s)",
+            onDismiss = { showBatchQualityDialog = false },
+            onConfirm = { quality ->
+                showBatchQualityDialog = false
+                onDownloadSeasonBatch(selectedSeason, seasonEpisodes, quality)
+            }
+        )
     }
 
     Box(
@@ -264,7 +278,7 @@ fun SeriesDetailScreen(
                         )
 
                         OutlinedButton(
-                            onClick = { onDownloadSeasonBatch(selectedSeason, seasonEpisodes) },
+                            onClick = { showBatchQualityDialog = true },
                             shape = RoundedCornerShape(12.dp),
                             border = ButtonDefaults.outlinedButtonBorder(enabled = true)
                         ) {

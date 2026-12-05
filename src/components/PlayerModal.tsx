@@ -1,12 +1,14 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   DownloadItem,
+  DownloadQuality,
   GroupedEpisode,
   GroupedWork,
   LanguageCode,
   MergedLecteur,
   PlaybackProgress
 } from '../types';
+import { DownloadQualityModal } from './DownloadQualityModal';
 import {
   resolveFallbackChain,
   shouldOfferResume,
@@ -42,12 +44,13 @@ interface PlayerModalProps {
   onSaveProgress: (episodeKey: string, positionSec: number, durationSec: number) => void;
   onSelectEpisode: (episode: GroupedEpisode, startPlaying?: boolean) => void;
   onClose: () => void;
-  onDownloadEpisode: (episode: GroupedEpisode, lecteur: MergedLecteur) => void;
+  onDownloadEpisode: (episode: GroupedEpisode, lecteur: MergedLecteur, quality?: DownloadQuality) => void;
   onDownloadSeasonBatch: (
     work: GroupedWork,
     season: number,
     episodes: GroupedEpisode[],
-    languageFilter?: LanguageCode | null
+    languageFilter?: LanguageCode | null,
+    quality?: DownloadQuality
   ) => void;
   startPlayingImmediately?: boolean;
 }
@@ -81,6 +84,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const [selectedQuality, setSelectedQuality] = useState<string>('Auto');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [resumeBannerPos, setResumeBannerPos] = useState<number | null>(null);
+  const [pendingDownloadLecteur, setPendingDownloadLecteur] = useState<MergedLecteur | null>(null);
+  const [showBatchQualityModal, setShowBatchQualityModal] = useState(false);
 
   const playerContainerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -510,7 +515,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                 <button
                   type="button"
                   disabled={isDownloaded || isQueuedOrActive || !selectedLecteur || selectedLecteur.statut !== 'actif'}
-                  onClick={() => selectedLecteur && onDownloadEpisode(episode, selectedLecteur)}
+                  onClick={() => selectedLecteur && setPendingDownloadLecteur(selectedLecteur)}
                   className={`flex-1 py-3.5 px-6 rounded-2xl font-bold flex items-center justify-center gap-2 transition-all border ${
                     isDownloaded
                       ? 'bg-emerald-950/70 border-emerald-800 text-emerald-400 cursor-default'
@@ -545,7 +550,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
               {seasonEpisodes.length > 1 && (
                 <button
                   type="button"
-                  onClick={() => onDownloadSeasonBatch(work, episode.saison, seasonEpisodes, selectedLang)}
+                  onClick={() => setShowBatchQualityModal(true)}
                   className="w-full py-2.5 px-4 rounded-xl bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-white text-xs font-semibold flex items-center justify-center gap-2 transition-all"
                 >
                   <Layers className="w-4 h-4 text-red-500" />
@@ -678,7 +683,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                 <button
                   type="button"
                   disabled={isDownloaded || isQueuedOrActive || !selectedLecteur}
-                  onClick={() => selectedLecteur && onDownloadEpisode(episode, selectedLecteur)}
+                  onClick={() => selectedLecteur && setPendingDownloadLecteur(selectedLecteur)}
                   className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border ${
                     isDownloaded
                       ? 'bg-emerald-950/80 text-emerald-400 border-emerald-800'
@@ -705,6 +710,31 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         )}
 
       </div>
+
+      {pendingDownloadLecteur && (
+        <DownloadQualityModal
+          title="Choisir la qualité"
+          subtitle={`${work.titre_serie} • S${episode.saison} Ép.${episode.episode}`}
+          onClose={() => setPendingDownloadLecteur(null)}
+          onConfirm={quality => {
+            const target = pendingDownloadLecteur;
+            setPendingDownloadLecteur(null);
+            onDownloadEpisode(episode, target, quality);
+          }}
+        />
+      )}
+
+      {showBatchQualityModal && (
+        <DownloadQualityModal
+          title={`Qualité du lot (${seasonEpisodes.length} épisodes)`}
+          subtitle={selectedLang ? `Langue : ${selectedLang}` : 'Toutes langues (priorité VF)'}
+          onClose={() => setShowBatchQualityModal(false)}
+          onConfirm={quality => {
+            setShowBatchQualityModal(false);
+            onDownloadSeasonBatch(work, episode.saison, seasonEpisodes, selectedLang, quality);
+          }}
+        />
+      )}
     </div>
   );
 };

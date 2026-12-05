@@ -286,3 +286,24 @@ data class ConnectionHealth(
     val supabase: ServiceCheckResult = ServiceCheckResult(ServiceStatus.CHECKING, "Vérification…"),
     val tmdb: ServiceCheckResult = ServiceCheckResult(ServiceStatus.CHECKING, "Vérification…")
 )
+
+enum class DownloadQuality(
+    val label: String,
+    val maxHeight: Int,
+    val hint: String
+) {
+    AUTO("Auto", Int.MAX_VALUE, "Qualité d'origine / maximale"),
+    Q1080("1080p", 1080, "Full HD • Fichier volumineux"),
+    Q720("720p", 720, "HD • Bon compromis"),
+    Q480("480p", 480, "SD • Équilibré & rapide"),
+    Q360("360p", 360, "Léger • Économie de données"),
+    Q240("240p", 240, "Très léger • Connexion faible");
+
+    companion object {
+        fun fromLabel(raw: String?): DownloadQuality {
+            val clean = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.label.lowercase() == clean } ?: AUTO
+        }
+    }
+}
+
