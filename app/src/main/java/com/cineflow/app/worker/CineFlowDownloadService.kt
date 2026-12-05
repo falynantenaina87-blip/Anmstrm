@@ -1,7 +1,10 @@
 package com.cineflow.app.worker
 
 import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -23,6 +26,7 @@ import com.cineflow.app.data.local.DownloadStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -32,20 +36,30 @@ class CineFlowDownloadService : DownloadService(
     FOREGROUND_NOTIFICATION_ID,
     DEFAULT_FOREGROUND_NOTIFICATION_UPDATE_INTERVAL,
     CHANNEL_ID,
-    R.string.app_name,
-    0
+    R.string.download_channel_name,
+    R.string.download_channel_description
 ) {
+    private val notificationHelper by lazy {
+        DownloadNotificationHelper(this, CHANNEL_ID)
+    }
+
+    override fun onCreate() {
+        ensureNotificationChannel(this)
+        super.onCreate()
+    }
+
     override fun getDownloadManager(): DownloadManager =
         Companion.getDownloadManager(this)
 
-    override fun getScheduler(): Scheduler =
-        PlatformScheduler(this, JOB_ID)
+    override fun getScheduler(): Scheduler? =
+        runCatching { PlatformScheduler(this, JOB_ID) }.getOrNull()
 
     override fun getForegroundNotification(
         downloads: MutableList<Download>,
         notMetRequirements: Int
     ): Notification {
-        return DownloadNotificationHelper(this, CHANNEL_ID).buildProgressNotification(
+        ensureNotificationChannel(this)
+        return notificationHelper.buildProgressNotification(
             this,
             android.R.drawable.stat_sys_download,
             null,
@@ -69,14 +83,60 @@ class CineFlowDownloadService : DownloadService(
         @Volatile
         private var downloadManager: DownloadManager? = null
 
-        fun registerHeadersForUrl(url: String, referer: String, userAgent: String, origin: String) {
+        fun ensureNotificationChannel(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+                    val channel = NotificationChannel(
+                        CHANNEL_ID,
+                        context.getString(R.string.download_channel_name),
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description = context.getString(R.string.download_channel_description)
+                    }
+                    manager.createNotificationChannel(channel)
+                }
+            }
+        }
+
+        fun registerHeadersForUrl(
+            url: String,
+            referer: String,
+            userAgent: String,
+            origin: String,
+            cookie: String = ""
+        ) {
             val host = android.net.Uri.parse(url).host.orEmpty()
             if (host.isBlank()) return
             headersByHost[host] = buildMap {
                 if (referer.isNotBlank()) put("Referer", referer)
                 if (userAgent.isNotBlank()) put("User-Agent", userAgent)
                 if (origin.isNotBlank()) put("Origin", origin)
+                if (cookie.isNotBlank()) put("Cookie", cookie)
             }
+        }
+
+        private fun resolveHeadersForHost(context: Context, host: String): Map<String, String> {
+            headersByHost[host]?.let { return it }
+            if (host.isBlank()) return emptyMap()
+
+            val persisted = runCatching {
+                runBlocking(Dispatchers.IO) {
+                    AppDatabase.getDatabase(context).downloadDao().getAllDownloadsSync()
+                        .firstOrNull { android.net.Uri.parse(it.streamUrl).host.equals(host, ignoreCase = true) }
+                }
+            }.getOrNull() ?: return emptyMap()
+
+            val restored = buildMap {
+                if (persisted.referer.isNotBlank()) put("Referer", persisted.referer)
+                if (persisted.userAgent.isNotBlank()) put("User-Agent", persisted.userAgent)
+                if (persisted.origin.isNotBlank()) put("Origin", persisted.origin)
+                if (persisted.cookie.isNotBlank()) put("Cookie", persisted.cookie)
+            }
+            if (restored.isNotEmpty()) {
+                headersByHost[host] = restored
+            }
+            return restored
         }
 
         fun getDownloadCache(context: Context): SimpleCache {
@@ -92,8 +152,11 @@ class CineFlowDownloadService : DownloadService(
         fun getDownloadManager(context: Context): DownloadManager {
             return downloadManager ?: synchronized(this) {
                 val appContext = context.applicationContext
+                ensureNotificationChannel(appContext)
                 val dbProvider = StandaloneDatabaseProvider(appContext)
                 val baseHttpFactory = DefaultHttpDataSource.Factory()
+                    .setConnectTimeoutMs(12_000)
+                    .setReadTimeoutMs(20_000)
                     .setAllowCrossProtocolRedirects(true)
 
                 val dynamicHeaderFactory = DataSource.Factory {
@@ -101,7 +164,7 @@ class CineFlowDownloadService : DownloadService(
                     object : DataSource by upstream {
                         override fun open(dataSpec: DataSpec): Long {
                             val host = dataSpec.uri.host.orEmpty()
-                            headersByHost[host]?.forEach { (k, v) ->
+                            resolveHeadersForHost(appContext, host).forEach { (k, v) ->
                                 upstream.setRequestProperty(k, v)
                             }
                             return upstream.open(dataSpec)
@@ -137,7 +200,9 @@ class CineFlowDownloadService : DownloadService(
                                         DownloadQueueManager(appContext).scheduleNextIfSlotFree()
                                     }
                                     Download.STATE_FAILED -> {
-                                        dao.updateProgress(episodeKey, DownloadStatus.ERROR.name, pct)
+                                        val msg = finalException?.localizedMessage
+                                            ?: "Échec du téléchargement (code ${download.failureReason})"
+                                        dao.updateError(episodeKey, DownloadStatus.ERROR.name, pct, msg)
                                         DownloadQueueManager(appContext).scheduleNextIfSlotFree()
                                     }
                                     Download.STATE_DOWNLOADING -> {

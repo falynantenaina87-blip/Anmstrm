@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, ShieldCheck, Database, Key, Globe, Check } from 'lucide-react';
+import { X, ShieldCheck, Database, Key, Globe, Check, Film } from 'lucide-react';
 
 interface SupabaseConfigModalProps {
   isOpen: boolean;
@@ -8,6 +8,8 @@ interface SupabaseConfigModalProps {
   setSupabaseUrl: (url: string) => void;
   supabaseKey: string;
   setSupabaseKey: (key: string) => void;
+  tmdbApiKey: string;
+  setTmdbApiKey: (key: string) => void;
 }
 
 export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
@@ -16,19 +18,23 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
   supabaseUrl,
   setSupabaseUrl,
   supabaseKey,
-  setSupabaseKey
+  setSupabaseKey,
+  tmdbApiKey,
+  setTmdbApiKey
 }) => {
   const [draftUrl, setDraftUrl] = useState(supabaseUrl);
   const [draftKey, setDraftKey] = useState(supabaseKey);
+  const [draftTmdbKey, setDraftTmdbKey] = useState(tmdbApiKey);
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       setDraftUrl(supabaseUrl);
       setDraftKey(supabaseKey);
+      setDraftTmdbKey(tmdbApiKey);
       setSaved(false);
     }
-  }, [isOpen, supabaseUrl, supabaseKey]);
+  }, [isOpen, supabaseUrl, supabaseKey, tmdbApiKey]);
 
   if (!isOpen) return null;
 
@@ -36,6 +42,7 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
     e.preventDefault();
     setSupabaseUrl(draftUrl.trim());
     setSupabaseKey(draftKey.trim());
+    setTmdbApiKey(draftTmdbKey.trim());
     setSaved(true);
     setTimeout(() => {
       setSaved(false);
@@ -61,8 +68,8 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
             <Database className="w-6 h-6" />
           </div>
           <div>
-            <h3 className="text-xl font-bold text-white">Connexion Supabase</h3>
-            <p className="text-xs text-zinc-400">Configuration des tables `films` et `lecteurs` (clé publique anon)</p>
+            <h3 className="text-xl font-bold text-white">Connexion Supabase & TMDB</h3>
+            <p className="text-xs text-zinc-400">Configuration des tables `films` / `lecteurs` et affiches TMDB</p>
           </div>
         </div>
 
@@ -93,12 +100,25 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
             />
           </div>
 
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-zinc-300 uppercase tracking-wider flex items-center gap-1.5">
+              <Film className="w-3.5 h-3.5 text-sky-400" /> Clé API TMDB (Optionnelle)
+            </label>
+            <input
+              type="password"
+              value={draftTmdbKey}
+              onChange={(e) => setDraftTmdbKey(e.target.value)}
+              placeholder="Clé API v3 ou Token v4 TMDB (affiches & synopsis)"
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-2.5 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-red-500 font-mono"
+            />
+          </div>
+
           <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-4 text-xs text-zinc-400 space-y-2">
             <div className="flex items-center gap-1.5 text-emerald-400 font-semibold">
-              <ShieldCheck className="w-4 h-4" /> Sécurité RLS Active
+              <ShieldCheck className="w-4 h-4" /> Sécurité RLS & Affiches Automatiques
             </div>
             <p>
-              L'application se connecte en lecture seule via la clé publique `anon`. Aucune information sensible d'administration n'est exposée côté client.
+              Les affiches sont récupérées automatiquement via `poster_url`, puis TMDB (recherche par titre ou `tmdb_id`), avec repli AniList pour les animés.
             </p>
           </div>
 

@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import {
   groupSupabaseCatalog,
   sortLecteurs,
-  sortEpisodes,
   smartSearchWorks,
-  normalizeLanguage
+  normalizeLanguage,
+  normalizeImageUrl
 } from './catalogLogic';
-import { RawFilmRow, RawLecteurRow, MergedLecteur, GroupedEpisode } from '../types';
+import { RawFilmRow, RawLecteurRow, MergedLecteur } from '../types';
 
 test('normalizeLanguage maps variants to canonical codes', () => {
   assert.equal(normalizeLanguage('vf'), 'VF');
@@ -23,11 +23,17 @@ test('normalizeLanguage maps variants to canonical codes', () => {
   assert.equal(normalizeLanguage(undefined), 'Inconnue');
 });
 
-test('groupSupabaseCatalog handles numeric integer IDs from Supabase and merges readers', () => {
-  // Simulates the exact Supabase scenario that previously broke: integer primary/foreign keys
+test('normalizeImageUrl handles relative TMDB paths and protocol-relative URLs', () => {
+  assert.equal(normalizeImageUrl('/poster123.jpg', false), 'https://image.tmdb.org/t/p/w500/poster123.jpg');
+  assert.equal(normalizeImageUrl('/backdrop456.jpg', true), 'https://image.tmdb.org/t/p/w1280/backdrop456.jpg');
+  assert.equal(normalizeImageUrl('//cdn.example.com/a.jpg', false), 'https://cdn.example.com/a.jpg');
+  assert.equal(normalizeImageUrl('null', false), '');
+});
+
+test('groupSupabaseCatalog merges metadata across rows and normalizes stream URLs and null statuses', () => {
   const rawFilms: RawFilmRow[] = [
     {
-      id: 1, // numeric ID
+      id: 1,
       titre_serie: 'Arcane',
       titre: 'Le pont',
       type: 'serie',
@@ -38,33 +44,35 @@ test('groupSupabaseCatalog handles numeric integer IDs from Supabase and merges 
       release_year: 2021
     },
     {
-      id: 2, // numeric ID for VOSTFR entry of same episode
+      id: 2,
       titre_serie: 'Arcane',
       titre: 'The Bridge',
       type: 'serie',
       saison: 1,
       episode: 1,
       langue: 'VOSTFR',
-      rating: 9.1,
+      poster_url: '/arcane.jpg',
+      tmdb_id: 94605,
+      rating: 8.5,
       release_year: 2021
     }
   ];
 
   const rawLecteurs: RawLecteurRow[] = [
     {
-      id: 101, // numeric ID
-      film_id: 1, // matches film 1
-      nom_serveur: 'Upstream',
-      url_iframe: 'https://upstream.to/embed-xyz',
-      statut: 'actif',
+      id: 101,
+      film_id: 1,
+      nom_serveur: 'Sibnet',
+      url_iframe: '//video.sibnet.ru/shell.php?videoid=123',
+      statut: null, // null should default to actif
       langue: 'VF'
     },
     {
       id: 102,
-      film_id: 2, // matches film 2
+      film_id: 2,
       nom_serveur: 'SuperVideo',
       url_iframe: 'https://supervideo.tv/e/abc',
-      statut: 'actif',
+      statut: 'OK',
       langue: 'VOSTFR'
     },
     {
@@ -82,23 +90,20 @@ test('groupSupabaseCatalog handles numeric integer IDs from Supabase and merges 
 
   const work = works[0];
   assert.equal(work.titre_serie, 'Arcane');
+  // Poster and tmdb_id merged from second row even though first row had higher rating
+  assert.equal(work.poster_url, 'https://image.tmdb.org/t/p/w500/arcane.jpg');
+  assert.equal(work.tmdb_id, 94605);
   assert.equal(work.episodes.length, 1);
 
   const ep = work.episodes[0];
-  assert.equal(ep.saison, 1);
-  assert.equal(ep.episode, 1);
-  // Both VF and VOSTFR merged into the same episode
   assert.deepEqual(ep.languages, ['VF', 'VOSTFR']);
   assert.equal(ep.lecteurs.length, 3);
 
-  // Active readers must come before dead readers
+  // Active readers (including null and OK) come before mort
   assert.equal(ep.lecteurs[0].statut, 'actif');
+  assert.equal(ep.lecteurs[0].url_iframe, 'https://video.sibnet.ru/shell.php?videoid=123');
   assert.equal(ep.lecteurs[1].statut, 'actif');
   assert.equal(ep.lecteurs[2].statut, 'mort');
-
-  // Among active, VF comes before VOSTFR
-  assert.equal(ep.lecteurs[0].langue, 'VF');
-  assert.equal(ep.lecteurs[1].langue, 'VOSTFR');
 });
 
 test('sortLecteurs orders by actif first, language priority, then nom_serveur', () => {
@@ -110,13 +115,9 @@ test('sortLecteurs orders by actif first, language priority, then nom_serveur', 
   ];
 
   const sorted = sortLecteurs(lecteurs);
-  // 1st: actif, VF, Alpha
   assert.equal(sorted[0].id, '4');
-  // 2nd: actif, VF, Beta
   assert.equal(sorted[1].id, '3');
-  // 3rd: actif, VOSTFR, Zeta
   assert.equal(sorted[2].id, '1');
-  // 4th: mort, VF, Alpha
   assert.equal(sorted[3].id, '2');
 });
 

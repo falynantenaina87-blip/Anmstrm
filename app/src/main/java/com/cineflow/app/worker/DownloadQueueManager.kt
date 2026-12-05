@@ -87,34 +87,40 @@ class DownloadQueueManager(private val context: Context) {
         scope.launch {
             workManager.cancelUniqueWork("dl_$episodeKey")
             dao.updateStatus(episodeKey, DownloadStatus.PAUSED.name)
-            DownloadService.sendSetStopReason(
-                context, CineFlowDownloadService::class.java, episodeKey, 1, false
-            )
+            runCatching {
+                DownloadService.sendSetStopReason(
+                    context, CineFlowDownloadService::class.java, episodeKey, 1, false
+                )
+            }
         }
     }
 
     fun resumeDownload(episodeKey: String) {
         scope.launch {
-            dao.updateStatus(episodeKey, DownloadStatus.QUEUED.name)
-            DownloadService.sendSetStopReason(
-                context, CineFlowDownloadService::class.java, episodeKey, 0, false
-            )
-            scheduleNextIfSlotFree()
+            dao.updateProgress(episodeKey, DownloadStatus.QUEUED.name, 0)
+            runCatching {
+                DownloadService.sendSetStopReason(
+                    context, CineFlowDownloadService::class.java, episodeKey, 0, false
+                )
+            }
+            scheduleNextIfSlotFree(forceReplace = true)
         }
     }
 
     fun deleteDownload(episodeKey: String) {
         scope.launch {
             workManager.cancelUniqueWork("dl_$episodeKey")
-            DownloadService.sendRemoveDownload(
-                context, CineFlowDownloadService::class.java, episodeKey, false
-            )
+            runCatching {
+                DownloadService.sendRemoveDownload(
+                    context, CineFlowDownloadService::class.java, episodeKey, false
+                )
+            }
             dao.deleteDownload(episodeKey)
             scheduleNextIfSlotFree()
         }
     }
 
-    internal suspend fun scheduleNextIfSlotFree() {
+    internal suspend fun scheduleNextIfSlotFree(forceReplace: Boolean = false) {
         val pending = dao.getPendingDownloads()
         val activeCount = pending.count { it.status == DownloadStatus.DOWNLOADING.name }
         val slotsAvailable = (2 - activeCount).coerceAtLeast(0)
@@ -134,7 +140,7 @@ class DownloadQueueManager(private val context: Context) {
 
                 workManager.enqueueUniqueWork(
                     "dl_${entity.id}",
-                    ExistingWorkPolicy.KEEP,
+                    if (forceReplace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
                     request
                 )
             }

@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.cineflow.app.data.SupabaseManager
 import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.local.DownloadStatus
@@ -54,12 +55,15 @@ import com.cineflow.app.player.ExoPlayerActivity
 import com.cineflow.app.ui.screens.DownloadsScreen
 import com.cineflow.app.ui.screens.SeriesDetailScreen
 import com.cineflow.app.ui.screens.ServerSelectionScreen
+import com.cineflow.app.worker.CineFlowDownloadService
 import com.cineflow.app.worker.DownloadQueueManager
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CineFlowDownloadService.ensureNotificationChannel(this)
         enableEdgeToEdge()
         setContent {
             CineFlowApp()
@@ -92,6 +96,8 @@ private fun CineFlowApp() {
     var selectedWork by remember { mutableStateOf<GroupedWork?>(null) }
     var selectedEpisode by remember { mutableStateOf<GroupedEpisode?>(null) }
     var isExtracting by remember { mutableStateOf(false) }
+    var extractionJob by remember { mutableStateOf<Job?>(null) }
+    var pendingWebContext by remember { mutableStateOf<Triple<GroupedWork, GroupedEpisode, ResolvedLecteur>?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -119,37 +125,82 @@ private fun CineFlowApp() {
         }
     }
 
+    fun openPlayerIntent(
+        work: GroupedWork,
+        episode: GroupedEpisode,
+        streamUrl: String,
+        iframeUrl: String,
+        referer: String,
+        userAgent: String,
+        origin: String,
+        cookie: String,
+        useWebPlayer: Boolean
+    ) {
+        currentPlayingWork = work
+        currentPlayingEpisode = episode
+        val hasNext = work.episodes.indexOfFirst { it.key == episode.key }
+            .let { idx -> idx >= 0 && idx + 1 < work.episodes.size }
+
+        val intent = Intent(context, ExoPlayerActivity::class.java).apply {
+            putExtra("EXTRA_EPISODE_KEY", episode.key)
+            putExtra("EXTRA_TITLE", "${work.titreSerie} • S${episode.saison} Ép.${episode.episode}")
+            putExtra("EXTRA_VIDEO_URL", streamUrl)
+            putExtra("EXTRA_IFRAME_URL", iframeUrl)
+            putExtra("EXTRA_REFERER", referer)
+            putExtra("EXTRA_USER_AGENT", userAgent)
+            putExtra("EXTRA_ORIGIN", origin)
+            putExtra("EXTRA_COOKIE", cookie)
+            putExtra("EXTRA_HAS_NEXT", hasNext)
+            putExtra("EXTRA_IS_OFFLINE", false)
+            putExtra("EXTRA_USE_WEB_PLAYER", useWebPlayer)
+        }
+        playerLauncher.launch(intent)
+    }
+
     launchEpisodePlayback = { work, episode, lecteur ->
-        scope.launch {
+        extractionJob?.cancel()
+        pendingWebContext = Triple(work, episode, lecteur)
+        extractionJob = scope.launch {
             isExtracting = true
             try {
                 val streamResult = extractor.extractWithFallback(episode, lecteur)
-                if (streamResult == null) {
-                    Toast.makeText(
-                        context,
-                        "Aucune source vidéo disponible pour cet épisode.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                if (streamResult != null) {
+                    openPlayerIntent(
+                        work = work,
+                        episode = episode,
+                        streamUrl = streamResult.streamUrl,
+                        iframeUrl = extractor.normalizeUrl(streamResult.usedLecteur.urlIframe),
+                        referer = streamResult.referer,
+                        userAgent = streamResult.userAgent,
+                        origin = streamResult.origin,
+                        cookie = streamResult.cookie,
+                        useWebPlayer = false
+                    )
                 } else {
-                    currentPlayingWork = work
-                    currentPlayingEpisode = episode
-                    val hasNext = work.episodes.indexOfFirst { it.key == episode.key }
-                        .let { idx -> idx >= 0 && idx + 1 < work.episodes.size }
-
-                    val intent = Intent(context, ExoPlayerActivity::class.java).apply {
-                        putExtra("EXTRA_EPISODE_KEY", episode.key)
-                        putExtra("EXTRA_TITLE", "${work.titreSerie} • S${episode.saison} Ép.${episode.episode}")
-                        putExtra("EXTRA_VIDEO_URL", streamResult.streamUrl)
-                        putExtra("EXTRA_REFERER", streamResult.referer)
-                        putExtra("EXTRA_USER_AGENT", streamResult.userAgent)
-                        putExtra("EXTRA_ORIGIN", streamResult.origin)
-                        putExtra("EXTRA_HAS_NEXT", hasNext)
-                        putExtra("EXTRA_IS_OFFLINE", false)
+                    val fallbackUrl = extractor.normalizeUrl(lecteur.urlIframe)
+                    if (fallbackUrl.isNotBlank()) {
+                        openPlayerIntent(
+                            work = work,
+                            episode = episode,
+                            streamUrl = "",
+                            iframeUrl = fallbackUrl,
+                            referer = fallbackUrl,
+                            userAgent = "CineFlow-Android/1.0",
+                            origin = "",
+                            cookie = "",
+                            useWebPlayer = true
+                        )
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "Aucune source vidéo disponible pour cet épisode.",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
-                    playerLauncher.launch(intent)
                 }
             } finally {
                 isExtracting = false
+                pendingWebContext = null
             }
         }
     }
@@ -180,11 +231,15 @@ private fun CineFlowApp() {
         }
     }
 
-    BackHandler(enabled = selectedEpisode != null || selectedWork != null) {
-        if (selectedEpisode != null) {
-            selectedEpisode = null
-        } else if (selectedWork != null) {
-            selectedWork = null
+    BackHandler(enabled = isExtracting || selectedEpisode != null || selectedWork != null) {
+        when {
+            isExtracting -> {
+                extractionJob?.cancel()
+                isExtracting = false
+                pendingWebContext = null
+            }
+            selectedEpisode != null -> selectedEpisode = null
+            selectedWork != null -> selectedWork = null
         }
     }
 
@@ -288,9 +343,11 @@ private fun CineFlowApp() {
                                             putExtra("EXTRA_EPISODE_KEY", item.id)
                                             putExtra("EXTRA_TITLE", "${item.title} • S${item.seasonNumber} Ép.${item.episodeNumber}")
                                             putExtra("EXTRA_VIDEO_URL", item.streamUrl.ifBlank { item.localFilePath })
+                                            putExtra("EXTRA_IFRAME_URL", item.iframeUrl)
                                             putExtra("EXTRA_REFERER", item.referer)
                                             putExtra("EXTRA_USER_AGENT", item.userAgent.ifBlank { "CineFlow-Android/1.0" })
                                             putExtra("EXTRA_ORIGIN", item.origin)
+                                            putExtra("EXTRA_COOKIE", item.cookie)
                                             putExtra("EXTRA_HAS_NEXT", false)
                                             putExtra("EXTRA_IS_OFFLINE", true)
                                         }
@@ -334,7 +391,9 @@ private fun CineFlowApp() {
                     Surface(
                         color = Color(0xFF18181B),
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.border(1.dp, Color(0xFF27272A), RoundedCornerShape(16.dp))
+                        modifier = Modifier
+                            .padding(24.dp)
+                            .border(1.dp, Color(0xFF27272A), RoundedCornerShape(16.dp))
                     ) {
                         Column(
                             modifier = Modifier.padding(24.dp),
@@ -348,6 +407,44 @@ private fun CineFlowApp() {
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp
                             )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                pendingWebContext?.let { (w, ep, lec) ->
+                                    val directIframe = extractor.normalizeUrl(lec.urlIframe)
+                                    if (directIframe.isNotBlank()) {
+                                        Button(
+                                            onClick = {
+                                                extractionJob?.cancel()
+                                                isExtracting = false
+                                                pendingWebContext = null
+                                                openPlayerIntent(
+                                                    work = w,
+                                                    episode = ep,
+                                                    streamUrl = "",
+                                                    iframeUrl = directIframe,
+                                                    referer = directIframe,
+                                                    userAgent = "CineFlow-Android/1.0",
+                                                    origin = "",
+                                                    cookie = "",
+                                                    useWebPlayer = true
+                                                )
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                                        ) {
+                                            Text("Lecteur Web", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        extractionJob?.cancel()
+                                        isExtracting = false
+                                        pendingWebContext = null
+                                    }
+                                ) {
+                                    Text("Annuler", color = Color.White, fontSize = 12.sp)
+                                }
+                            }
                         }
                     }
                 }
@@ -502,8 +599,19 @@ private fun WorkPosterCard(
                 .border(1.dp, Color(0xFF27272A), RoundedCornerShape(14.dp))
         ) {
             if (work.posterUrl.isNotBlank()) {
+                val context = LocalContext.current
+                val imageRequest = remember(work.posterUrl) {
+                    ImageRequest.Builder(context)
+                        .data(work.posterUrl)
+                        .setHeader(
+                            "User-Agent",
+                            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                        )
+                        .crossfade(true)
+                        .build()
+                }
                 AsyncImage(
-                    model = work.posterUrl,
+                    model = imageRequest,
                     contentDescription = work.titreSerie,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

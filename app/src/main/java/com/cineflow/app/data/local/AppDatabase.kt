@@ -29,10 +29,12 @@ data class DownloadedEpisodeEntity(
     val referer: String = "",
     val userAgent: String = "",
     val origin: String = "",
+    val cookie: String = "",
     val localFilePath: String = "",
     val fileSize: String = "",
     val progress: Int = 0,
     val status: String = DownloadStatus.QUEUED.name,
+    val errorMessage: String = "",
     val downloadDate: Long = System.currentTimeMillis()
 )
 
@@ -49,6 +51,9 @@ interface DownloadDao {
     @Query("SELECT * FROM downloaded_episodes ORDER BY seasonNumber ASC, episodeNumber ASC")
     fun getAllDownloads(): Flow<List<DownloadedEpisodeEntity>>
 
+    @Query("SELECT * FROM downloaded_episodes")
+    suspend fun getAllDownloadsSync(): List<DownloadedEpisodeEntity>
+
     @Query("SELECT * FROM downloaded_episodes WHERE id = :id LIMIT 1")
     suspend fun getDownloadById(id: String): DownloadedEpisodeEntity?
 
@@ -58,7 +63,7 @@ interface DownloadDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDownload(episode: DownloadedEpisodeEntity)
 
-    @Query("UPDATE downloaded_episodes SET status = :status, progress = :progress, streamUrl = :streamUrl, localFilePath = :localPath, referer = :referer, userAgent = :userAgent, origin = :origin WHERE id = :id")
+    @Query("UPDATE downloaded_episodes SET status = :status, progress = :progress, streamUrl = :streamUrl, localPath = :localPath, referer = :referer, userAgent = :userAgent, origin = :origin, cookie = :cookie, errorMessage = '' WHERE id = :id")
     suspend fun updateDownloadState(
         id: String,
         status: String,
@@ -67,11 +72,15 @@ interface DownloadDao {
         localPath: String = "",
         referer: String = "",
         userAgent: String = "",
-        origin: String = ""
+        origin: String = "",
+        cookie: String = ""
     )
 
-    @Query("UPDATE downloaded_episodes SET status = :status, progress = :progress WHERE id = :id")
+    @Query("UPDATE downloaded_episodes SET status = :status, progress = :progress, errorMessage = '' WHERE id = :id")
     suspend fun updateProgress(id: String, status: String, progress: Int)
+
+    @Query("UPDATE downloaded_episodes SET status = :status, progress = :progress, errorMessage = :errorMessage WHERE id = :id")
+    suspend fun updateError(id: String, status: String, progress: Int, errorMessage: String)
 
     @Query("UPDATE downloaded_episodes SET status = :status WHERE id = :id")
     suspend fun updateStatus(id: String, status: String)
@@ -91,7 +100,7 @@ interface PlaybackProgressDao {
 
 @Database(
     entities = [DownloadedEpisodeEntity::class, PlaybackProgressEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

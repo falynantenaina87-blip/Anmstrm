@@ -35,7 +35,8 @@ class DownloadWorker(
             return Result.success()
         }
 
-        dao.updateStatus(episodeKey, DownloadStatus.DOWNLOADING.name)
+        CineFlowDownloadService.ensureNotificationChannel(applicationContext)
+        dao.updateProgress(episodeKey, DownloadStatus.DOWNLOADING.name, 2)
 
         return try {
             val extractor = WebViewStreamExtractor(applicationContext)
@@ -67,16 +68,27 @@ class DownloadWorker(
                 lecteurs = allLecteurs
             )
 
-            val extracted = extractor.extractWithFallback(pseudoEpisode, primaryLecteur)
-                ?: return Result.failure().also {
-                    dao.updateStatus(episodeKey, DownloadStatus.ERROR.name)
-                }
+            val extracted = extractor.extractWithFallback(
+                episode = pseudoEpisode,
+                primaryLecteur = primaryLecteur,
+                timeoutPerServerMs = 8_000L,
+                maxCandidates = 4
+            ) ?: run {
+                dao.updateError(
+                    id = episodeKey,
+                    status = DownloadStatus.ERROR.name,
+                    progress = 0,
+                    errorMessage = "Flux protégé (lecture en ligne uniquement)"
+                )
+                return Result.failure()
+            }
 
             CineFlowDownloadService.registerHeadersForUrl(
                 url = extracted.streamUrl,
                 referer = extracted.referer,
                 userAgent = extracted.userAgent,
-                origin = extracted.origin
+                origin = extracted.origin,
+                cookie = extracted.cookie
             )
 
             val requestBuilder = DownloadRequest.Builder(episodeKey, Uri.parse(extracted.streamUrl))
@@ -97,19 +109,35 @@ class DownloadWorker(
                 localPath = extracted.streamUrl,
                 referer = extracted.referer,
                 userAgent = extracted.userAgent,
-                origin = extracted.origin
+                origin = extracted.origin,
+                cookie = extracted.cookie
             )
 
-            DownloadService.sendAddDownload(
-                applicationContext,
-                CineFlowDownloadService::class.java,
-                requestBuilder.build(),
-                false
-            )
+            val downloadRequest = requestBuilder.build()
+            try {
+                DownloadService.sendAddDownload(
+                    applicationContext,
+                    CineFlowDownloadService::class.java,
+                    downloadRequest,
+                    true
+                )
+            } catch (_: Exception) {
+                DownloadService.sendAddDownload(
+                    applicationContext,
+                    CineFlowDownloadService::class.java,
+                    downloadRequest,
+                    false
+                )
+            }
             Result.success()
         } catch (e: Exception) {
-            dao.updateStatus(episodeKey, DownloadStatus.ERROR.name)
-            Result.retry()
+            dao.updateError(
+                id = episodeKey,
+                status = DownloadStatus.ERROR.name,
+                progress = entity.progress,
+                errorMessage = e.localizedMessage ?: "Erreur lors du téléchargement"
+            )
+            Result.failure()
         }
     }
 }

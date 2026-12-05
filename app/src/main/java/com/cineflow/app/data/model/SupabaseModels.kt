@@ -1,5 +1,6 @@
 package com.cineflow.app.data.model
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -10,6 +11,7 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
@@ -135,39 +137,41 @@ object FlexibleStringListSerializer : KSerializer<List<String>?> {
 
 /**
  * Représente une ligne brute de la table `public.films`.
- * Tolère des IDs numériques (1, 2...) ou textuels ("1", UUID), des saisons/épisodes textuels ou numériques.
+ * Tolère des IDs numériques (1, 2...) ou textuels ("1", UUID), ainsi que des alias courants de colonnes.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class FilmRowDto(
     @Serializable(with = FlexibleStringSerializer::class) val id: String = "",
-    @SerialName("titre_serie") val titreSerie: String? = null,
-    @SerialName("titre") val titre: String? = null,
-    @SerialName("original_title") val originalTitle: String? = null,
+    @SerialName("titre_serie") @JsonNames("series_title", "nom_serie", "anime_title") val titreSerie: String? = null,
+    @SerialName("titre") @JsonNames("title", "nom", "episode_title") val titre: String? = null,
+    @SerialName("original_title") @JsonNames("titre_original") val originalTitle: String? = null,
     val type: String? = "serie",
     @Serializable(with = FlexibleIntSerializer::class) val saison: Int? = 1,
     @Serializable(with = FlexibleIntSerializer::class) val episode: Int? = 1,
     @SerialName("cle_tri") @Serializable(with = FlexibleIntSerializer::class) val cleTri: Int? = null,
     val langue: String? = null,
-    @SerialName("poster_url") val posterUrl: String? = null,
-    @SerialName("backdrop_url") val backdropUrl: String? = null,
-    val synopsis: String? = null,
-    @SerialName("release_year") @Serializable(with = FlexibleIntSerializer::class) val releaseYear: Int? = null,
+    @SerialName("poster_url") @JsonNames("poster", "affiche", "image_url", "image", "cover_url", "cover", "poster_path") val posterUrl: String? = null,
+    @SerialName("backdrop_url") @JsonNames("backdrop", "banniere", "banner_url", "backdrop_path") val backdropUrl: String? = null,
+    @SerialName("synopsis") @JsonNames("description", "overview", "resume") val synopsis: String? = null,
+    @SerialName("release_year") @JsonNames("annee", "year") @Serializable(with = FlexibleIntSerializer::class) val releaseYear: Int? = null,
     @Serializable(with = FlexibleDoubleSerializer::class) val rating: Double? = null,
     @Serializable(with = FlexibleStringListSerializer::class) val genres: List<String>? = null,
     val duration: String? = null,
-    @SerialName("tmdb_id") @Serializable(with = FlexibleIntSerializer::class) val tmdbId: Int? = null
+    @SerialName("tmdb_id") @JsonNames("id_tmdb", "tmdb") @Serializable(with = FlexibleIntSerializer::class) val tmdbId: Int? = null
 )
 
 /**
  * Représente une ligne brute de la table `public.lecteurs`.
  * `id` et `film_id` peuvent être des entiers (1, 2) ou des chaînes ("1", UUID).
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class LecteurRowDto(
     @Serializable(with = FlexibleStringSerializer::class) val id: String = "",
     @SerialName("film_id") @Serializable(with = FlexibleStringSerializer::class) val filmId: String = "",
-    @SerialName("nom_serveur") val nomServeur: String? = "Serveur",
-    @SerialName("url_iframe") val urlIframe: String = "",
+    @SerialName("nom_serveur") @JsonNames("serveur", "server_name", "name") val nomServeur: String? = "Serveur",
+    @SerialName("url_iframe") @JsonNames("url", "embed_url", "stream_url", "lien") val urlIframe: String = "",
     val langue: String? = null,
     val statut: String? = "actif",
     val qualite: String? = "HD"
@@ -189,7 +193,7 @@ enum class LangueCode(val label: String, val priority: Int) {
                 "MULTI" -> MULTI
                 "VFF", "TRUEFRENCH" -> VFF
                 "VFQ" -> VFQ
-                "VOSTFR", "SUBFRENCH" -> VOSTFR
+                "VOSTFR", "SUBFRENCH", "VOST" -> VOSTFR
                 "VO", "ENG", "RAW" -> VO
                 else -> INCONNUE
             }
@@ -203,7 +207,12 @@ enum class StatutLecteur(val priority: Int) {
 
     companion object {
         fun fromRaw(raw: String?): StatutLecteur {
-            return if (raw?.trim()?.lowercase() == "actif") ACTIF else MORT
+            val clean = raw?.trim()?.lowercase()
+            if (clean.isNullOrEmpty()) return ACTIF
+            return when (clean) {
+                "mort", "dead", "hs", "offline", "inactif", "inactive", "down", "broken", "0", "false" -> MORT
+                else -> ACTIF
+            }
         }
     }
 }

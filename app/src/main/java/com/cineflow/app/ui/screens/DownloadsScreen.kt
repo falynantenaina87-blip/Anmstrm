@@ -18,11 +18,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.cineflow.app.data.local.DownloadStatus
 import com.cineflow.app.data.local.DownloadedEpisodeEntity
 
@@ -124,8 +126,13 @@ private fun DownloadItemCard(
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (item.posterUrl.isNotBlank()) {
+                    val ctx = LocalContext.current
                     AsyncImage(
-                        model = item.posterUrl,
+                        model = ImageRequest.Builder(ctx)
+                            .data(item.posterUrl)
+                            .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36")
+                            .crossfade(true)
+                            .build(),
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -174,7 +181,7 @@ private fun DownloadItemCard(
                         isCompleted -> "Prêt hors-ligne • ${item.language}"
                         isDownloading -> "Téléchargement ${item.progress}% • ${item.language}"
                         isPaused -> "En pause (${item.progress}%)"
-                        isError -> "Échec • Appuyez pour relancer"
+                        isError -> item.errorMessage.ifBlank { "Échec • Appuyez sur Reprendre" }
                         else -> "En file d'attente • ${item.language}"
                     }
                     val statusColor = when {

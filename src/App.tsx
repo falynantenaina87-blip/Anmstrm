@@ -59,6 +59,18 @@ export default function App() {
     }
     return import.meta.env.VITE_SUPABASE_ANON_KEY ?? '';
   });
+  const [tmdbApiKey, setTmdbApiKey] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(SUPABASE_CONFIG_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.tmdbKey) return parsed.tmdbKey;
+      }
+    } catch {
+      // Ignorer
+    }
+    return import.meta.env.VITE_TMDB_API_KEY ?? '';
+  });
 
   const [groupedWorks, setGroupedWorks] = useState<GroupedWork[]>([]);
   const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
@@ -106,12 +118,12 @@ export default function App() {
     try {
       localStorage.setItem(
         SUPABASE_CONFIG_KEY,
-        JSON.stringify({ url: supabaseUrl.trim(), key: supabaseKey.trim() })
+        JSON.stringify({ url: supabaseUrl.trim(), key: supabaseKey.trim(), tmdbKey: tmdbApiKey.trim() })
       );
     } catch {
       // Ignorer
     }
-  }, [supabaseUrl, supabaseKey]);
+  }, [supabaseUrl, supabaseKey, tmdbApiKey]);
 
   useEffect(() => {
     try {
@@ -134,7 +146,7 @@ export default function App() {
       const works = await fetchSupabaseCatalog(
         supabaseUrl,
         supabaseKey,
-        import.meta.env.VITE_TMDB_API_KEY
+        tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY
       );
       setGroupedWorks(works);
     } catch (err) {
@@ -144,7 +156,7 @@ export default function App() {
     } finally {
       setIsLoadingCatalog(false);
     }
-  }, [supabaseUrl, supabaseKey]);
+  }, [supabaseUrl, supabaseKey, tmdbApiKey]);
 
   useEffect(() => {
     loadCatalog();
@@ -585,6 +597,8 @@ export default function App() {
         setSupabaseUrl={setSupabaseUrl}
         supabaseKey={supabaseKey}
         setSupabaseKey={setSupabaseKey}
+        tmdbApiKey={tmdbApiKey}
+        setTmdbApiKey={setTmdbApiKey}
       />
 
       {toastMessage && (

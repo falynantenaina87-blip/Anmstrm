@@ -21,11 +21,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.GroupedWork
 
@@ -61,8 +63,15 @@ fun SeriesDetailScreen(
                         .height(340.dp)
                 ) {
                     if (work.backdropUrl.isNotBlank()) {
+                        val ctx = LocalContext.current
                         AsyncImage(
-                            model = work.backdropUrl,
+                            model = remember(work.backdropUrl) {
+                                ImageRequest.Builder(ctx)
+                                    .data(work.backdropUrl)
+                                    .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36")
+                                    .crossfade(true)
+                                    .build()
+                            },
                             contentDescription = work.titreSerie,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -111,8 +120,15 @@ fun SeriesDetailScreen(
                         verticalAlignment = Alignment.Bottom
                     ) {
                         if (work.posterUrl.isNotBlank()) {
+                            val ctx = LocalContext.current
                             AsyncImage(
-                                model = work.posterUrl,
+                                model = remember(work.posterUrl) {
+                                    ImageRequest.Builder(ctx)
+                                        .data(work.posterUrl)
+                                        .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36")
+                                        .crossfade(true)
+                                        .build()
+                                },
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
