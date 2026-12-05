@@ -161,22 +161,26 @@ class WebViewStreamExtractor(private val context: Context) {
                 val originHost = iframeUri?.host.orEmpty()
                 val baseOrigin = if (originHost.isNotBlank()) "${iframeUri?.scheme ?: "https"}://$originHost" else ""
 
-                val activity = findActivity(context)
-                val hostViewGroup = activity?.window?.decorView as? ViewGroup
-
-                val webView = WebView(activity ?: context.applicationContext).apply {
-                    alpha = 0f
-                    isClickable = false
-                    isFocusable = false
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = true
-                        mediaPlaybackRequiresUserGesture = false
-                        setSupportMultipleWindows(false)
-                        javaScriptCanOpenWindowsAutomatically = false
-                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                        userAgentString = userAgentString.replace("; wv)", ")").replace("Version/4.0 ", "")
+                val webView = runCatching {
+                    WebView(context.applicationContext).apply {
+                        alpha = 0f
+                        isClickable = false
+                        isFocusable = false
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            mediaPlaybackRequiresUserGesture = false
+                            setSupportMultipleWindows(false)
+                            javaScriptCanOpenWindowsAutomatically = false
+                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            userAgentString = userAgentString.replace("; wv)", ")").replace("Version/4.0 ", "")
+                        }
                     }
+                }.getOrNull()
+
+                if (webView == null) {
+                    if (continuation.isActive) continuation.resume(null)
+                    return@suspendCancellableCoroutine
                 }
 
                 runCatching {
@@ -184,21 +188,11 @@ class WebViewStreamExtractor(private val context: Context) {
                     CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
                 }
 
-                if (hostViewGroup != null) {
-                    runCatching {
-                        hostViewGroup.addView(
-                            webView,
-                            ViewGroup.LayoutParams(1280, 720)
-                        )
-                        webView.translationX = -10000f
-                    }
-                } else {
-                    webView.measure(
-                        View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY)
-                    )
-                    webView.layout(0, 0, 1280, 720)
-                }
+                webView.measure(
+                    View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY)
+                )
+                webView.layout(0, 0, 1280, 720)
 
                 val defaultUserAgent = webView.settings.userAgentString
                 val resolved = AtomicBoolean(false)
@@ -211,6 +205,7 @@ class WebViewStreamExtractor(private val context: Context) {
                             (webView.parent as? ViewGroup)?.removeView(webView)
                             webView.stopLoading()
                             webView.loadUrl("about:blank")
+                            webView.removeAllViews()
                             webView.destroy()
                         }
                     }
@@ -223,23 +218,25 @@ class WebViewStreamExtractor(private val context: Context) {
                     if (!isLikelyStreamUrl(streamUrl)) return
                     if (!resolved.compareAndSet(false, true)) return
 
-                    val cookieStr = runCatching {
-                        val c1 = CookieManager.getInstance().getCookie(streamUrl).orEmpty()
-                        val c2 = CookieManager.getInstance().getCookie(currentPageUrl).orEmpty()
-                        listOf(c1, c2).filter { it.isNotBlank() }.distinct().joinToString("; ")
-                    }.getOrDefault("")
+                    mainHandler.post {
+                        val cookieStr = runCatching {
+                            val c1 = CookieManager.getInstance().getCookie(streamUrl).orEmpty()
+                            val c2 = CookieManager.getInstance().getCookie(currentPageUrl).orEmpty()
+                            listOf(c1, c2).filter { it.isNotBlank() }.distinct().joinToString("; ")
+                        }.getOrDefault("")
 
-                    val result = StreamResult(
-                        streamUrl = streamUrl.trim(),
-                        referer = headers["Referer"] ?: currentPageUrl.ifBlank { iframeUrl },
-                        userAgent = headers["User-Agent"] ?: defaultUserAgent,
-                        origin = headers["Origin"] ?: baseOrigin,
-                        cookie = cookieStr,
-                        usedLecteur = lecteur
-                    )
-                    destroySafe()
-                    if (continuation.isActive) {
-                        continuation.resume(result)
+                        val result = StreamResult(
+                            streamUrl = streamUrl.trim(),
+                            referer = headers["Referer"] ?: currentPageUrl.ifBlank { iframeUrl },
+                            userAgent = headers["User-Agent"] ?: defaultUserAgent,
+                            origin = headers["Origin"] ?: baseOrigin,
+                            cookie = cookieStr,
+                            usedLecteur = lecteur
+                        )
+                        destroySafe()
+                        if (continuation.isActive) {
+                            continuation.resume(result)
+                        }
                     }
                 }
 

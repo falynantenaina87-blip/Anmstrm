@@ -10,13 +10,17 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.webkit.CookieManager
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -24,6 +28,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import com.cineflow.app.ui.icons.CineFlowIcons
 import androidx.compose.runtime.*
@@ -31,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -54,10 +60,12 @@ import androidx.media3.ui.PlayerView
 import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.local.PlaybackProgressDao
 import com.cineflow.app.data.local.PlaybackProgressEntity
+import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.worker.CineFlowDownloadService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
 
 @OptIn(UnstableApi::class)
@@ -66,6 +74,7 @@ class ExoPlayerActivity : ComponentActivity() {
     private lateinit var trackSelector: DefaultTrackSelector
     private lateinit var progressDao: PlaybackProgressDao
     private var currentEpisodeKey: String = ""
+    private val jsonParser = Json { ignoreUnknownKeys = true }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,25 +86,33 @@ class ExoPlayerActivity : ComponentActivity() {
         val videoUrl = intent.getStringExtra("EXTRA_VIDEO_URL") ?: ""
         val iframeUrl = intent.getStringExtra("EXTRA_IFRAME_URL") ?: ""
         val referer = intent.getStringExtra("EXTRA_REFERER") ?: ""
-        val userAgent = intent.getStringExtra("EXTRA_USER_AGENT") ?: "CineFlow-Android/1.0"
+        val userAgent = intent.getStringExtra("EXTRA_USER_AGENT") ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
         val origin = intent.getStringExtra("EXTRA_ORIGIN") ?: ""
         val cookie = intent.getStringExtra("EXTRA_COOKIE") ?: ""
         val hasNextEpisode = intent.getBooleanExtra("EXTRA_HAS_NEXT", false)
         val isOffline = intent.getBooleanExtra("EXTRA_IS_OFFLINE", false)
         val startInWebMode = intent.getBooleanExtra("EXTRA_USE_WEB_PLAYER", false) || videoUrl.isBlank()
+        val activeServerId = intent.getStringExtra("EXTRA_ACTIVE_SERVER_ID") ?: ""
+        val serversJson = intent.getStringExtra("EXTRA_SERVERS_JSON") ?: ""
+        val availableServers = runCatching {
+            if (serversJson.isNotBlank()) jsonParser.decodeFromString<List<ResolvedLecteur>>(serversJson)
+            else emptyList()
+        }.getOrDefault(emptyList())
 
         progressDao = AppDatabase.getDatabase(applicationContext).playbackProgressDao()
         trackSelector = DefaultTrackSelector(this)
 
-        val player: ExoPlayer? = if (videoUrl.isNotBlank()) {
-            buildExoPlayer(
-                url = videoUrl,
-                referer = referer,
-                userAgent = userAgent,
-                origin = origin,
-                cookie = cookie,
-                isOffline = isOffline
-            )
+        val player: ExoPlayer? = if (!startInWebMode && videoUrl.isNotBlank()) {
+            runCatching {
+                buildExoPlayer(
+                    url = videoUrl,
+                    referer = referer,
+                    userAgent = userAgent,
+                    origin = origin,
+                    cookie = cookie,
+                    isOffline = isOffline
+                )
+            }.getOrNull()
         } else {
             null
         }
@@ -128,11 +145,13 @@ class ExoPlayerActivity : ComponentActivity() {
             NativePlayerOverlayScreen(
                 title = title,
                 player = player,
-                iframeUrl = iframeUrl,
-                initialWebMode = startInWebMode,
+                initialIframeUrl = iframeUrl,
+                initialWebMode = startInWebMode || player == null,
                 isOffline = isOffline,
                 trackSelector = trackSelector,
                 hasNextEpisode = hasNextEpisode,
+                availableServers = availableServers,
+                initialServerId = activeServerId,
                 onBack = { finish() },
                 onNextEpisode = {
                     setResult(RESULT_OK)
@@ -244,23 +263,36 @@ class ExoPlayerActivity : ComponentActivity() {
 private fun NativePlayerOverlayScreen(
     title: String,
     player: ExoPlayer?,
-    iframeUrl: String,
+    initialIframeUrl: String,
     initialWebMode: Boolean,
     isOffline: Boolean,
     trackSelector: DefaultTrackSelector,
     hasNextEpisode: Boolean,
+    availableServers: List<ResolvedLecteur>,
+    initialServerId: String,
     onBack: () -> Unit,
     onNextEpisode: () -> Unit
 ) {
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var selectedQuality by remember { mutableStateOf("Auto") }
     var showQualityMenu by remember { mutableStateOf(false) }
+    var showServerMenu by remember { mutableStateOf(false) }
+    var currentIframeUrl by remember { mutableStateOf(initialIframeUrl) }
+    var currentServerId by remember { mutableStateOf(initialServerId) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
     var useWebMode by remember { mutableStateOf(initialWebMode || player == null) }
     var playerErrorText by remember { mutableStateOf<String?>(null) }
     var isBuffering by remember { mutableStateOf(false) }
+    var isWebLoading by remember { mutableStateOf(false) }
+    var isVideoFullscreen by remember { mutableStateOf(false) }
 
     val speeds = listOf(0.5f, 1.0f, 1.25f, 1.5f, 2.0f)
     val qualities = listOf("Auto" to Int.MAX_VALUE, "1080p" to 1080, "720p" to 720, "480p" to 480)
+    val activeServerLabel = remember(availableServers, currentServerId) {
+        availableServers.firstOrNull { it.id == currentServerId }?.let {
+            "${it.nomServeur} • ${it.langue.label}"
+        }
+    }
 
     DisposableEffect(player) {
         if (player == null) return@DisposableEffect onDispose {}
@@ -274,7 +306,7 @@ private fun NativePlayerOverlayScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                if (iframeUrl.isNotBlank() && !isOffline) {
+                if (currentIframeUrl.isNotBlank() && !isOffline) {
                     player.pause()
                     useWebMode = true
                 } else {
@@ -290,7 +322,7 @@ private fun NativePlayerOverlayScreen(
 
     // Si ExoPlayer reste bloqué en buffering > 12s sans démarrer, basculer sur le lecteur Web intégré
     LaunchedEffect(useWebMode, isBuffering) {
-        if (!useWebMode && isBuffering && player != null && iframeUrl.isNotBlank() && !isOffline) {
+        if (!useWebMode && isBuffering && player != null && currentIframeUrl.isNotBlank() && !isOffline) {
             delay(12_000L)
             if (!player.isPlaying && player.playbackState == Player.STATE_BUFFERING) {
                 player.pause()
@@ -300,11 +332,24 @@ private fun NativePlayerOverlayScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        if (useWebMode && iframeUrl.isNotBlank()) {
-            AdBlockedWebPlayer(
-                url = iframeUrl,
+        if (useWebMode && currentIframeUrl.isNotBlank()) {
+            LockedVideoWebPlayer(
+                url = currentIframeUrl,
+                reloadKey = reloadNonce,
+                onLoadingChanged = { isWebLoading = it },
+                onFullscreenChanged = { isVideoFullscreen = it },
                 modifier = Modifier.fillMaxSize()
             )
+            if (isWebLoading && !isVideoFullscreen) {
+                LinearProgressIndicator(
+                    color = Color(0xFFDC2626),
+                    trackColor = Color(0x33FFFFFF),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .align(Alignment.TopCenter)
+                )
+            }
         } else if (playerErrorText != null) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(
@@ -319,7 +364,7 @@ private fun NativePlayerOverlayScreen(
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (iframeUrl.isNotBlank()) {
+                        if (currentIframeUrl.isNotBlank()) {
                             Button(
                                 onClick = {
                                     playerErrorText = null
@@ -327,7 +372,7 @@ private fun NativePlayerOverlayScreen(
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
                             ) {
-                                Text("Ouvrir lecteur Web")
+                                Text("Ouvrir lecteur vidéo")
                             }
                         }
                         OutlinedButton(onClick = onBack) {
@@ -347,92 +392,142 @@ private fun NativePlayerOverlayScreen(
                     }
                 }
             )
+        } else {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Aucune source vidéo disponible.", color = Color.White, fontSize = 14.sp)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(onClick = onBack) {
+                        Text("Retour", color = Color.White)
+                    }
+                }
+            }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.TopCenter)
-                .background(Color(0x88000000))
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour", tint = Color.White)
-                }
-                Text(
-                    text = title,
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-            }
-
+        if (!isVideoFullscreen) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(Color(0x99000000))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                if (!useWebMode && player != null) {
-                    AssistChip(
-                        onClick = {
-                            val nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
-                            playbackSpeed = speeds[nextIdx]
-                            player.setPlaybackSpeed(playbackSpeed)
-                        },
-                        leadingIcon = { Icon(CineFlowIcons.Speed, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("${playbackSpeed}x", fontWeight = FontWeight.Bold) }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour", tint = Color.White)
+                    }
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
 
-                    Box {
-                        AssistChip(
-                            onClick = { showQualityMenu = true },
-                            leadingIcon = { Icon(CineFlowIcons.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text(selectedQuality, fontWeight = FontWeight.Bold) }
-                        )
-                        DropdownMenu(expanded = showQualityMenu, onDismissRequest = { showQualityMenu = false }) {
-                            qualities.forEach { (label, maxHeight) ->
-                                DropdownMenuItem(
-                                    text = { Text(label) },
-                                    onClick = {
-                                        selectedQuality = label
-                                        showQualityMenu = false
-                                        val builder = trackSelector.buildUponParameters()
-                                        if (label == "Auto") {
-                                            builder.clearVideoSizeConstraints()
-                                        } else {
-                                            builder.setMaxVideoSize(Int.MAX_VALUE, maxHeight)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (availableServers.isNotEmpty() && !isOffline) {
+                        Box {
+                            AssistChip(
+                                onClick = { showServerMenu = true },
+                                leadingIcon = { Icon(CineFlowIcons.Language, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                label = {
+                                    Text(
+                                        text = activeServerLabel ?: "Serveurs (${availableServers.size})",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            )
+                            DropdownMenu(expanded = showServerMenu, onDismissRequest = { showServerMenu = false }) {
+                                availableServers.forEach { srv ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "${srv.nomServeur} • ${srv.langue.label}",
+                                                fontWeight = if (srv.id == currentServerId) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            showServerMenu = false
+                                            val normalized = srv.urlIframe.trim().let { u ->
+                                                if (u.startsWith("//")) "https:$u" else u
+                                            }
+                                            if (normalized.isNotBlank()) {
+                                                player?.pause()
+                                                currentServerId = srv.id
+                                                currentIframeUrl = normalized
+                                                useWebMode = true
+                                                reloadNonce++
+                                            }
                                         }
-                                        trackSelector.parameters = builder.build()
-                                    }
-                                )
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                if (iframeUrl.isNotBlank() && !isOffline && player != null) {
-                    AssistChip(
-                        onClick = {
-                            useWebMode = !useWebMode
-                            if (useWebMode) player.pause() else player.play()
-                        },
-                        leadingIcon = { Icon(CineFlowIcons.Language, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text(if (useWebMode) "Natif" else "Web", fontWeight = FontWeight.Bold) }
-                    )
-                }
+                    if (useWebMode && currentIframeUrl.isNotBlank()) {
+                        IconButton(onClick = { reloadNonce++ }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Recharger la vidéo", tint = Color.White)
+                        }
+                    }
 
-                if (hasNextEpisode) {
-                    Button(
-                        onClick = onNextEpisode,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("Suivant", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.width(4.dp))
-                        Icon(CineFlowIcons.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                    if (!useWebMode && player != null) {
+                        AssistChip(
+                            onClick = {
+                                val nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
+                                playbackSpeed = speeds[nextIdx]
+                                player.setPlaybackSpeed(playbackSpeed)
+                            },
+                            leadingIcon = { Icon(CineFlowIcons.Speed, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("${playbackSpeed}x", fontWeight = FontWeight.Bold) }
+                        )
+
+                        Box {
+                            AssistChip(
+                                onClick = { showQualityMenu = true },
+                                leadingIcon = { Icon(CineFlowIcons.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text(selectedQuality, fontWeight = FontWeight.Bold) }
+                            )
+                            DropdownMenu(expanded = showQualityMenu, onDismissRequest = { showQualityMenu = false }) {
+                                qualities.forEach { (label, maxHeight) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        onClick = {
+                                            selectedQuality = label
+                                            showQualityMenu = false
+                                            val builder = trackSelector.buildUponParameters()
+                                            if (label == "Auto") {
+                                                builder.clearVideoSizeConstraints()
+                                            } else {
+                                                builder.setMaxVideoSize(Int.MAX_VALUE, maxHeight)
+                                            }
+                                            trackSelector.parameters = builder.build()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (hasNextEpisode) {
+                        Button(
+                            onClick = onNextEpisode,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Suivant", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(CineFlowIcons.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -440,10 +535,25 @@ private fun NativePlayerOverlayScreen(
     }
 }
 
+private fun extractRegistrableDomain(host: String): String {
+    val clean = host.lowercase().trim()
+    val parts = clean.split(".").filter { it.isNotBlank() }
+    return if (parts.size >= 2) "${parts[parts.size - 2]}.${parts[parts.size - 1]}" else clean
+}
+
+/**
+ * Lecteur WebView verrouillé exclusivement pour la lecture vidéo d'un lien iframe :
+ * - Aucune barre d'adresse ni navigation libre vers d'autres sites
+ * - Blocage des popups (window.open / onCreateWindow / boîtes JS) et des régies pub
+ * - Support natif du plein écran HTML5 vidéo (onShowCustomView / onHideCustomView)
+ */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun AdBlockedWebPlayer(
+private fun LockedVideoWebPlayer(
     url: String,
+    reloadKey: Int,
+    onLoadingChanged: (Boolean) -> Unit,
+    onFullscreenChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val adDomains = remember {
@@ -452,67 +562,225 @@ private fun AdBlockedWebPlayer(
             "popads.net", "popcash.net", "adsterra.com", "exoclick.com",
             "propellerads.com", "juicyads.com", "adnxs.com", "trafficjunky.net",
             "mc.yandex.ru", "onclickalgo.com", "acscdn.com", "tsyndicate.com",
-            "highperformanceformat.com", "realsrv.com"
+            "highperformanceformat.com", "realsrv.com", "clickadu.com", "hilltopads.net",
+            "admaven.com", "monetag.com", "outbrain.com", "taboola.com"
         )
     }
 
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            WebView(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                setBackgroundColor(android.graphics.Color.BLACK)
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    mediaPlaybackRequiresUserGesture = false
-                    setSupportMultipleWindows(false)
-                    javaScriptCanOpenWindowsAutomatically = false
-                    loadWithOverviewMode = true
-                    useWideViewPort = true
-                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    userAgentString = userAgentString.replace("; wv)", ")").replace("Version/4.0 ", "")
-                }
-                runCatching {
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                }
-                webChromeClient = object : WebChromeClient() {
-                    override fun onCreateWindow(
-                        view: WebView?,
-                        isDialog: Boolean,
-                        isUserGesture: Boolean,
-                        resultMsg: Message?
-                    ): Boolean = false
-                }
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): Boolean {
-                        val scheme = request?.url?.scheme?.lowercase().orEmpty()
-                        val host = request?.url?.host.orEmpty()
-                        if (scheme != "http" && scheme != "https") return true
-                        if (adDomains.any { host.contains(it, ignoreCase = true) }) return true
-                        return false
-                    }
+    var webInitError by remember(url, reloadKey) { mutableStateOf<String?>(null) }
+    var customFullscreenView by remember { mutableStateOf<View?>(null) }
+    var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    val webViewRef = remember { mutableStateOf<WebView?>(null) }
 
-                    override fun shouldInterceptRequest(
-                        view: WebView,
-                        request: WebResourceRequest
-                    ): WebResourceResponse? {
-                        val host = request.url.host.orEmpty()
-                        if (adDomains.any { host.contains(it, ignoreCase = true) }) {
-                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+    BackHandler(enabled = customFullscreenView != null) {
+        runCatching { customViewCallback?.onCustomViewHidden() }
+        customFullscreenView = null
+        customViewCallback = null
+        onFullscreenChanged(false)
+    }
+
+    DisposableEffect(url, reloadKey) {
+        onDispose {
+            runCatching { customViewCallback?.onCustomViewHidden() }
+            customFullscreenView = null
+            customViewCallback = null
+            onFullscreenChanged(false)
+            webViewRef.value?.let { wv ->
+                runCatching {
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                    wv.removeAllViews()
+                    wv.destroy()
+                }
+            }
+            webViewRef.value = null
+        }
+    }
+
+    if (webInitError != null) {
+        Box(modifier = modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+            Text(
+                text = webInitError ?: "Lecteur vidéo indisponible sur cet appareil.",
+                color = Color(0xFFFCA5A5),
+                fontSize = 14.sp
+            )
+        }
+        return
+    }
+
+    val antiPopupJs = remember {
+        """
+        (function() {
+          try {
+            window.open = function() { return null; };
+            var anchors = document.querySelectorAll('a[target="_blank"]');
+            for (var i = 0; i < anchors.length; i++) {
+              anchors[i].removeAttribute('target');
+            }
+          } catch (e) {}
+        })();
+        """.trimIndent()
+    }
+
+    Box(modifier = modifier.background(Color.Black)) {
+        key(url, reloadKey) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    try {
+                        val initialDomain = extractRegistrableDomain(Uri.parse(url).host.orEmpty())
+                        var initialPageLoaded = false
+                        val allowedDomains = mutableSetOf<String>().apply {
+                            if (initialDomain.isNotBlank()) add(initialDomain)
                         }
-                        return super.shouldInterceptRequest(view, request)
+
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            setBackgroundColor(android.graphics.Color.BLACK)
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                mediaPlaybackRequiresUserGesture = false
+                                setSupportMultipleWindows(false)
+                                javaScriptCanOpenWindowsAutomatically = false
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                loadWithOverviewMode = true
+                                useWideViewPort = true
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                userAgentString = userAgentString.replace("; wv)", ")").replace("Version/4.0 ", "")
+                            }
+                            runCatching {
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            }
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onCreateWindow(
+                                    view: WebView?,
+                                    isDialog: Boolean,
+                                    isUserGesture: Boolean,
+                                    resultMsg: Message?
+                                ): Boolean = false
+
+                                override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                                    result?.cancel()
+                                    return true
+                                }
+
+                                override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                                    result?.cancel()
+                                    return true
+                                }
+
+                                override fun onJsPrompt(
+                                    view: WebView?,
+                                    url: String?,
+                                    message: String?,
+                                    defaultValue: String?,
+                                    result: JsPromptResult?
+                                ): Boolean {
+                                    result?.cancel()
+                                    return true
+                                }
+
+                                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                                    if (view == null) return
+                                    customViewCallback?.onCustomViewHidden()
+                                    customFullscreenView = view
+                                    customViewCallback = callback
+                                    onFullscreenChanged(true)
+                                }
+
+                                override fun onHideCustomView() {
+                                    customFullscreenView = null
+                                    customViewCallback = null
+                                    onFullscreenChanged(false)
+                                }
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                    val host = request?.url?.host.orEmpty()
+                                    if (scheme != "http" && scheme != "https") return true
+                                    if (adDomains.any { host.contains(it, ignoreCase = true) }) return true
+
+                                    if (request?.isForMainFrame == true) {
+                                        val targetDomain = extractRegistrableDomain(host)
+                                        if (!initialPageLoaded && targetDomain.isNotBlank()) {
+                                            // Autoriser uniquement la redirection initiale de l'embed (ex: lien court -> lecteur)
+                                            allowedDomains.add(targetDomain)
+                                            return false
+                                        }
+                                        // Bloquer toute sortie hors du domaine du lecteur vidéo
+                                        if (targetDomain.isNotBlank() && !allowedDomains.contains(targetDomain)) {
+                                            return true
+                                        }
+                                    }
+                                    return false
+                                }
+
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                    super.onPageStarted(view, url, favicon)
+                                    onLoadingChanged(true)
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    initialPageLoaded = true
+                                    onLoadingChanged(false)
+                                    view?.evaluateJavascript(antiPopupJs, null)
+                                }
+
+                                override fun shouldInterceptRequest(
+                                    view: WebView,
+                                    request: WebResourceRequest
+                                ): WebResourceResponse? {
+                                    val host = request.url.host.orEmpty()
+                                    if (adDomains.any { host.contains(it, ignoreCase = true) }) {
+                                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                    }
+                                    return super.shouldInterceptRequest(view, request)
+                                }
+                            }
+                            onLoadingChanged(true)
+                            loadUrl(url)
+                            webViewRef.value = this
+                        }
+                    } catch (t: Throwable) {
+                        webInitError = t.localizedMessage ?: "Erreur d’initialisation du lecteur vidéo."
+                        FrameLayout(ctx)
                     }
                 }
-                loadUrl(url)
+            )
+        }
+
+        customFullscreenView?.let { fsView ->
+            key(fsView) {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            (fsView.parent as? ViewGroup)?.removeView(fsView)
+                            addView(
+                                fsView,
+                                ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            )
+                        }
+                    }
+                )
             }
         }
-    )
+    }
 }
+

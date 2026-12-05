@@ -65,6 +65,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -149,12 +151,16 @@ private fun CineFlowApp() {
         userAgent: String,
         origin: String,
         cookie: String,
-        useWebPlayer: Boolean
+        useWebPlayer: Boolean,
+        activeServerId: String = ""
     ) {
         currentPlayingWork = work
         currentPlayingEpisode = episode
         val hasNext = work.episodes.indexOfFirst { it.key == episode.key }
             .let { idx -> idx >= 0 && idx + 1 < work.episodes.size }
+
+        val activeServers = episode.lecteurs.filter { it.statut == StatutLecteur.ACTIF && it.urlIframe.isNotBlank() }
+        val serversJson = runCatching { Json.encodeToString(activeServers) }.getOrDefault("")
 
         val intent = Intent(context, ExoPlayerActivity::class.java).apply {
             putExtra("EXTRA_EPISODE_KEY", episode.key)
@@ -168,55 +174,50 @@ private fun CineFlowApp() {
             putExtra("EXTRA_HAS_NEXT", hasNext)
             putExtra("EXTRA_IS_OFFLINE", false)
             putExtra("EXTRA_USE_WEB_PLAYER", useWebPlayer)
+            putExtra("EXTRA_ACTIVE_SERVER_ID", activeServerId)
+            putExtra("EXTRA_SERVERS_JSON", serversJson)
         }
         playerLauncher.launch(intent)
     }
 
     launchEpisodePlayback = { work, episode, lecteur ->
         extractionJob?.cancel()
-        pendingWebContext = Triple(work, episode, lecteur)
-        extractionJob = scope.launch {
-            isExtracting = true
-            try {
-                val streamResult = extractor.extractWithFallback(episode, lecteur)
-                if (streamResult != null) {
-                    openPlayerIntent(
-                        work = work,
-                        episode = episode,
-                        streamUrl = streamResult.streamUrl,
-                        iframeUrl = extractor.normalizeUrl(streamResult.usedLecteur.urlIframe),
-                        referer = streamResult.referer,
-                        userAgent = streamResult.userAgent,
-                        origin = streamResult.origin,
-                        cookie = streamResult.cookie,
-                        useWebPlayer = false
-                    )
-                } else {
-                    val fallbackUrl = extractor.normalizeUrl(lecteur.urlIframe)
-                    if (fallbackUrl.isNotBlank()) {
-                        openPlayerIntent(
-                            work = work,
-                            episode = episode,
-                            streamUrl = "",
-                            iframeUrl = fallbackUrl,
-                            referer = fallbackUrl,
-                            userAgent = "CineFlow-Android/1.0",
-                            origin = "",
-                            cookie = "",
-                            useWebPlayer = true
-                        )
-                    } else {
-                        Toast.makeText(
-                            context,
-                            "Aucune source vidéo disponible pour cet épisode.",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
-            } finally {
-                isExtracting = false
-                pendingWebContext = null
-            }
+        isExtracting = false
+        pendingWebContext = null
+        val cleanUrl = extractor.normalizeUrl(lecteur.urlIframe)
+        if (cleanUrl.isBlank()) {
+            Toast.makeText(
+                context,
+                "Aucune source vidéo disponible pour cet épisode.",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else if (extractor.isDirectMediaUrl(cleanUrl)) {
+            openPlayerIntent(
+                work = work,
+                episode = episode,
+                streamUrl = cleanUrl,
+                iframeUrl = cleanUrl,
+                referer = cleanUrl,
+                userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+                origin = "",
+                cookie = "",
+                useWebPlayer = false,
+                activeServerId = lecteur.id
+            )
+        } else {
+            // Exécuter directement l'iframe dans le lecteur WebView verrouillé (zéro extraction en arrière-plan)
+            openPlayerIntent(
+                work = work,
+                episode = episode,
+                streamUrl = "",
+                iframeUrl = cleanUrl,
+                referer = cleanUrl,
+                userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+                origin = "",
+                cookie = "",
+                useWebPlayer = true,
+                activeServerId = lecteur.id
+            )
         }
     }
 
