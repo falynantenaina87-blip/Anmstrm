@@ -138,7 +138,7 @@ class DownloadWorker(
         }
 
         val preparedRequest = runCatching {
-            withTimeoutOrNull(9_000L) {
+            withTimeoutOrNull(4_500L) {
                 withContext(Dispatchers.Main) {
                     suspendCancellableCoroutine<DownloadRequest?> { cont ->
                         val dataSourceFactory = CineFlowDownloadService.buildResilientDataSourceFactory(applicationContext)
@@ -301,8 +301,8 @@ class DownloadWorker(
                         episode = pseudoEpisode,
                         primaryLecteur = primaryLecteur,
                         targetQuality = targetQuality,
-                        timeoutPerServerMs = 8_000L,
-                        maxCandidates = 4,
+                        timeoutPerServerMs = 5_000L,
+                        maxCandidates = 3,
                         excludeLecteurIds = failedLecteurIds,
                         onAttempt = { idx, total, serverName ->
                             runCatching<Unit> {
@@ -405,7 +405,7 @@ class DownloadWorker(
                 var shouldFailover = false
 
                 while (!isStopped) {
-                    delay(800L)
+                    delay(500L)
 
                     val dbRow = dao.getDownloadById(episodeKey) ?: return Result.success()
                     if (dbRow.status == DownloadStatus.PAUSED.name) {
@@ -487,7 +487,7 @@ class DownloadWorker(
                                 lastSpeedBytes = bytes
                             }
 
-                            if (bytes == 0L && now - startedAt > 30_000L) {
+                            if (bytes == 0L && now - startedAt > 12_000L) {
                                 runCatching<Unit> {
                                     withContext(Dispatchers.Main) {
                                         manager.removeDownload(episodeKey)

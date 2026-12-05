@@ -214,8 +214,8 @@ class CineFlowDownloadService : DownloadService(
             val appContext = context.applicationContext
             val baseHttpFactory = DefaultHttpDataSource.Factory()
                 .setUserAgent(DEFAULT_UA)
-                .setConnectTimeoutMs(25_000)
-                .setReadTimeoutMs(45_000)
+                .setConnectTimeoutMs(10_000)
+                .setReadTimeoutMs(20_000)
                 .setAllowCrossProtocolRedirects(true)
 
             return DataSource.Factory {
