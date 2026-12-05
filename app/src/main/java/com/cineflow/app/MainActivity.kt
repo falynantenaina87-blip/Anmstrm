@@ -2,6 +2,7 @@ package com.cineflow.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -91,6 +93,18 @@ private fun CineFlowApp() {
     val downloads by downloadDao.getAllDownloads().collectAsState(initial = emptyList())
     val downloadedKeys = remember(downloads) {
         downloads.filter { it.status == DownloadStatus.COMPLETED.name }.map { it.id }.toSet()
+    }
+
+    val prefs = remember { context.getSharedPreferences("cineflow_prefs", Context.MODE_PRIVATE) }
+    var isListView by remember { mutableStateOf(prefs.getBoolean("list_view", false)) }
+    var disableTmdb by remember { mutableStateOf(prefs.getBoolean("disable_tmdb", false)) }
+
+    LaunchedEffect(disableTmdb) {
+        repository.enableExternalMetadata = !disableTmdb
+        prefs.edit().putBoolean("disable_tmdb", disableTmdb).apply()
+    }
+    LaunchedEffect(isListView) {
+        prefs.edit().putBoolean("list_view", isListView).apply()
     }
 
     var activeTab by remember { mutableStateOf("catalog") }
@@ -244,7 +258,7 @@ private fun CineFlowApp() {
             // 1. Chargement instantané depuis le cache local Room SQLite (0 ms, 0 Mo de RAM supplémentaire)
             val cached = repository.loadFromRoom(context, selectedTypeFilter, limit = 50, offset = 0)
             if (cached.isNotEmpty()) {
-                catalog = cached
+                catalog = cached.distinctBy { it.id }
                 isLoading = false
             }
 
@@ -263,7 +277,7 @@ private fun CineFlowApp() {
             }.onSuccess { balanced ->
                 repository.syncBatchToRoom(context, balanced.works)
                 val fresh = repository.loadFromRoom(context, selectedTypeFilter, limit = 50, offset = 0)
-                catalog = if (fresh.isNotEmpty()) fresh else balanced.works
+                catalog = (if (fresh.isNotEmpty()) fresh else balanced.works).distinctBy { it.id }
                 offsetsByType = balanced.offsetsByType
                 hasMoreByType = balanced.hasMoreByType
             }.onFailure { err ->
@@ -280,17 +294,19 @@ private fun CineFlowApp() {
         if (isLoadingMore) return
         scope.launch {
             isLoadingMore = true
+            val existingIds = catalog.map { it.id }.toSet()
             val currentCount = catalog.size
 
-            // 1. Lire d'abord la tranche suivante dans la base locale Room
+            // 1. Lire d'abord la tranche suivante dans la base locale Room en filtrant les doublons
             val localNext = repository.loadFromRoom(
                 context = context,
                 mediaType = selectedTypeFilter,
-                limit = 40,
+                limit = 50,
                 offset = currentCount
-            )
+            ).filter { !existingIds.contains(it.id) }
+
             if (localNext.isNotEmpty()) {
-                catalog = catalog + localNext
+                catalog = (catalog + localNext).distinctBy { it.id }
                 isLoadingMore = false
                 return@launch
             }
@@ -323,10 +339,11 @@ private fun CineFlowApp() {
                     val freshFromRoom = repository.loadFromRoom(
                         context = context,
                         mediaType = selectedTypeFilter,
-                        limit = 40,
+                        limit = 50,
                         offset = currentCount
-                    )
-                    catalog = catalog + if (freshFromRoom.isNotEmpty()) freshFromRoom else incomingWorks
+                    ).filter { !existingIds.contains(it.id) }
+                    val nextAdditions = freshFromRoom.ifEmpty { incomingWorks }
+                    catalog = (catalog + nextAdditions).distinctBy { it.id }
                     offsetsByType = offsetsByType + fetched.associate { (t, p) -> t to p.nextOffset }
                     hasMoreByType = hasMoreByType + fetched.associate { (t, p) -> t to p.hasMore }
                 }
@@ -564,6 +581,10 @@ private fun CineFlowApp() {
                                 CatalogHomeContent(
                                     works = displayedWorks,
                                     repository = repository,
+                                    isListView = isListView,
+                                    onToggleListView = { isListView = !isListView },
+                                    disableTmdb = disableTmdb,
+                                    onToggleDisableTmdb = { disableTmdb = !disableTmdb },
                                     isLoading = isLoading,
                                     isLoadingMore = isLoadingMore,
                                     isSearchingRemote = isSearchingRemote,
@@ -579,7 +600,7 @@ private fun CineFlowApp() {
                                         scope.launch {
                                             val fromRoom = repository.loadFromRoom(context, newType, limit = 50, offset = 0)
                                             if (fromRoom.isNotEmpty()) {
-                                                catalog = fromRoom
+                                                catalog = fromRoom.distinctBy { it.id }
                                             } else if (SupabaseManager.isConfigured) {
                                                 loadCatalog()
                                             }
@@ -590,7 +611,9 @@ private fun CineFlowApp() {
                                         selectedWork = work
                                         scope.launch {
                                             val hydrated = repository.hydrateWorkEpisodes(work)
-                                            selectedWork = hydrated
+                                            if (selectedWork?.id == hydrated.id) {
+                                                selectedWork = hydrated
+                                            }
                                         }
                                     }
                                 )
@@ -740,6 +763,10 @@ private fun ConnectionChip(
 private fun CatalogHomeContent(
     works: List<GroupedWork>,
     repository: SupabaseCatalogRepository,
+    isListView: Boolean,
+    onToggleListView: () -> Unit,
+    disableTmdb: Boolean,
+    onToggleDisableTmdb: () -> Unit,
     isLoading: Boolean,
     isLoadingMore: Boolean,
     isSearchingRemote: Boolean,
@@ -754,6 +781,8 @@ private fun CatalogHomeContent(
     onRetry: () -> Unit,
     onWorkClick: (GroupedWork) -> Unit
 ) {
+    val uniqueWorks = remember(works) { works.distinctBy { it.id } }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -770,12 +799,62 @@ private fun CatalogHomeContent(
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Black
             )
-            IconButton(onClick = onRetry) {
-                Icon(Icons.Default.Refresh, contentDescription = "Actualiser", tint = Color(0xFFA1A1AA))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = disableTmdb,
+                    onClick = onToggleDisableTmdb,
+                    label = {
+                        Text(
+                            text = if (disableTmdb) "Sans TMDB" else "TMDB",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Color(0xFF065F46),
+                        selectedLabelColor = Color.White,
+                        containerColor = Color(0xFF18181B),
+                        labelColor = Color(0xFFA1A1AA)
+                    )
+                )
+                FilterChip(
+                    selected = isListView,
+                    onClick = onToggleListView,
+                    label = {
+                        Text(
+                            text = if (isListView) "Liste" else "Grille",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Color(0xFFDC2626),
+                        selectedLabelColor = Color.White,
+                        containerColor = Color(0xFF18181B),
+                        labelColor = Color(0xFFA1A1AA)
+                    )
+                )
+                IconButton(onClick = onRetry) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Actualiser", tint = Color(0xFFA1A1AA))
+                }
             }
         }
 
-        ConnectionStatusStrip(health = connectionHealth, onRefresh = onRetry)
+        if (!disableTmdb) {
+            ConnectionStatusStrip(health = connectionHealth, onRefresh = onRetry)
+        } else {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                item {
+                    ConnectionChip(label = "Supabase", check = connectionHealth.supabase, onClick = onRetry)
+                }
+            }
+        }
 
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -854,13 +933,59 @@ private fun CatalogHomeContent(
                 }
             }
 
-            works.isEmpty() -> {
+            uniqueWorks.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = if (isSearchingRemote) "Recherche dans le catalogue…" else "Aucun titre trouvé.",
                         color = Color(0xFFA1A1AA),
                         fontSize = 14.sp
                     )
+                }
+            }
+
+            isListView -> {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    items(uniqueWorks, key = { it.id }) { work ->
+                        WorkCompactRow(
+                            work = work,
+                            onClick = { onWorkClick(work) }
+                        )
+                    }
+
+                    if (hasMore) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                OutlinedButton(
+                                    onClick = onLoadMore,
+                                    enabled = !isLoadingMore,
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    if (isLoadingMore) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color(0xFFDC2626)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                    }
+                                    Text(
+                                        text = if (isLoadingMore) "Chargement…" else "Charger plus de titres",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -871,10 +996,11 @@ private fun CatalogHomeContent(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
-                    items(works, key = { it.id }) { work ->
+                    items(uniqueWorks, key = { it.id }) { work ->
                         WorkPosterCard(
                             work = work,
                             repository = repository,
+                            enableEnrichment = !disableTmdb,
                             onClick = { onWorkClick(work) }
                         )
                     }
@@ -917,16 +1043,77 @@ private fun CatalogHomeContent(
 }
 
 @Composable
+private fun WorkCompactRow(
+    work: GroupedWork,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        color = Color(0xFF18181B),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Color(0xFF27272A), RoundedCornerShape(12.dp))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        color = Color(0xFFDC2626),
+                        shape = RoundedCornerShape(5.dp)
+                    ) {
+                        Text(
+                            text = when (work.type) {
+                                "anime" -> "ANIMÉ"
+                                "serie" -> "SÉRIE"
+                                else -> "FILM"
+                            },
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = work.titreSerie,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "${work.releaseYear} • ${work.seasons.size} saison(s)",
+                    color = Color(0xFF71717A),
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun WorkPosterCard(
     work: GroupedWork,
     repository: SupabaseCatalogRepository,
+    enableEnrichment: Boolean,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
     var posterUrl by remember(work.id, work.posterUrl) { mutableStateOf(work.posterUrl) }
 
-    LaunchedEffect(work.id) {
-        if (posterUrl.isBlank()) {
+    LaunchedEffect(work.id, enableEnrichment) {
+        if (enableEnrichment && posterUrl.isBlank()) {
             val enriched = repository.enrichWorkLazy(work, context)
             if (enriched.posterUrl.isNotBlank()) {
                 posterUrl = enriched.posterUrl

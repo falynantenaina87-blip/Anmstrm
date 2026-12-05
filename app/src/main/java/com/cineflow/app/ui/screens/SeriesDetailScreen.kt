@@ -44,14 +44,19 @@ fun SeriesDetailScreen(
     var selectedSeason by remember(work.id) {
         mutableIntStateOf(work.seasons.firstOrNull() ?: 1)
     }
+    var episodePage by remember(work.id, selectedSeason) { mutableIntStateOf(0) }
     var showBatchQualityDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(work.id, selectedSeason) {
-        onSeasonSelected(selectedSeason)
-    }
-
     val seasonEpisodes = remember(work, selectedSeason) {
-        work.episodes.filter { it.saison == selectedSeason }
+        work.episodes.filter { it.saison == selectedSeason }.distinctBy { it.key }
+    }
+    val episodesPerPage = 50
+    val totalPages = ((seasonEpisodes.size + episodesPerPage - 1) / episodesPerPage).coerceAtLeast(1)
+    val safePage = episodePage.coerceIn(0, totalPages - 1)
+    val visibleEpisodes = remember(seasonEpisodes, safePage) {
+        val start = safePage * episodesPerPage
+        val end = minOf(start + episodesPerPage, seasonEpisodes.size)
+        if (start < end) seasonEpisodes.subList(start, end) else emptyList()
     }
 
     if (showBatchQualityDialog && seasonEpisodes.isNotEmpty()) {
@@ -87,6 +92,7 @@ fun SeriesDetailScreen(
                             model = remember(work.backdropUrl) {
                                 ImageRequest.Builder(ctx)
                                     .data(work.backdropUrl)
+                                    .size(720, 405)
                                     .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36")
                                     .crossfade(true)
                                     .build()
@@ -301,11 +307,14 @@ fun SeriesDetailScreen(
                     if (work.seasons.size > 1) {
                         Spacer(modifier = Modifier.height(12.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(work.seasons) { season ->
+                            items(work.seasons.distinct()) { season ->
                                 val isSelected = season == selectedSeason
                                 FilterChip(
                                     selected = isSelected,
-                                    onClick = { selectedSeason = season },
+                                    onClick = {
+                                        selectedSeason = season
+                                        onSeasonSelected(season)
+                                    },
                                     label = {
                                         Text(
                                             text = "Saison $season",
@@ -322,10 +331,36 @@ fun SeriesDetailScreen(
                             }
                         }
                     }
+
+                    if (totalPages > 1) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items((0 until totalPages).toList()) { pageIdx ->
+                                val startNum = pageIdx * episodesPerPage + 1
+                                val endNum = minOf((pageIdx + 1) * episodesPerPage, seasonEpisodes.size)
+                                FilterChip(
+                                    selected = safePage == pageIdx,
+                                    onClick = { episodePage = pageIdx },
+                                    label = {
+                                        Text(
+                                            text = "Ép. $startNum–$endNum",
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = Color(0xFFDC2626),
+                                        selectedLabelColor = Color.White,
+                                        containerColor = Color(0xFF18181B),
+                                        labelColor = Color(0xFFA1A1AA)
+                                    )
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            items(seasonEpisodes, key = { it.key }) { episode ->
+            items(visibleEpisodes, key = { it.key }) { episode ->
                 EpisodeRowCard(
                     episode = episode,
                     isDownloaded = downloadedEpisodeKeys.contains(episode.key),

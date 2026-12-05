@@ -27,7 +27,6 @@ import { PlayerModal } from './components/PlayerModal';
 import { DownloadsView } from './components/DownloadsView';
 import { AndroidCodeExplorer } from './components/AndroidCodeExplorer';
 import { SupabaseConfigModal } from './components/SupabaseConfigModal';
-import { MOCK_CATALOG } from './data/mockCatalog';
 import { CheckCircle2 } from 'lucide-react';
 
 const PROGRESS_STORAGE_KEY = 'cineflow_playback_progress';
@@ -82,6 +81,31 @@ export default function App() {
       // Ignorer
     }
     return import.meta.env.VITE_TMDB_API_KEY ?? '';
+  });
+
+  const [skipExternalMetadata, setSkipExternalMetadata] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(SUPABASE_CONFIG_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (typeof parsed.skipExternalMetadata === 'boolean') return parsed.skipExternalMetadata;
+      }
+    } catch {
+      // Ignorer
+    }
+    return false;
+  });
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => {
+    try {
+      const saved = localStorage.getItem(SUPABASE_CONFIG_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.viewMode === 'list' || parsed.viewMode === 'grid') return parsed.viewMode;
+      }
+    } catch {
+      // Ignorer
+    }
+    return 'grid';
   });
 
   const [groupedWorks, setGroupedWorks] = useState<GroupedWork[]>([]);
@@ -146,12 +170,18 @@ export default function App() {
     try {
       localStorage.setItem(
         SUPABASE_CONFIG_KEY,
-        JSON.stringify({ url: supabaseUrl.trim(), key: supabaseKey.trim(), tmdbKey: tmdbApiKey.trim() })
+        JSON.stringify({
+          url: supabaseUrl.trim(),
+          key: supabaseKey.trim(),
+          tmdbKey: tmdbApiKey.trim(),
+          skipExternalMetadata,
+          viewMode
+        })
       );
     } catch {
       // Ignorer
     }
-  }, [supabaseUrl, supabaseKey, tmdbApiKey]);
+  }, [supabaseUrl, supabaseKey, tmdbApiKey, skipExternalMetadata, viewMode]);
 
   useEffect(() => {
     try {
@@ -167,18 +197,15 @@ export default function App() {
       : hasMoreByType[selectedCategory];
 
   const loadCatalog = useCallback(async () => {
-    const activeTmdbKey = tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '';
+    const activeTmdbKey = skipExternalMetadata ? '' : (tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '');
     const healthPromise = checkConnectionStatus(supabaseUrl, supabaseKey, activeTmdbKey);
 
     if (!supabaseUrl.trim() || !supabaseKey.trim()) {
-      setGroupedWorks(MOCK_CATALOG);
+      setGroupedWorks([]);
       setCatalogError(null);
       setHasMoreByType({ film: false, serie: false, anime: false });
       setOffsetsByType({ film: 0, serie: 0, anime: 0 });
-      setConnectionStatus({
-        supabase: { status: 'not_configured', detail: 'Mode Démo (Local)' },
-        tmdb: { status: 'not_configured', detail: 'Échantillons intégrés' }
-      });
+      setConnectionStatus(await healthPromise);
       return;
     }
 
@@ -186,12 +213,14 @@ export default function App() {
     setCatalogError(null);
     setConnectionStatus({
       supabase: { status: 'checking', detail: 'Connexion...' },
-      tmdb: { status: 'checking', detail: 'Vérification...' }
+      tmdb: skipExternalMetadata
+        ? { status: 'not_configured', detail: 'Désactivé (mode léger)' }
+        : { status: 'checking', detail: 'Vérification...' }
     });
 
     try {
       const [balanced, health] = await Promise.all([
-        fetchBalancedCatalog(supabaseUrl, supabaseKey, activeTmdbKey, 400),
+        fetchBalancedCatalog(supabaseUrl, supabaseKey, activeTmdbKey, 400, skipExternalMetadata),
         healthPromise
       ]);
       setGroupedWorks(balanced.works);
@@ -206,7 +235,7 @@ export default function App() {
     } finally {
       setIsLoadingCatalog(false);
     }
-  }, [supabaseUrl, supabaseKey, tmdbApiKey]);
+  }, [supabaseUrl, supabaseKey, tmdbApiKey, skipExternalMetadata]);
 
   useEffect(() => {
     loadCatalog();
@@ -216,7 +245,7 @@ export default function App() {
     if (!hasMoreWorks || isLoadingMore || !supabaseUrl.trim() || !supabaseKey.trim()) return;
     setIsLoadingMore(true);
     try {
-      const activeTmdbKey = tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '';
+      const activeTmdbKey = skipExternalMetadata ? '' : (tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '');
       const targetTypes: Array<'film' | 'serie' | 'anime'> =
         selectedCategory === 'all'
           ? (['film', 'serie', 'anime'] as const).filter(t => hasMoreByType[t])
@@ -231,7 +260,8 @@ export default function App() {
             t,
             activeTmdbKey,
             offsetsByType[t],
-            400
+            400,
+            skipExternalMetadata
           )
         }))
       );
@@ -253,7 +283,7 @@ export default function App() {
     } finally {
       setIsLoadingMore(false);
     }
-  }, [hasMoreWorks, isLoadingMore, selectedCategory, hasMoreByType, offsetsByType, supabaseUrl, supabaseKey, tmdbApiKey]);
+  }, [hasMoreWorks, isLoadingMore, selectedCategory, hasMoreByType, offsetsByType, supabaseUrl, supabaseKey, tmdbApiKey, skipExternalMetadata]);
 
   // Recherche distante légère dans toute la base Supabase (même 450k+ fiches)
   useEffect(() => {
@@ -261,8 +291,8 @@ export default function App() {
     if (q.length < 2 || !supabaseUrl.trim() || !supabaseKey.trim()) return;
     const timer = window.setTimeout(async () => {
       try {
-        const activeTmdbKey = tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '';
-        const remote = await searchRemoteCatalog(supabaseUrl, supabaseKey, q, activeTmdbKey);
+        const activeTmdbKey = skipExternalMetadata ? '' : (tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '');
+        const remote = await searchRemoteCatalog(supabaseUrl, supabaseKey, q, activeTmdbKey, skipExternalMetadata);
         if (remote.length > 0) {
           setGroupedWorks(prev => mergeGroupedWorks(prev, remote));
         }
@@ -271,22 +301,22 @@ export default function App() {
       }
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [searchQuery, supabaseUrl, supabaseKey, tmdbApiKey]);
+  }, [searchQuery, supabaseUrl, supabaseKey, tmdbApiKey, skipExternalMetadata]);
 
   const handleSelectWork = useCallback(
     async (work: GroupedWork) => {
       setSelectedWork(work);
       if (!supabaseUrl.trim() || !supabaseKey.trim()) return;
       try {
-        const activeTmdbKey = tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '';
-        const hydrated = await hydrateWorkFromSupabase(supabaseUrl, supabaseKey, work, activeTmdbKey);
+        const activeTmdbKey = skipExternalMetadata ? '' : (tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '');
+        const hydrated = await hydrateWorkFromSupabase(supabaseUrl, supabaseKey, work, activeTmdbKey, skipExternalMetadata);
         setGroupedWorks(prev => prev.map(w => (w.id === hydrated.id ? hydrated : w)));
         setSelectedWork(prev => (prev?.id === hydrated.id ? hydrated : prev));
       } catch {
         // Conserver les données déjà chargées
       }
     },
-    [supabaseUrl, supabaseKey, tmdbApiKey]
+    [supabaseUrl, supabaseKey, tmdbApiKey, skipExternalMetadata]
   );
 
   const ensureSeasonLecteurs = useCallback(
@@ -372,6 +402,7 @@ export default function App() {
 
     const controller = new AbortController();
     activeControllersRef.current.set(item.id, controller);
+    const MAX_IN_MEMORY_BYTES = 150 * 1024 * 1024;
 
     try {
       if (!isDirectMediaUrl(sourceUrl) || sourceUrl.toLowerCase().includes('.m3u8') || sourceUrl.toLowerCase().includes('.mpd')) {
@@ -392,11 +423,23 @@ export default function App() {
       }
 
       const contentLength = Number(response.headers.get('content-length') || 0);
+      if (contentLength > MAX_IN_MEMORY_BYTES) {
+        await response.body?.cancel().catch(() => undefined);
+        setDownloads(prev =>
+          prev.map(d =>
+            d.id === item.id
+              ? { ...d, progress: 100, status: 'completed', fileSize: `Flux (${formatBytes(contentLength)})` }
+              : d
+          )
+        );
+        return;
+      }
+
       const reader = response.body?.getReader();
 
       if (!reader) {
         const blob = await response.blob();
-        if ('caches' in window) {
+        if (blob.size <= MAX_IN_MEMORY_BYTES && 'caches' in window) {
           const cache = await caches.open(OFFLINE_CACHE_NAME);
           await cache.put(sourceUrl, new Response(blob));
         }
@@ -412,20 +455,40 @@ export default function App() {
 
       const chunks: Uint8Array[] = [];
       let received = 0;
+      let lastUpdateAt = 0;
+      let lastPct = -1;
+
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         if (value) {
-          chunks.push(value);
           received += value.length;
+          if (received > MAX_IN_MEMORY_BYTES) {
+            await reader.cancel().catch(() => undefined);
+            chunks.length = 0;
+            setDownloads(prev =>
+              prev.map(d =>
+                d.id === item.id
+                  ? { ...d, progress: 100, status: 'completed', fileSize: `Flux (>150 Mo)` }
+                  : d
+              )
+            );
+            return;
+          }
+          chunks.push(value);
           const pct = contentLength > 0 ? Math.min(99, Math.round((received / contentLength) * 100)) : 50;
-          setDownloads(prev =>
-            prev.map(d =>
-              d.id === item.id
-                ? { ...d, progress: pct, fileSize: formatBytes(contentLength || received) }
-                : d
-            )
-          );
+          const now = Date.now();
+          if (now - lastUpdateAt >= 350 && Math.abs(pct - lastPct) >= 2) {
+            lastUpdateAt = now;
+            lastPct = pct;
+            setDownloads(prev =>
+              prev.map(d =>
+                d.id === item.id
+                  ? { ...d, progress: pct, fileSize: formatBytes(contentLength || received) }
+                  : d
+              )
+            );
+          }
         }
       }
 
@@ -776,6 +839,10 @@ export default function App() {
             error={catalogError}
             onOpenConfig={() => setIsConfigModalOpen(true)}
             onRetry={loadCatalog}
+            viewMode={viewMode}
+            onViewModeChange={setViewMode}
+            skipExternalMetadata={skipExternalMetadata}
+            onToggleSkipExternalMetadata={() => setSkipExternalMetadata(prev => !prev)}
           />
         )}
 
@@ -841,6 +908,8 @@ export default function App() {
         setSupabaseKey={setSupabaseKey}
         tmdbApiKey={tmdbApiKey}
         setTmdbApiKey={setTmdbApiKey}
+        skipExternalMetadata={skipExternalMetadata}
+        setSkipExternalMetadata={setSkipExternalMetadata}
       />
 
       {toastMessage && (

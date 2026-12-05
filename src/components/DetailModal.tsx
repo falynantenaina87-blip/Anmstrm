@@ -18,6 +18,8 @@ interface DetailModalProps {
   downloadedKeys: string[];
 }
 
+const EPISODES_PER_PAGE = 50;
+
 export const DetailModal: React.FC<DetailModalProps> = ({
   work,
   onClose,
@@ -27,21 +29,34 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   downloadedKeys
 }) => {
   const [selectedSeason, setSelectedSeason] = useState<number>(work.seasons[0] || 1);
+  const [episodePage, setEpisodePage] = useState<number>(0);
   const [showBatchQualityModal, setShowBatchQualityModal] = useState(false);
 
   useEffect(() => {
     setSelectedSeason(work.seasons[0] || 1);
+    setEpisodePage(0);
   }, [work.id, work.seasons]);
 
+  useEffect(() => {
+    setEpisodePage(0);
+  }, [selectedSeason]);
+
   const seasonEpisodes = work.episodes.filter(ep => ep.saison === selectedSeason);
+  const totalEpisodePages = Math.max(1, Math.ceil(seasonEpisodes.length / EPISODES_PER_PAGE));
+  const safePage = Math.min(episodePage, totalEpisodePages - 1);
+  const visibleEpisodes = seasonEpisodes.slice(
+    safePage * EPISODES_PER_PAGE,
+    (safePage + 1) * EPISODES_PER_PAGE
+  );
 
   useEffect(() => {
-    if (!onLoadSeasonLecteurs || seasonEpisodes.length === 0) return;
-    const needsLoad = seasonEpisodes.some(ep => !ep.lecteursLoaded && ep.sourceFilmIds.length > 0);
-    if (needsLoad) {
-      onLoadSeasonLecteurs(work, selectedSeason, seasonEpisodes);
+    if (!onLoadSeasonLecteurs || visibleEpisodes.length === 0) return;
+    const unloaded = visibleEpisodes.filter(ep => !ep.lecteursLoaded && ep.sourceFilmIds.length > 0);
+    if (unloaded.length > 0) {
+      onLoadSeasonLecteurs(work, selectedSeason, unloaded);
     }
-  }, [work.id, selectedSeason, seasonEpisodes.length]);
+  }, [work.id, selectedSeason, safePage, visibleEpisodes.length]);
+
   const allSeasonDownloaded = seasonEpisodes.length > 0 && seasonEpisodes.every(ep => downloadedKeys.includes(ep.key));
 
   return (
@@ -193,9 +208,33 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             )}
           </div>
 
+          {/* Pagination controls for large anime seasons */}
+          {totalEpisodePages > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {Array.from({ length: totalEpisodePages }, (_, pageIdx) => {
+                const startEp = pageIdx * EPISODES_PER_PAGE + 1;
+                const endEp = Math.min((pageIdx + 1) * EPISODES_PER_PAGE, seasonEpisodes.length);
+                return (
+                  <button
+                    key={pageIdx}
+                    type="button"
+                    onClick={() => setEpisodePage(pageIdx)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                      safePage === pageIdx
+                        ? 'bg-red-600 text-white'
+                        : 'bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    Ép. {startEp}–{endEp}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {/* Sorted Episodes List with Merged Languages */}
           <div className="space-y-3">
-            {seasonEpisodes.map(ep => {
+            {visibleEpisodes.map(ep => {
               const isDownloaded = downloadedKeys.includes(ep.key);
               const activeCount = ep.lecteurs.filter(l => l.statut === 'actif').length;
 

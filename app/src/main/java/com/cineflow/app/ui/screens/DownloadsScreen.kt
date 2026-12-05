@@ -84,11 +84,12 @@ fun DownloadsScreen(
                 }
             }
         } else {
+            val uniqueDownloads = androidx.compose.runtime.remember(downloads) { downloads.distinctBy { it.id } }
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
-                items(downloads, key = { it.id }) { item ->
+                items(uniqueDownloads, key = { it.id }) { item ->
                     DownloadItemCard(
                         item = item,
                         onPlayOffline = { onPlayOffline(item) },
@@ -129,6 +130,7 @@ private fun DownloadItemCard(
                     AsyncImage(
                         model = ImageRequest.Builder(ctx)
                             .data(item.posterUrl)
+                            .size(168, 240)
                             .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36")
                             .crossfade(true)
                             .build(),

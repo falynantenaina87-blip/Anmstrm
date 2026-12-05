@@ -120,51 +120,58 @@ class DownloadWorker(
             mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
         }
 
-        val preparedRequest = withTimeoutOrNull(9_000L) {
-            withContext(Dispatchers.Main) {
-                suspendCancellableCoroutine<DownloadRequest?> { cont ->
-                    val dataSourceFactory = CineFlowDownloadService.buildResilientDataSourceFactory(applicationContext)
-                    val helper = runCatching {
-                        DownloadHelper.forMediaItem(
-                            applicationContext,
-                            mediaItemBuilder.build(),
-                            DefaultRenderersFactory(applicationContext),
-                            dataSourceFactory
-                        )
-                    }.getOrNull()
+        val preparedRequest = runCatching {
+            withTimeoutOrNull(9_000L) {
+                withContext(Dispatchers.Main) {
+                    suspendCancellableCoroutine<DownloadRequest?> { cont ->
+                        val dataSourceFactory = CineFlowDownloadService.buildResilientDataSourceFactory(applicationContext)
+                        val helper = runCatching {
+                            DownloadHelper.forMediaItem(
+                                applicationContext,
+                                mediaItemBuilder.build(),
+                                DefaultRenderersFactory(applicationContext),
+                                dataSourceFactory
+                            )
+                        }.getOrNull()
 
-                    if (helper == null) {
-                        if (cont.isActive) cont.resume(null)
-                        return@suspendCancellableCoroutine
-                    }
-
-                    cont.invokeOnCancellation { runCatching { helper.release() } }
-
-                    helper.prepare(object : DownloadHelper.Callback {
-                        override fun onPrepared(helper: DownloadHelper) {
-                            val req = runCatching {
-                                val params = DefaultTrackSelector.Parameters.Builder(applicationContext)
-                                    .setMaxVideoSize(Int.MAX_VALUE, targetQuality.maxHeight)
-                                    .setForceLowestBitrate(targetQuality.maxHeight <= 480)
-                                    .build()
-                                for (i in 0 until helper.periodCount) {
-                                    helper.clearTrackSelections(i)
-                                    helper.addTrackSelection(i, params)
-                                }
-                                helper.getDownloadRequest(episodeKey, episodeKey.toByteArray())
-                            }.getOrNull()
-                            runCatching { helper.release() }
-                            if (cont.isActive) cont.resume(req)
+                        if (helper == null) {
+                            if (cont.isActive) cont.resume(null)
+                            return@suspendCancellableCoroutine
                         }
 
-                        override fun onPrepareError(helper: DownloadHelper, e: IOException) {
+                        cont.invokeOnCancellation { runCatching { helper.release() } }
+
+                        runCatching {
+                            helper.prepare(object : DownloadHelper.Callback {
+                                override fun onPrepared(helper: DownloadHelper) {
+                                    val req = runCatching {
+                                        val params = DefaultTrackSelector.Parameters.Builder(applicationContext)
+                                            .setMaxVideoSize(Int.MAX_VALUE, targetQuality.maxHeight)
+                                            .setForceLowestBitrate(targetQuality.maxHeight <= 480)
+                                            .build()
+                                        for (i in 0 until helper.periodCount) {
+                                            helper.clearTrackSelections(i)
+                                            helper.addTrackSelection(i, params)
+                                        }
+                                        helper.getDownloadRequest(episodeKey, episodeKey.toByteArray())
+                                    }.getOrNull()
+                                    runCatching { helper.release() }
+                                    if (cont.isActive) cont.resume(req)
+                                }
+
+                                override fun onPrepareError(helper: DownloadHelper, e: IOException) {
+                                    runCatching { helper.release() }
+                                    if (cont.isActive) cont.resume(null)
+                                }
+                            })
+                        }.onFailure {
                             runCatching { helper.release() }
                             if (cont.isActive) cont.resume(null)
                         }
-                    })
+                    }
                 }
             }
-        }
+        }.getOrNull()
 
         return preparedRequest ?: baseBuilder.build()
     }
@@ -320,8 +327,21 @@ class DownloadWorker(
                 return Result.failure()
             }
 
+            val cleanStreamUrl = extracted.streamUrl.trim()
+            if (!cleanStreamUrl.startsWith("http://", ignoreCase = true) &&
+                !cleanStreamUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                dao.updateError(
+                    id = episodeKey,
+                    status = DownloadStatus.ERROR.name,
+                    progress = preservedProgress,
+                    errorMessage = "URL de flux invalide"
+                )
+                return Result.failure()
+            }
+
             CineFlowDownloadService.registerHeadersForUrl(
-                url = extracted.streamUrl,
+                url = cleanStreamUrl,
                 referer = extracted.referer,
                 userAgent = extracted.userAgent,
                 origin = extracted.origin,
@@ -330,7 +350,7 @@ class DownloadWorker(
 
             val downloadRequest = buildQualityAwareDownloadRequest(
                 episodeKey = episodeKey,
-                streamUrl = extracted.streamUrl,
+                streamUrl = cleanStreamUrl,
                 targetQuality = targetQuality
             )
 
@@ -338,41 +358,50 @@ class DownloadWorker(
                 id = episodeKey,
                 status = DownloadStatus.DOWNLOADING.name,
                 progress = maxOf(preservedProgress, 5),
-                streamUrl = extracted.streamUrl,
-                localPath = extracted.streamUrl,
+                streamUrl = cleanStreamUrl,
+                localPath = cleanStreamUrl,
                 referer = extracted.referer,
                 userAgent = extracted.userAgent,
                 origin = extracted.origin,
                 cookie = extracted.cookie
             )
 
-            try {
+            val serviceSent = runCatching {
                 DownloadService.sendAddDownload(
                     applicationContext,
                     CineFlowDownloadService::class.java,
                     downloadRequest,
                     true
                 )
-            } catch (_: Exception) {
+            }.recoverCatching {
                 DownloadService.sendAddDownload(
                     applicationContext,
                     CineFlowDownloadService::class.java,
                     downloadRequest,
                     false
                 )
+            }.isSuccess
+
+            if (!serviceSent) {
+                val manager = CineFlowDownloadService.getDownloadManager(applicationContext)
+                manager.addDownload(downloadRequest)
+                manager.resumeDownloads()
             }
             Result.success()
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
             if (runAttemptCount < 2) {
-                dao.updateStatusKeepProgress(episodeKey, DownloadStatus.QUEUED.name)
+                runCatching { dao.updateStatusKeepProgress(episodeKey, DownloadStatus.QUEUED.name) }
                 Result.retry()
             } else {
-                dao.updateError(
-                    id = episodeKey,
-                    status = DownloadStatus.ERROR.name,
-                    progress = preservedProgress,
-                    errorMessage = e.localizedMessage ?: "Erreur lors du téléchargement"
-                )
+                runCatching {
+                    dao.updateError(
+                        id = episodeKey,
+                        status = DownloadStatus.ERROR.name,
+                        progress = preservedProgress,
+                        errorMessage = t.localizedMessage ?: "Erreur lors du téléchargement"
+                    )
+                }
                 Result.failure()
             }
         }

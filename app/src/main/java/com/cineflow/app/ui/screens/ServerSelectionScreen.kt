@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -314,7 +315,7 @@ fun ServerSelectionScreen(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(filteredLecteurs, key = { it.id }) { lecteur ->
+                    itemsIndexed(filteredLecteurs, key = { idx, item -> "${item.id}_${idx}" }) { _, lecteur ->
                         val isSelected = selectedLecteur?.id == lecteur.id
                         val isActif = lecteur.statut == StatutLecteur.ACTIF
 

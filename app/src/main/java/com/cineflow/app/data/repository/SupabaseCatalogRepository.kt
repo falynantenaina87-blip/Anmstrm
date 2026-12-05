@@ -57,6 +57,22 @@ class SupabaseCatalogRepository {
     private val enrichSemaphore = Semaphore(4)
     private val naturalTokenRegex = Regex("(\\d+)|(\\D+)")
 
+    @Volatile
+    var enableExternalMetadata: Boolean = true
+
+    private fun cacheMetadata(key: String, value: EnrichedMetadata) {
+        if (metadataCache.size >= 250 && !metadataCache.containsKey(key)) {
+            val iterator = metadataCache.keys.iterator()
+            var removed = 0
+            while (iterator.hasNext() && removed < 50) {
+                iterator.next()
+                iterator.remove()
+                removed++
+            }
+        }
+        metadataCache[key] = value
+    }
+
     private fun naturalCompare(a: String, b: String): Int {
         val tokensA = naturalTokenRegex.findAll(a.lowercase()).map { it.value }.toList()
         val tokensB = naturalTokenRegex.findAll(b.lowercase()).map { it.value }.toList()
@@ -182,7 +198,7 @@ class SupabaseCatalogRepository {
         }
 
         val grouped = groupAndSortWorks(filmRows, emptyList())
-        val enrichedHead = enrichInitialSlice(grouped, maxItems = 8)
+        val enrichedHead = if (enableExternalMetadata) enrichInitialSlice(grouped, maxItems = 8) else grouped
 
         CatalogPageResult(
             works = enrichedHead,
@@ -266,7 +282,7 @@ class SupabaseCatalogRepository {
         val filmRows = runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }
             .getOrDefault(emptyList())
         val grouped = groupAndSortWorks(filmRows, emptyList())
-        enrichInitialSlice(grouped, maxItems = 6)
+        if (enableExternalMetadata) enrichInitialSlice(grouped, maxItems = 6) else grouped
     }
 
     /**
@@ -293,7 +309,7 @@ class SupabaseCatalogRepository {
             }
         } else {
             val encodedTitle = URLEncoder.encode(work.titreSerie, "UTF-8")
-            for (page in 0 until 3) {
+            for (page in 0 until 5) {
                 val offset = page * 1000
                 val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&titre_serie=eq.$encodedTitle&media_type=eq.${work.type}&order=cle_tri.asc&offset=$offset&limit=1000"
                 val res = supabaseGet(url, preferCount = false)
@@ -327,19 +343,33 @@ class SupabaseCatalogRepository {
             }
         }
 
-        // Hydrater immédiatement les lecteurs de la première saison
+        // Précharger au maximum les 30 premiers épisodes de la première saison pour éviter les freezes/OOM sur les animés de 500–1000+ épisodes
         val firstSeason = baseWork.seasons.firstOrNull() ?: 1
-        val hydratedWithLecteurs = hydrateSeasonLecteurs(baseWork, firstSeason)
-        enrichWorkLazy(hydratedWithLecteurs)
+        val hydratedWithLecteurs = hydrateSeasonLecteurs(baseWork, firstSeason, maxEpisodes = 30)
+        if (enableExternalMetadata) enrichWorkLazy(hydratedWithLecteurs) else hydratedWithLecteurs
     }
 
     /**
-     * Charge à la demande les `lecteurs` de tous les épisodes d'une saison donnée.
+     * Charge à la demande les `lecteurs` des épisodes d'une saison (plafonné par lot pour éviter les freezes sur les séries à 1000+ épisodes).
      */
-    suspend fun hydrateSeasonLecteurs(work: GroupedWork, season: Int): GroupedWork =
+    suspend fun hydrateSeasonLecteurs(
+        work: GroupedWork,
+        season: Int,
+        maxEpisodes: Int = 50,
+        targetEpisodeKeys: Set<String>? = null
+    ): GroupedWork =
         withContext(Dispatchers.IO) {
             if (!SupabaseManager.isConfigured) return@withContext work
-            val targetEpisodes = work.episodes.filter { it.saison == season && !it.lecteursLoaded }
+            val targetEpisodes = work.episodes
+                .filter { ep ->
+                    ep.saison == season &&
+                        !ep.lecteursLoaded &&
+                        (targetEpisodeKeys == null || targetEpisodeKeys.contains(ep.key))
+                }
+                .take(maxEpisodes)
+            if (targetEpisodes.isEmpty()) return@withContext work
+
+            val targetKeys = targetEpisodes.map { it.key }.toSet()
             val filmIds = targetEpisodes.flatMap { it.sourceFilmIds }.distinct()
             if (filmIds.isEmpty()) return@withContext work
 
@@ -347,7 +377,7 @@ class SupabaseCatalogRepository {
             val byFilmId = lecteurRows.groupBy { it.filmId.trim() }
 
             val updatedEpisodes = work.episodes.map { ep ->
-                if (ep.saison != season) ep
+                if (!targetKeys.contains(ep.key)) ep
                 else {
                     val matchingRows = ep.sourceFilmIds.flatMap { id -> byFilmId[id.trim()].orEmpty() }
                     mergeLecteursIntoEpisode(ep, matchingRows)
@@ -656,6 +686,8 @@ class SupabaseCatalogRepository {
     }
 
     suspend fun enrichWorkLazy(work: GroupedWork, context: Context? = null): GroupedWork = withContext(Dispatchers.IO) {
+        if (!enableExternalMetadata) return@withContext work
+
         val hasAllVisuals = work.posterUrl.isNotBlank() &&
             work.backdropUrl.isNotBlank() &&
             work.synopsis.isNotBlank()
@@ -707,7 +739,7 @@ class SupabaseCatalogRepository {
             }
 
             if (resolved != null) {
-                metadataCache[work.id] = resolved
+                cacheMetadata(work.id, resolved)
                 val enrichedWork = applyEnrichedMetadata(work, resolved)
                 if (context != null && enrichedWork.posterUrl.isNotBlank()) {
                     runCatching {
@@ -725,7 +757,7 @@ class SupabaseCatalogRepository {
                 }
                 enrichedWork
             } else {
-                metadataCache[work.id] = EnrichedMetadata()
+                cacheMetadata(work.id, EnrichedMetadata())
                 work
             }
         }
@@ -733,6 +765,7 @@ class SupabaseCatalogRepository {
 
     private suspend fun enrichInitialSlice(works: List<GroupedWork>, maxItems: Int): List<GroupedWork> =
         coroutineScope {
+            if (!enableExternalMetadata) return@coroutineScope works
             val head = works.take(maxItems).map { work ->
                 async { enrichWorkLazy(work) }
             }.awaitAll()

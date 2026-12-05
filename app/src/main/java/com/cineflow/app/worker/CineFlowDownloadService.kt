@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
@@ -32,7 +34,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @OptIn(UnstableApi::class)
 class CineFlowDownloadService : DownloadService(
@@ -147,27 +151,29 @@ class CineFlowDownloadService : DownloadService(
                 val root = extractRootDomain(host)
                 headersByRootDomain[root]?.let { return it }
 
-                val persisted = runCatching {
-                    runBlocking(Dispatchers.IO) {
-                        val all = AppDatabase.getDatabase(context).downloadDao().getAllDownloadsSync()
-                        all.firstOrNull {
-                            val h = runCatching { Uri.parse(it.streamUrl).host.orEmpty() }.getOrDefault("")
-                            h.equals(host, ignoreCase = true) || extractRootDomain(h) == root
-                        } ?: all.firstOrNull { it.streamUrl.isNotBlank() && it.status == DownloadStatus.DOWNLOADING.name }
-                    }
-                }.getOrNull()
+                if (Looper.myLooper() != Looper.getMainLooper()) {
+                    val persisted = runCatching {
+                        runBlocking(Dispatchers.IO) {
+                            val all = AppDatabase.getDatabase(context).downloadDao().getAllDownloadsSync()
+                            all.firstOrNull {
+                                val h = runCatching { Uri.parse(it.streamUrl).host.orEmpty() }.getOrDefault("")
+                                h.equals(host, ignoreCase = true) || extractRootDomain(h) == root
+                            } ?: all.firstOrNull { it.streamUrl.isNotBlank() && it.status == DownloadStatus.DOWNLOADING.name }
+                        }
+                    }.getOrNull()
 
-                if (persisted != null) {
-                    val restored = buildMap {
-                        if (persisted.referer.isNotBlank()) put("Referer", persisted.referer)
-                        put("User-Agent", persisted.userAgent.ifBlank { DEFAULT_UA })
-                        if (persisted.origin.isNotBlank()) put("Origin", persisted.origin)
-                        if (persisted.cookie.isNotBlank()) put("Cookie", persisted.cookie)
+                    if (persisted != null) {
+                        val restored = buildMap {
+                            if (persisted.referer.isNotBlank()) put("Referer", persisted.referer)
+                            put("User-Agent", persisted.userAgent.ifBlank { DEFAULT_UA })
+                            if (persisted.origin.isNotBlank()) put("Origin", persisted.origin)
+                            if (persisted.cookie.isNotBlank()) put("Cookie", persisted.cookie)
+                        }
+                        headersByHost[host] = restored
+                        if (root.isNotBlank()) headersByRootDomain[root] = restored
+                        lastActiveHeaders = restored
+                        return restored
                     }
-                    headersByHost[host] = restored
-                    if (root.isNotBlank()) headersByRootDomain[root] = restored
-                    lastActiveHeaders = restored
-                    return restored
                 }
             }
             return if (lastActiveHeaders.isNotEmpty()) lastActiveHeaders else mapOf("User-Agent" to DEFAULT_UA)
@@ -226,8 +232,30 @@ class CineFlowDownloadService : DownloadService(
         }
 
         fun getDownloadManager(context: Context): DownloadManager {
+            downloadManager?.let { return it }
+            val appContext = context.applicationContext
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                return buildOrGetDownloadManagerOnMain(appContext)
+            }
+            val latch = CountDownLatch(1)
+            var result: DownloadManager? = null
+            var initError: Throwable? = null
+            Handler(Looper.getMainLooper()).post {
+                runCatching { buildOrGetDownloadManagerOnMain(appContext) }
+                    .onSuccess { result = it }
+                    .onFailure { initError = it }
+                latch.countDown()
+            }
+            latch.await(6, TimeUnit.SECONDS)
+            return result ?: downloadManager ?: throw IllegalStateException(
+                "Impossible d'initialiser DownloadManager",
+                initError
+            )
+        }
+
+        private fun buildOrGetDownloadManagerOnMain(appContext: Context): DownloadManager {
             return downloadManager ?: synchronized(this) {
-                val appContext = context.applicationContext
+                downloadManager?.let { return it }
                 ensureNotificationChannel(appContext)
                 val dbProvider = StandaloneDatabaseProvider(appContext)
                 val dynamicHeaderFactory = buildResilientDataSourceFactory(appContext)
@@ -262,50 +290,52 @@ class CineFlowDownloadService : DownloadService(
                             )
                             val dao = AppDatabase.getDatabase(appContext).downloadDao()
                             ioScope.launch {
-                                val existingProgress = dao.getDownloadById(episodeKey)?.progress ?: 0
-                                val safePct = if (computedPct >= 0) maxOf(computedPct, existingProgress) else existingProgress
+                                runCatching {
+                                    val existingProgress = dao.getDownloadById(episodeKey)?.progress ?: 0
+                                    val safePct = if (computedPct >= 0) maxOf(computedPct, existingProgress) else existingProgress
 
-                                when (download.state) {
-                                    Download.STATE_COMPLETED -> {
-                                        dao.updateProgressAndSize(
-                                            id = episodeKey,
-                                            status = DownloadStatus.COMPLETED.name,
-                                            progress = 100,
-                                            fileSize = formatFileSize(download.bytesDownloaded).ifBlank { sizeLabel }
-                                        )
-                                        DownloadQueueManager(appContext).scheduleNextIfSlotFree()
+                                    when (download.state) {
+                                        Download.STATE_COMPLETED -> {
+                                            dao.updateProgressAndSize(
+                                                id = episodeKey,
+                                                status = DownloadStatus.COMPLETED.name,
+                                                progress = 100,
+                                                fileSize = formatFileSize(download.bytesDownloaded).ifBlank { sizeLabel }
+                                            )
+                                            DownloadQueueManager.schedulePendingWork(appContext)
+                                        }
+                                        Download.STATE_FAILED -> {
+                                            val msg = finalException?.localizedMessage
+                                                ?: "Téléchargement interrompu (code ${download.failureReason})"
+                                            dao.updateError(episodeKey, DownloadStatus.ERROR.name, safePct, msg)
+                                            DownloadQueueManager.schedulePendingWork(appContext)
+                                        }
+                                        Download.STATE_DOWNLOADING -> {
+                                            dao.updateProgressAndSize(
+                                                id = episodeKey,
+                                                status = DownloadStatus.DOWNLOADING.name,
+                                                progress = safePct,
+                                                fileSize = sizeLabel
+                                            )
+                                        }
+                                        Download.STATE_QUEUED -> {
+                                            dao.updateProgressAndSize(
+                                                id = episodeKey,
+                                                status = DownloadStatus.QUEUED.name,
+                                                progress = safePct,
+                                                fileSize = sizeLabel
+                                            )
+                                        }
+                                        Download.STATE_STOPPED -> {
+                                            dao.updateProgressAndSize(
+                                                id = episodeKey,
+                                                status = DownloadStatus.PAUSED.name,
+                                                progress = safePct,
+                                                fileSize = sizeLabel
+                                            )
+                                        }
+                                        else -> Unit
                                     }
-                                    Download.STATE_FAILED -> {
-                                        val msg = finalException?.localizedMessage
-                                            ?: "Téléchargement interrompu (code ${download.failureReason})"
-                                        dao.updateError(episodeKey, DownloadStatus.ERROR.name, safePct, msg)
-                                        DownloadQueueManager(appContext).scheduleNextIfSlotFree()
-                                    }
-                                    Download.STATE_DOWNLOADING -> {
-                                        dao.updateProgressAndSize(
-                                            id = episodeKey,
-                                            status = DownloadStatus.DOWNLOADING.name,
-                                            progress = safePct,
-                                            fileSize = sizeLabel
-                                        )
-                                    }
-                                    Download.STATE_QUEUED -> {
-                                        dao.updateProgressAndSize(
-                                            id = episodeKey,
-                                            status = DownloadStatus.QUEUED.name,
-                                            progress = safePct,
-                                            fileSize = sizeLabel
-                                        )
-                                    }
-                                    Download.STATE_STOPPED -> {
-                                        dao.updateProgressAndSize(
-                                            id = episodeKey,
-                                            status = DownloadStatus.PAUSED.name,
-                                            progress = safePct,
-                                            fileSize = sizeLabel
-                                        )
-                                    }
-                                    else -> Unit
                                 }
                             }
                         }

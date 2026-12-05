@@ -14,7 +14,9 @@ import {
   AlertCircle,
   RefreshCw,
   Film,
-  Settings
+  Settings,
+  LayoutGrid,
+  List
 } from 'lucide-react';
 
 interface HomeCatalogProps {
@@ -32,6 +34,10 @@ interface HomeCatalogProps {
   error: string | null;
   onOpenConfig: () => void;
   onRetry: () => void;
+  viewMode: 'grid' | 'list';
+  onViewModeChange: (mode: 'grid' | 'list') => void;
+  skipExternalMetadata: boolean;
+  onToggleSkipExternalMetadata: () => void;
 }
 
 const StatusBadge: React.FC<{
@@ -68,6 +74,8 @@ const StatusBadge: React.FC<{
   );
 };
 
+const INITIAL_RENDER_LIMIT = 60;
+
 export const HomeCatalog: React.FC<HomeCatalogProps> = ({
   works,
   searchQuery,
@@ -82,7 +90,11 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
   connectionStatus,
   error,
   onOpenConfig,
-  onRetry
+  onRetry,
+  viewMode,
+  onViewModeChange,
+  skipExternalMetadata,
+  onToggleSkipExternalMetadata
 }) => {
   const [internalCategory, setInternalCategory] = useState<'all' | 'film' | 'serie' | 'anime'>('all');
   const selectedCategory = controlledCategory ?? internalCategory;
@@ -91,6 +103,7 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
     onCategoryChange?.(cat);
   };
   const [selectedGenre, setSelectedGenre] = useState<string>('all');
+  const [renderLimit, setRenderLimit] = useState<number>(INITIAL_RENDER_LIMIT);
 
   const allGenres = useMemo(
     () => Array.from(new Set(works.flatMap(w => w.genres))),
@@ -105,6 +118,11 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
       return matchesCat && matchesGenre;
     });
   }, [works, searchQuery, selectedCategory, selectedGenre]);
+
+  const visibleWorks = useMemo(
+    () => filteredWorks.slice(0, renderLimit),
+    [filteredWorks, renderLimit]
+  );
 
   const featuredWork = works[0];
 
@@ -185,9 +203,46 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
         >
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge label="Supabase" check={connectionStatus.supabase} onClick={onOpenConfig} />
-            <StatusBadge label="TMDB" check={connectionStatus.tmdb} onClick={onOpenConfig} />
+            {!skipExternalMetadata && (
+              <StatusBadge label="TMDB" check={connectionStatus.tmdb} onClick={onOpenConfig} />
+            )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onToggleSkipExternalMetadata}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors ${
+                skipExternalMetadata
+                  ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:text-white'
+              }`}
+            >
+              <span>{skipExternalMetadata ? 'Sans TMDB (léger)' : 'Avec TMDB'}</span>
+            </button>
+            <div className="inline-flex items-center bg-zinc-950 border border-zinc-800 rounded-xl p-0.5">
+              <button
+                type="button"
+                onClick={() => onViewModeChange('grid')}
+                aria-label="Affichage en grille"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                  viewMode === 'grid' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span>Grille</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onViewModeChange('list')}
+                aria-label="Affichage en liste"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                  viewMode === 'list' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+                <span>Liste</span>
+              </button>
+            </div>
             <button
               type="button"
               onClick={onRetry}
@@ -207,34 +262,9 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
           </div>
         </div>
       )}
-      
-      {!isConfigured && (
-        <div className="bg-gradient-to-r from-red-950/40 via-zinc-900 to-zinc-900 border border-red-500/30 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-lg">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-red-600/20 border border-red-500/30 text-red-400 flex items-center justify-center shrink-0">
-              <Database className="w-4 h-4" />
-            </div>
-            <div>
-              <p className="text-white text-xs sm:text-sm font-bold">
-                Mode Démo actif (Échantillons HLS & MP4)
-              </p>
-              <p className="text-zinc-400 text-xs">
-                Catalogue de démonstration prêt à lire et télécharger. Connectez votre projet Supabase pour charger vos 450k+ fiches réelles.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenConfig}
-            className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold shrink-0 transition-all shadow cursor-pointer"
-          >
-            Connecter Supabase
-          </button>
-        </div>
-      )}
 
-      {/* Hero Banner */}
-      {!searchQuery && featuredWork && (
+      {/* Hero Banner (masqué en mode Liste léger) */}
+      {viewMode === 'grid' && !searchQuery && featuredWork && (
         <section className="relative rounded-3xl overflow-hidden border border-zinc-800/80 bg-zinc-900 shadow-2xl">
           <div className="absolute inset-0 z-10 bg-gradient-to-t from-zinc-950 via-zinc-950/40 to-transparent" />
           <div className="absolute inset-0 z-10 bg-gradient-to-r from-zinc-950 via-zinc-950/60 to-transparent w-full md:w-3/4" />
@@ -417,9 +447,52 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
                 : 'Essayez de modifier vos filtres ou votre recherche.'}
             </p>
           </div>
+        ) : viewMode === 'list' ? (
+          <div data-testid="catalog-list" className="space-y-2">
+            {visibleWorks.map(work => (
+              <button
+                type="button"
+                key={work.id}
+                onClick={() => onSelectWork(work)}
+                aria-label={`Ouvrir ${work.titre_serie}`}
+                className="w-full text-left bg-zinc-900/90 hover:bg-zinc-900 border border-zinc-800/80 hover:border-red-500/50 rounded-2xl px-4 py-3 flex items-center justify-between gap-4 transition-colors cursor-pointer"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="bg-red-600/90 text-white text-[10px] font-bold px-2 py-0.5 rounded-md uppercase shrink-0">
+                      {work.type === 'anime' ? 'Animé' : work.type === 'serie' ? 'Série' : 'Film'}
+                    </span>
+                    <h4 className="font-bold text-white text-sm md:text-base truncate">
+                      {work.titre_serie}
+                    </h4>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+                    <span>{work.release_year}</span>
+                    <span>•</span>
+                    <span>
+                      {work.type === 'film'
+                        ? (work.duration || 'Film')
+                        : `${work.seasons.length} ${work.seasons.length > 1 ? 'saisons' : 'saison'} • ${work.episodes.length} ép.`}
+                    </span>
+                    {work.availableLanguages.slice(0, 4).map(lang => (
+                      <span
+                        key={lang}
+                        className="text-[10px] font-bold bg-zinc-950 border border-zinc-800 text-zinc-300 px-1.5 py-0.5 rounded"
+                      >
+                        {lang}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <div className="w-9 h-9 rounded-full bg-red-600/15 border border-red-500/30 text-red-400 flex items-center justify-center shrink-0">
+                  <Play className="w-4 h-4 fill-current ml-0.5" />
+                </div>
+              </button>
+            ))}
+          </div>
         ) : (
           <div data-testid="catalog-grid" className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4 md:gap-6">
-            {filteredWorks.map(work => (
+            {visibleWorks.map(work => (
               <button
                 type="button"
                 key={work.id}
@@ -495,19 +568,31 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
           </div>
         )}
 
-        {hasMore && onLoadMore && !searchQuery && (
-          <div className="mt-8 flex justify-center">
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          {filteredWorks.length > visibleWorks.length && (
             <button
               type="button"
-              onClick={onLoadMore}
+              onClick={() => setRenderLimit(prev => prev + 60)}
+              className="px-6 py-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-sm font-bold text-white"
+            >
+              Afficher plus ({filteredWorks.length - visibleWorks.length} restants)
+            </button>
+          )}
+          {hasMore && onLoadMore && !searchQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setRenderLimit(prev => prev + 60);
+                onLoadMore();
+              }}
               disabled={isLoadingMore}
               className="px-6 py-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-sm font-bold text-white flex items-center gap-2 disabled:opacity-60"
             >
               {isLoadingMore && <Loader2 className="w-4 h-4 animate-spin text-red-500" />}
-              <span>{isLoadingMore ? 'Chargement...' : 'Charger plus de titres'}</span>
+              <span>{isLoadingMore ? 'Chargement...' : 'Charger plus depuis Supabase'}</span>
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </section>
 
     </div>

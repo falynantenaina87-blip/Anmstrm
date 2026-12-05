@@ -13,10 +13,22 @@ import {
 
 const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p';
 
+const MAX_METADATA_CACHE_ENTRIES = 500;
 const metadataCache = new Map<
   string,
   { poster_url: string; backdrop_url: string; synopsis: string; tmdb_id?: number } | null
 >();
+
+function setBoundedMetadataCache(
+  key: string,
+  value: { poster_url: string; backdrop_url: string; synopsis: string; tmdb_id?: number } | null
+) {
+  if (metadataCache.size >= MAX_METADATA_CACHE_ENTRIES && !metadataCache.has(key)) {
+    const oldestKey = metadataCache.keys().next().value;
+    if (oldestKey !== undefined) metadataCache.delete(oldestKey);
+  }
+  metadataCache.set(key, value);
+}
 
 function normalizeSupabaseUrl(rawUrl: string): string {
   return rawUrl.trim().replace(/\/+$/, '');
@@ -233,9 +245,10 @@ async function fetchAniListMetadata(
 
 export async function enrichSingleWorkMetadata(
   work: GroupedWork,
-  tmdbApiKey?: string
+  tmdbApiKey?: string,
+  skipExternalMetadata = false
 ): Promise<GroupedWork> {
-  if (work.poster_url && work.backdrop_url && work.synopsis) {
+  if (skipExternalMetadata || (work.poster_url && work.backdrop_url && work.synopsis)) {
     return work;
   }
 
@@ -280,7 +293,7 @@ export async function enrichSingleWorkMetadata(
     poster || backdrop || synopsis
       ? { poster_url: poster, backdrop_url: backdrop || poster, synopsis, tmdb_id: tmdbId }
       : null;
-  metadataCache.set(work.id, meta);
+  setBoundedMetadataCache(work.id, meta);
 
   if (!meta) return work;
   return {
@@ -295,8 +308,10 @@ export async function enrichSingleWorkMetadata(
 export async function enrichWorksBatch(
   works: GroupedWork[],
   tmdbApiKey?: string,
-  maxItems = 24
+  maxItems = 24,
+  skipExternalMetadata = false
 ): Promise<GroupedWork[]> {
+  if (skipExternalMetadata) return works;
   const cleanKey = (tmdbApiKey || '').trim();
   const slice = works.slice(0, maxItems);
   const concurrency = 4;
@@ -304,7 +319,9 @@ export async function enrichWorksBatch(
 
   for (let i = 0; i < slice.length; i += concurrency) {
     const chunk = slice.slice(i, i + concurrency);
-    const resolved = await Promise.all(chunk.map(w => enrichSingleWorkMetadata(w, cleanKey)));
+    const resolved = await Promise.all(
+      chunk.map(w => enrichSingleWorkMetadata(w, cleanKey, skipExternalMetadata))
+    );
     for (const item of resolved) {
       enrichedMap.set(item.id, item);
     }
@@ -335,7 +352,8 @@ export async function fetchSupabaseCatalogByType(
   mediaType: 'film' | 'serie' | 'anime',
   tmdbApiKey?: string,
   offset = 0,
-  pageSize = 400
+  pageSize = 400,
+  skipExternalMetadata = false
 ): Promise<CatalogPageResult> {
   const baseUrl = normalizeSupabaseUrl(supabaseUrl);
   const anonKey = supabaseAnonKey.trim();
@@ -358,7 +376,7 @@ export async function fetchSupabaseCatalogByType(
   const totalEstimate = parseContentRangeTotal(res.headers.get('content-range'));
   const filmRows = (await res.json()) as RawFilmRow[];
   const grouped = groupSupabaseCatalog(filmRows, []);
-  const enriched = await enrichWorksBatch(grouped, tmdbApiKey, 12);
+  const enriched = await enrichWorksBatch(grouped, tmdbApiKey, 12, skipExternalMetadata);
 
   return {
     works: enriched,
@@ -375,12 +393,21 @@ export async function fetchBalancedCatalog(
   supabaseUrl: string,
   supabaseAnonKey: string,
   tmdbApiKey?: string,
-  perTypeLimit = 400
+  perTypeLimit = 400,
+  skipExternalMetadata = false
 ): Promise<BalancedCatalogResult> {
   const types: Array<'film' | 'serie' | 'anime'> = ['film', 'serie', 'anime'];
   const pages = await Promise.all(
     types.map(t =>
-      fetchSupabaseCatalogByType(supabaseUrl, supabaseAnonKey, t, tmdbApiKey, 0, perTypeLimit)
+      fetchSupabaseCatalogByType(
+        supabaseUrl,
+        supabaseAnonKey,
+        t,
+        tmdbApiKey,
+        0,
+        perTypeLimit,
+        skipExternalMetadata
+      )
     )
   );
 
@@ -414,7 +441,8 @@ export async function fetchSupabaseCatalogPage(
   supabaseAnonKey: string,
   tmdbApiKey?: string,
   offset = 0,
-  pageSize = 1000
+  pageSize = 1000,
+  skipExternalMetadata = false
 ): Promise<CatalogPageResult> {
   const baseUrl = normalizeSupabaseUrl(supabaseUrl);
   const anonKey = supabaseAnonKey.trim();
@@ -437,7 +465,7 @@ export async function fetchSupabaseCatalogPage(
   const totalEstimate = parseContentRangeTotal(res.headers.get('content-range'));
   const filmRows = (await res.json()) as RawFilmRow[];
   const grouped = groupSupabaseCatalog(filmRows, []);
-  const enriched = await enrichWorksBatch(grouped, tmdbApiKey, 24);
+  const enriched = await enrichWorksBatch(grouped, tmdbApiKey, 24, skipExternalMetadata);
 
   return {
     works: enriched,
@@ -451,7 +479,8 @@ export async function searchRemoteCatalog(
   supabaseUrl: string,
   supabaseAnonKey: string,
   query: string,
-  tmdbApiKey?: string
+  tmdbApiKey?: string,
+  skipExternalMetadata = false
 ): Promise<GroupedWork[]> {
   const baseUrl = normalizeSupabaseUrl(supabaseUrl);
   const anonKey = supabaseAnonKey.trim();
@@ -471,14 +500,15 @@ export async function searchRemoteCatalog(
 
   const rows = (await res.json()) as RawFilmRow[];
   const grouped = groupSupabaseCatalog(rows, []);
-  return enrichWorksBatch(grouped, tmdbApiKey, 18);
+  return enrichWorksBatch(grouped, tmdbApiKey, 18, skipExternalMetadata);
 }
 
 export async function hydrateWorkFromSupabase(
   supabaseUrl: string,
   supabaseAnonKey: string,
   work: GroupedWork,
-  tmdbApiKey?: string
+  tmdbApiKey?: string,
+  skipExternalMetadata = false
 ): Promise<GroupedWork> {
   const baseUrl = normalizeSupabaseUrl(supabaseUrl);
   const anonKey = supabaseAnonKey.trim();
@@ -501,7 +531,7 @@ export async function hydrateWorkFromSupabase(
   } else {
     // Requête exacte par titre_serie + media_type ordonnée par cle_tri ASC (avec pagination si >1000 épisodes)
     const encodedTitle = encodeURIComponent(work.titre_serie);
-    for (let page = 0; page < 3; page++) {
+    for (let page = 0; page < 5; page++) {
       const offset = page * 1000;
       const res = await fetch(
         `${baseUrl}/rest/v1/films?select=*&titre_serie=eq.${encodedTitle}&media_type=eq.${work.type}&order=cle_tri.asc&offset=${offset}&limit=1000`,
@@ -544,14 +574,14 @@ export async function hydrateWorkFromSupabase(
     }
   }
 
-  // Charger immédiatement les lecteurs de la première saison (ou du film) à la demande
+  // Précharger au maximum les 30 premiers épisodes de la saison 1 pour éviter de surcharger le réseau/RAM sur les animés de 500–1000+ épisodes
   const firstSeason = baseWork.seasons[0] || 1;
+  const firstSeasonHead = baseWork.episodes
+    .filter(ep => ep.saison === firstSeason)
+    .slice(0, 30);
+  const preloadedEpisodeKeys = new Set(firstSeasonHead.map(ep => ep.key));
   const targetFilmIds = Array.from(
-    new Set(
-      baseWork.episodes
-        .filter(ep => ep.saison === firstSeason)
-        .flatMap(ep => ep.sourceFilmIds)
-    )
+    new Set(firstSeasonHead.flatMap(ep => ep.sourceFilmIds))
   );
 
   let lecteurRows: RawLecteurRow[] = [];
@@ -571,13 +601,15 @@ export async function hydrateWorkFromSupabase(
         synopsis: regrouped.synopsis || baseWork.synopsis,
         tmdb_id: regrouped.tmdb_id ?? baseWork.tmdb_id,
         episodes: regrouped.episodes.map(ep =>
-          ep.saison === firstSeason ? { ...ep, lecteursLoaded: true } : { ...ep, lecteursLoaded: false }
+          preloadedEpisodeKeys.has(ep.key)
+            ? { ...ep, lecteursLoaded: true }
+            : { ...ep, lecteursLoaded: false }
         )
       };
     }
   }
 
-  return enrichSingleWorkMetadata(baseWork, tmdbApiKey);
+  return enrichSingleWorkMetadata(baseWork, tmdbApiKey, skipExternalMetadata);
 }
 
 export async function fetchLecteursForFilmIds(
