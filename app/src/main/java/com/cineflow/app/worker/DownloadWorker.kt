@@ -341,12 +341,14 @@ class DownloadWorker(
             }
 
             val manager = CineFlowDownloadService.getDownloadManager(applicationContext)
-            manager.addDownload(downloadRequest)
-            manager.resumeDownloads()
+            withContext(Dispatchers.Main) {
+                manager.addDownload(downloadRequest)
+                manager.resumeDownloads()
+            }
 
             // Démarrer également le service Media3 si possible pour notification système
-            runCatching {
-                DownloadService.sendStartDownloads(
+            runCatching<Unit> {
+                DownloadService.sendResumeDownloads(
                     applicationContext,
                     CineFlowDownloadService::class.java,
                     false
@@ -422,7 +424,11 @@ class DownloadWorker(
 
                         val now = System.currentTimeMillis()
                         if (bytes == 0L && now - startedAt > 45_000L) {
-                            runCatching { manager.removeDownload(episodeKey) }
+                            runCatching<Unit> {
+                                withContext(Dispatchers.Main) {
+                                    manager.removeDownload(episodeKey)
+                                }
+                            }
                             dao.updateError(
                                 id = episodeKey,
                                 status = DownloadStatus.ERROR.name,
