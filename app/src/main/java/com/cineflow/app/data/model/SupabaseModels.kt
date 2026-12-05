@@ -143,22 +143,27 @@ object FlexibleStringListSerializer : KSerializer<List<String>?> {
 @Serializable
 data class FilmRowDto(
     @Serializable(with = FlexibleStringSerializer::class) val id: String = "",
+    @SerialName("media_type") @JsonNames("type") val mediaType: String? = "serie",
     @SerialName("titre_serie") @JsonNames("series_title", "nom_serie", "anime_title") val titreSerie: String? = null,
     @SerialName("titre") @JsonNames("title", "nom", "episode_title") val titre: String? = null,
     @SerialName("original_title") @JsonNames("titre_original") val originalTitle: String? = null,
-    val type: String? = "serie",
-    @Serializable(with = FlexibleIntSerializer::class) val saison: Int? = 1,
-    @Serializable(with = FlexibleIntSerializer::class) val episode: Int? = 1,
-    @SerialName("cle_tri") @Serializable(with = FlexibleIntSerializer::class) val cleTri: Int? = null,
+    @Serializable(with = FlexibleIntSerializer::class) val saison: Int? = null,
+    @Serializable(with = FlexibleIntSerializer::class) val episode: Int? = null,
+    @SerialName("code_episode") val codeEpisode: String? = null,
+    @SerialName("annee") @JsonNames("release_year", "year") @Serializable(with = FlexibleIntSerializer::class) val releaseYear: Int? = null,
+    val slug: String? = null,
+    @SerialName("cle_tri") @Serializable(with = FlexibleStringSerializer::class) val cleTri: String = "",
     val langue: String? = null,
     @SerialName("poster_url") @JsonNames("poster", "affiche", "image_url", "image", "cover_url", "cover", "poster_path") val posterUrl: String? = null,
     @SerialName("backdrop_url") @JsonNames("backdrop", "banniere", "banner_url", "backdrop_path") val backdropUrl: String? = null,
     @SerialName("synopsis") @JsonNames("description", "overview", "resume") val synopsis: String? = null,
-    @SerialName("release_year") @JsonNames("annee", "year") @Serializable(with = FlexibleIntSerializer::class) val releaseYear: Int? = null,
     @Serializable(with = FlexibleDoubleSerializer::class) val rating: Double? = null,
     @Serializable(with = FlexibleStringListSerializer::class) val genres: List<String>? = null,
     val duration: String? = null,
-    @SerialName("tmdb_id") @JsonNames("id_tmdb", "tmdb") @Serializable(with = FlexibleIntSerializer::class) val tmdbId: Int? = null
+    @SerialName("tmdb_id") @JsonNames("id_tmdb", "tmdb") @Serializable(with = FlexibleIntSerializer::class) val tmdbId: Int? = null,
+    @SerialName("url_source") val urlSource: String? = null,
+    val lastmod: String? = null,
+    @SerialName("date_ajout") val dateAjout: String? = null
 )
 
 /**
@@ -171,10 +176,12 @@ data class LecteurRowDto(
     @Serializable(with = FlexibleStringSerializer::class) val id: String = "",
     @SerialName("film_id") @Serializable(with = FlexibleStringSerializer::class) val filmId: String = "",
     @SerialName("nom_serveur") @JsonNames("serveur", "server_name", "name") val nomServeur: String? = "Serveur",
+    val fournisseur: String? = null,
     @SerialName("url_iframe") @JsonNames("url", "embed_url", "stream_url", "lien") val urlIframe: String = "",
     val langue: String? = null,
     val statut: String? = "actif",
-    val qualite: String? = "HD"
+    val qualite: String? = "HD",
+    @SerialName("date_verification") val dateVerification: String? = null
 )
 
 enum class LangueCode(val label: String, val priority: Int) {
@@ -225,7 +232,8 @@ data class ResolvedLecteur(
     val urlIframe: String,
     val langue: LangueCode,
     val statut: StatutLecteur,
-    val qualite: String
+    val qualite: String,
+    val fournisseur: String? = null
 )
 
 data class GroupedEpisode(
@@ -233,12 +241,15 @@ data class GroupedEpisode(
     val titreSerie: String,
     val saison: Int,
     val episode: Int,
-    val cleTri: Int,
+    val cleTri: String,
     val episodeTitle: String,
     val synopsis: String,
     val duration: String,
     val availableLanguages: List<LangueCode>,
-    val lecteurs: List<ResolvedLecteur>
+    val lecteurs: List<ResolvedLecteur>,
+    val sourceFilmIds: List<String> = emptyList(),
+    val lecteursLoaded: Boolean = false,
+    val codeEpisode: String? = null
 )
 
 data class GroupedWork(
@@ -255,5 +266,23 @@ data class GroupedWork(
     val duration: String?,
     val tmdbId: Int?,
     val seasons: List<Int>,
-    val episodes: List<GroupedEpisode>
+    val episodes: List<GroupedEpisode>,
+    val hasExplicitYear: Boolean = false
+)
+
+enum class ServiceStatus {
+    CHECKING,
+    CONNECTED,
+    NOT_CONFIGURED,
+    ERROR
+}
+
+data class ServiceCheckResult(
+    val status: ServiceStatus,
+    val detail: String
+)
+
+data class ConnectionHealth(
+    val supabase: ServiceCheckResult = ServiceCheckResult(ServiceStatus.CHECKING, "Vérification…"),
+    val tmdb: ServiceCheckResult = ServiceCheckResult(ServiceStatus.CHECKING, "Vérification…")
 )

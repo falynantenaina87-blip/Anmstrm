@@ -18,13 +18,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -45,19 +45,25 @@ import coil.request.ImageRequest
 import com.cineflow.app.data.SupabaseManager
 import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.local.DownloadStatus
+import com.cineflow.app.data.model.ConnectionHealth
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.GroupedWork
 import com.cineflow.app.data.model.ResolvedLecteur
+import com.cineflow.app.data.model.ServiceCheckResult
+import com.cineflow.app.data.model.ServiceStatus
 import com.cineflow.app.data.model.StatutLecteur
 import com.cineflow.app.data.repository.SupabaseCatalogRepository
 import com.cineflow.app.extractor.WebViewStreamExtractor
 import com.cineflow.app.player.ExoPlayerActivity
+import com.cineflow.app.ui.icons.CineFlowIcons
 import com.cineflow.app.ui.screens.DownloadsScreen
 import com.cineflow.app.ui.screens.SeriesDetailScreen
 import com.cineflow.app.ui.screens.ServerSelectionScreen
 import com.cineflow.app.worker.CineFlowDownloadService
 import com.cineflow.app.worker.DownloadQueueManager
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -88,13 +94,19 @@ private fun CineFlowApp() {
     var activeTab by remember { mutableStateOf("catalog") }
     var catalog by remember { mutableStateOf<List<GroupedWork>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
+    var isLoadingMore by remember { mutableStateOf(false) }
+    var offsetsByType by remember { mutableStateOf(mapOf("film" to 0, "serie" to 0, "anime" to 0)) }
+    var hasMoreByType by remember { mutableStateOf(mapOf("film" to false, "serie" to false, "anime" to false)) }
     var catalogError by remember { mutableStateOf<String?>(null) }
+    var connectionHealth by remember { mutableStateOf(ConnectionHealth()) }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedTypeFilter by remember { mutableStateOf("tout") }
 
     var selectedWork by remember { mutableStateOf<GroupedWork?>(null) }
     var selectedEpisode by remember { mutableStateOf<GroupedEpisode?>(null) }
+    var isLoadingLecteurs by remember { mutableStateOf(false) }
+
     var isExtracting by remember { mutableStateOf(false) }
     var extractionJob by remember { mutableStateOf<Job?>(null) }
     var pendingWebContext by remember { mutableStateOf<Triple<GroupedWork, GroupedEpisode, ResolvedLecteur>?>(null) }
@@ -115,12 +127,15 @@ private fun CineFlowApp() {
             val work = currentPlayingWork ?: return@rememberLauncherForActivityResult
             val currentEp = currentPlayingEpisode ?: return@rememberLauncherForActivityResult
             val idx = work.episodes.indexOfFirst { it.key == currentEp.key }
-            val nextEp = work.episodes.getOrNull(idx + 1)
-            val nextLecteur = nextEp?.lecteurs?.firstOrNull { it.statut == StatutLecteur.ACTIF }
-                ?: nextEp?.lecteurs?.firstOrNull()
-            if (nextEp != null && nextLecteur != null) {
-                selectedEpisode = nextEp
-                launchEpisodePlayback(work, nextEp, nextLecteur)
+            val nextEp = work.episodes.getOrNull(idx + 1) ?: return@rememberLauncherForActivityResult
+            scope.launch {
+                val hydratedEp = if (nextEp.lecteursLoaded) nextEp else repository.fetchLecteursForEpisode(nextEp)
+                val nextLecteur = hydratedEp.lecteurs.firstOrNull { it.statut == StatutLecteur.ACTIF }
+                    ?: hydratedEp.lecteurs.firstOrNull()
+                if (nextLecteur != null) {
+                    selectedEpisode = hydratedEp
+                    launchEpisodePlayback(work, hydratedEp, nextLecteur)
+                }
             }
         }
     }
@@ -206,21 +221,88 @@ private fun CineFlowApp() {
     }
 
     fun loadCatalog() {
-        if (!SupabaseManager.isConfigured) {
-            catalogError = "Connexion au catalogue non configurée (SUPABASE_URL / SUPABASE_ANON_KEY)."
-            return
-        }
         scope.launch {
             isLoading = true
             catalogError = null
+            connectionHealth = ConnectionHealth()
+            val healthDeferred = async { repository.checkConnections() }
+
+            if (!SupabaseManager.isConfigured) {
+                connectionHealth = healthDeferred.await()
+                catalogError = "Connexion Supabase non configurée (SUPABASE_URL / SUPABASE_ANON_KEY)."
+                isLoading = false
+                return@launch
+            }
+
             runCatching {
-                repository.fetchGroupedCatalog()
-            }.onSuccess { works ->
-                catalog = works
+                repository.fetchInitialBalancedCatalog(perTypeLimit = 400)
+            }.onSuccess { balanced ->
+                catalog = balanced.works
+                offsetsByType = balanced.offsetsByType
+                hasMoreByType = balanced.hasMoreByType
             }.onFailure { err ->
                 catalogError = err.localizedMessage ?: "Impossible de charger le catalogue."
             }
+            connectionHealth = healthDeferred.await()
             isLoading = false
+        }
+    }
+
+    fun loadMoreCatalog() {
+        val targetTypes = if (selectedTypeFilter == "tout") {
+            listOf("film", "serie", "anime").filter { hasMoreByType[it] == true }
+        } else {
+            listOf(selectedTypeFilter).filter { hasMoreByType[it] == true }
+        }
+        if (targetTypes.isEmpty() || isLoadingMore || !SupabaseManager.isConfigured) return
+        scope.launch {
+            isLoadingMore = true
+            runCatching {
+                val fetched = targetTypes.map { t ->
+                    t to async {
+                        repository.fetchCatalogPageForType(
+                            mediaType = t,
+                            offset = offsetsByType[t] ?: 0,
+                            pageSize = 400
+                        )
+                    }
+                }.map { (t, def) -> t to def.await() }
+
+                val incomingWorks = fetched.flatMap { it.second.works }
+                catalog = repository.mergeWorks(catalog, incomingWorks)
+                offsetsByType = offsetsByType + fetched.associate { (t, p) -> t to p.nextOffset }
+                hasMoreByType = hasMoreByType + fetched.associate { (t, p) -> t to p.hasMore }
+            }
+            isLoadingMore = false
+        }
+    }
+
+    fun updateWorkInCatalog(updated: GroupedWork) {
+        catalog = catalog.map { if (it.id == updated.id) updated else it }
+        if (selectedWork?.id == updated.id) {
+            selectedWork = updated
+        }
+    }
+
+    fun refreshEpisodeLecteurs(workId: String, ep: GroupedEpisode) {
+        scope.launch {
+            isLoadingLecteurs = true
+            runCatching {
+                repository.fetchLecteursForEpisode(ep)
+            }.onSuccess { hydratedEp ->
+                catalog = catalog.map { w ->
+                    if (w.id != workId) w
+                    else w.copy(episodes = w.episodes.map { if (it.key == hydratedEp.key) hydratedEp else it })
+                }
+                selectedWork = selectedWork?.let { w ->
+                    if (w.id != workId) w
+                    else w.copy(episodes = w.episodes.map { if (it.key == hydratedEp.key) hydratedEp else it })
+                }
+                if (selectedEpisode?.key == hydratedEp.key) {
+                    selectedEpisode = hydratedEp
+                }
+            }
+            isLoadingLecteurs = false
         }
     }
 
@@ -228,6 +310,20 @@ private fun CineFlowApp() {
         loadCatalog()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // Recherche distante légère dans toute la base Supabase (même 454k+ entrées)
+    LaunchedEffect(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.length < 2 || !SupabaseManager.isConfigured) return@LaunchedEffect
+        delay(350)
+        runCatching {
+            repository.searchCatalogRemote(q)
+        }.onSuccess { remoteWorks ->
+            if (remoteWorks.isNotEmpty()) {
+                catalog = repository.mergeWorks(catalog, remoteWorks)
+            }
         }
     }
 
@@ -263,6 +359,8 @@ private fun CineFlowApp() {
                     ServerSelectionScreen(
                         episode = activeEpisode,
                         seasonEpisodes = seasonEpisodes,
+                        isLoadingLecteurs = isLoadingLecteurs,
+                        onRefreshLecteurs = { refreshEpisodeLecteurs(activeWork.id, activeEpisode) },
                         onBack = { selectedEpisode = null },
                         onPlayStream = { lecteur ->
                             launchEpisodePlayback(activeWork, activeEpisode, lecteur)
@@ -283,7 +381,20 @@ private fun CineFlowApp() {
                         work = activeWork,
                         downloadedEpisodeKeys = downloadedKeys,
                         onBack = { selectedWork = null },
-                        onSelectEpisode = { episode -> selectedEpisode = episode },
+                        onSelectEpisode = { episode ->
+                            selectedEpisode = episode
+                            if (!episode.lecteursLoaded) {
+                                refreshEpisodeLecteurs(activeWork.id, episode)
+                            }
+                        },
+                        onSeasonSelected = { season ->
+                            scope.launch {
+                                val updated = repository.hydrateSeasonLecteurs(activeWork, season)
+                                if (updated != activeWork) {
+                                    updateWorkInCatalog(updated)
+                                }
+                            }
+                        },
                         onDownloadSeasonBatch = { _, episodes ->
                             downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, null)
                             Toast.makeText(context, "${episodes.size} épisodes ajoutés à la file", Toast.LENGTH_SHORT).show()
@@ -299,7 +410,7 @@ private fun CineFlowApp() {
                                 NavigationBarItem(
                                     selected = activeTab == "catalog",
                                     onClick = { activeTab = "catalog" },
-                                    icon = { Icon(Icons.Default.Movie, contentDescription = null) },
+                                    icon = { Icon(CineFlowIcons.Movie, contentDescription = null) },
                                     label = { Text("Catalogue") },
                                     colors = NavigationBarItemDefaults.colors(
                                         selectedIconColor = Color(0xFFEF4444),
@@ -321,7 +432,7 @@ private fun CineFlowApp() {
                                                 }
                                             }
                                         ) {
-                                            Icon(Icons.Default.Download, contentDescription = null)
+                                            Icon(CineFlowIcons.Download, contentDescription = null)
                                         }
                                     },
                                     label = { Text("Téléchargements") },
@@ -364,16 +475,40 @@ private fun CineFlowApp() {
                                     else bySearch.filter { it.type.equals(selectedTypeFilter, ignoreCase = true) }
                                 }
 
+                                val hasMoreForFilter = if (selectedTypeFilter == "tout") {
+                                    hasMoreByType.values.any { it }
+                                } else {
+                                    hasMoreByType[selectedTypeFilter] == true
+                                }
+
                                 CatalogHomeContent(
                                     works = filteredCatalog,
                                     isLoading = isLoading,
+                                    isLoadingMore = isLoadingMore,
+                                    hasMore = hasMoreForFilter && searchQuery.isBlank(),
+                                    onLoadMore = { loadMoreCatalog() },
+                                    connectionHealth = connectionHealth,
                                     error = catalogError,
                                     searchQuery = searchQuery,
                                     onSearchChange = { searchQuery = it },
                                     selectedType = selectedTypeFilter,
                                     onTypeSelect = { selectedTypeFilter = it },
                                     onRetry = { loadCatalog() },
-                                    onWorkClick = { selectedWork = it }
+                                    onEnsurePoster = { work ->
+                                        scope.launch {
+                                            val enriched = repository.enrichWorkLazy(work)
+                                            if (enriched != work) {
+                                                updateWorkInCatalog(enriched)
+                                            }
+                                        }
+                                    },
+                                    onWorkClick = { work ->
+                                        selectedWork = work
+                                        scope.launch {
+                                            val hydrated = repository.hydrateWorkEpisodes(work)
+                                            updateWorkInCatalog(hydrated)
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -454,15 +589,84 @@ private fun CineFlowApp() {
 }
 
 @Composable
+private fun ConnectionStatusStrip(
+    health: ConnectionHealth,
+    onRefresh: () -> Unit
+) {
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        item {
+            ConnectionChip(label = "Supabase", check = health.supabase, onClick = onRefresh)
+        }
+        item {
+            ConnectionChip(label = "TMDB", check = health.tmdb, onClick = onRefresh)
+        }
+    }
+}
+
+@Composable
+private fun ConnectionChip(
+    label: String,
+    check: ServiceCheckResult,
+    onClick: () -> Unit
+) {
+    val dotColor = when (check.status) {
+        ServiceStatus.CONNECTED -> Color(0xFF10B981)
+        ServiceStatus.CHECKING -> Color(0xFFF59E0B)
+        ServiceStatus.NOT_CONFIGURED -> Color(0xFFF59E0B)
+        ServiceStatus.ERROR -> Color(0xFFEF4444)
+    }
+    val borderColor = when (check.status) {
+        ServiceStatus.CONNECTED -> Color(0x4D10B981)
+        ServiceStatus.ERROR -> Color(0x66EF4444)
+        else -> Color(0xFF27272A)
+    }
+
+    Surface(
+        onClick = onClick,
+        color = Color(0xFF18181B),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.border(1.dp, borderColor, RoundedCornerShape(10.dp))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Text(
+                text = "$label : ${check.detail}",
+                color = Color(0xFFE4E4E7),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
 private fun CatalogHomeContent(
     works: List<GroupedWork>,
     isLoading: Boolean,
+    isLoadingMore: Boolean,
+    hasMore: Boolean,
+    onLoadMore: () -> Unit,
+    connectionHealth: ConnectionHealth,
     error: String?,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     selectedType: String,
     onTypeSelect: (String) -> Unit,
     onRetry: () -> Unit,
+    onEnsurePoster: (GroupedWork) -> Unit,
     onWorkClick: (GroupedWork) -> Unit
 ) {
     Column(
@@ -486,7 +690,9 @@ private fun CatalogHomeContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        ConnectionStatusStrip(health = connectionHealth, onRefresh = onRetry)
+
+        Spacer(modifier = Modifier.height(10.dp))
 
         OutlinedTextField(
             value = searchQuery,
@@ -572,7 +778,44 @@ private fun CatalogHomeContent(
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
                     items(works, key = { it.id }) { work ->
+                        LaunchedEffect(work.id) {
+                            if (work.posterUrl.isBlank()) {
+                                onEnsurePoster(work)
+                            }
+                        }
                         WorkPosterCard(work = work, onClick = { onWorkClick(work) })
+                    }
+
+                    if (hasMore) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                OutlinedButton(
+                                    onClick = onLoadMore,
+                                    enabled = !isLoadingMore,
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    if (isLoadingMore) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color(0xFFDC2626)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                    }
+                                    Text(
+                                        text = if (isLoadingMore) "Chargement…" else "Charger plus de titres",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -603,6 +846,7 @@ private fun WorkPosterCard(
                 val imageRequest = remember(work.posterUrl) {
                     ImageRequest.Builder(context)
                         .data(work.posterUrl)
+                        .size(360, 540)
                         .setHeader(
                             "User-Agent",
                             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"

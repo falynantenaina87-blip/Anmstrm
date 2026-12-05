@@ -60,7 +60,7 @@ class DownloadWorker(
                 titreSerie = entity.title,
                 saison = entity.seasonNumber,
                 episode = entity.episodeNumber,
-                cleTri = entity.seasonNumber * 10000 + entity.episodeNumber,
+                cleTri = "${entity.seasonNumber.toString().padStart(3, '0')}|${entity.episodeNumber.toString().padStart(4, '0')}",
                 episodeTitle = entity.episodeTitle,
                 synopsis = "",
                 duration = "",

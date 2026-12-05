@@ -24,11 +24,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
+import com.cineflow.app.ui.icons.CineFlowIcons
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -385,14 +382,14 @@ private fun NativePlayerOverlayScreen(
                             playbackSpeed = speeds[nextIdx]
                             player.setPlaybackSpeed(playbackSpeed)
                         },
-                        leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        leadingIcon = { Icon(CineFlowIcons.Speed, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         label = { Text("${playbackSpeed}x", fontWeight = FontWeight.Bold) }
                     )
 
                     Box {
                         AssistChip(
                             onClick = { showQualityMenu = true },
-                            leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            leadingIcon = { Icon(CineFlowIcons.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
                             label = { Text(selectedQuality, fontWeight = FontWeight.Bold) }
                         )
                         DropdownMenu(expanded = showQualityMenu, onDismissRequest = { showQualityMenu = false }) {
@@ -422,7 +419,7 @@ private fun NativePlayerOverlayScreen(
                             useWebMode = !useWebMode
                             if (useWebMode) player.pause() else player.play()
                         },
-                        leadingIcon = { Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        leadingIcon = { Icon(CineFlowIcons.Language, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         label = { Text(if (useWebMode) "Natif" else "Web", fontWeight = FontWeight.Bold) }
                     )
                 }
@@ -435,7 +432,7 @@ private fun NativePlayerOverlayScreen(
                     ) {
                         Text("Suivant", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(CineFlowIcons.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
                 }
             }

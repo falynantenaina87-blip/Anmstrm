@@ -1,37 +1,39 @@
 -- =====================================================================
 -- CINEFLOW SUPABASE SCHEMA, INDEXES & RLS POLICIES (Non-destructive)
+-- Aligné 100% avec la structure PostgreSQL réelle (public.films & public.lecteurs)
 -- =====================================================================
 
 -- 1. Extension non destructive de public.films
 ALTER TABLE IF EXISTS public.films
-    ADD COLUMN IF NOT EXISTS titre_serie TEXT,
+    ADD COLUMN IF NOT EXISTS media_type TEXT DEFAULT 'serie',
     ADD COLUMN IF NOT EXISTS titre TEXT,
-    ADD COLUMN IF NOT EXISTS original_title TEXT,
-    ADD COLUMN IF NOT EXISTS type TEXT DEFAULT 'serie',
-    ADD COLUMN IF NOT EXISTS saison INTEGER DEFAULT 1,
-    ADD COLUMN IF NOT EXISTS episode INTEGER DEFAULT 1,
-    ADD COLUMN IF NOT EXISTS cle_tri INTEGER,
-    ADD COLUMN IF NOT EXISTS langue TEXT DEFAULT 'VF',
-    ADD COLUMN IF NOT EXISTS poster_url TEXT,
-    ADD COLUMN IF NOT EXISTS backdrop_url TEXT,
-    ADD COLUMN IF NOT EXISTS synopsis TEXT,
-    ADD COLUMN IF NOT EXISTS release_year INTEGER,
-    ADD COLUMN IF NOT EXISTS rating DOUBLE PRECISION DEFAULT 0.0,
-    ADD COLUMN IF NOT EXISTS genres TEXT[],
-    ADD COLUMN IF NOT EXISTS duration TEXT,
-    ADD COLUMN IF NOT EXISTS tmdb_id INTEGER;
+    ADD COLUMN IF NOT EXISTS titre_serie TEXT,
+    ADD COLUMN IF NOT EXISTS saison INTEGER,
+    ADD COLUMN IF NOT EXISTS episode INTEGER,
+    ADD COLUMN IF NOT EXISTS code_episode TEXT,
+    ADD COLUMN IF NOT EXISTS annee INTEGER,
+    ADD COLUMN IF NOT EXISTS slug TEXT,
+    ADD COLUMN IF NOT EXISTS cle_tri TEXT,
+    ADD COLUMN IF NOT EXISTS tmdb_id TEXT,
+    ADD COLUMN IF NOT EXISTS url_source TEXT,
+    ADD COLUMN IF NOT EXISTS lastmod TEXT,
+    ADD COLUMN IF NOT EXISTS date_ajout TIMESTAMPTZ DEFAULT now();
 
 -- 2. Extension non destructive de public.lecteurs
 ALTER TABLE IF EXISTS public.lecteurs
     ADD COLUMN IF NOT EXISTS nom_serveur TEXT,
-    ADD COLUMN IF NOT EXISTS url_iframe TEXT,
+    ADD COLUMN IF NOT EXISTS fournisseur TEXT,
     ADD COLUMN IF NOT EXISTS langue TEXT,
+    ADD COLUMN IF NOT EXISTS url_iframe TEXT,
     ADD COLUMN IF NOT EXISTS statut TEXT DEFAULT 'actif',
-    ADD COLUMN IF NOT EXISTS qualite TEXT DEFAULT 'HD';
+    ADD COLUMN IF NOT EXISTS date_verification TIMESTAMPTZ;
 
--- 3. Index de performance pour regroupement, tri et recherche
-CREATE INDEX IF NOT EXISTS idx_films_serie_saison_ep
-    ON public.films (titre_serie, saison ASC, episode ASC);
+-- 3. Index de performance pour regroupement (media_type, titre_serie), tri cle_tri et lecture rapide des lecteurs
+CREATE INDEX IF NOT EXISTS idx_films_media_type_cle_tri
+    ON public.films (media_type, cle_tri ASC);
+
+CREATE INDEX IF NOT EXISTS idx_films_media_serie_cle_tri
+    ON public.films (media_type, titre_serie, cle_tri ASC);
 
 CREATE INDEX IF NOT EXISTS idx_films_cle_tri
     ON public.films (cle_tri ASC);
@@ -59,3 +61,4 @@ BEGIN
             ON public.lecteurs FOR SELECT USING (true);
     END IF;
 END $$;
+

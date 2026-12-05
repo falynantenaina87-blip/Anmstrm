@@ -8,10 +8,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DownloadDone
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
+import com.cineflow.app.ui.icons.CineFlowIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,7 +63,7 @@ fun DownloadsScreen(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(
-                        imageVector = Icons.Default.DownloadDone,
+                        imageVector = CineFlowIcons.DownloadDone,
                         contentDescription = null,
                         tint = Color(0xFF52525B),
                         modifier = Modifier.size(48.dp)
@@ -234,7 +233,7 @@ private fun DownloadItemCard(
                         onClick = onPause,
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Icon(Icons.Default.Pause, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Icon(CineFlowIcons.Pause, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Pause", color = Color.White, fontSize = 12.sp)
                     }

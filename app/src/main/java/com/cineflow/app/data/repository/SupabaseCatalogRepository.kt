@@ -2,7 +2,6 @@ package com.cineflow.app.data.repository
 
 import com.cineflow.app.data.SupabaseManager
 import com.cineflow.app.data.model.*
-import io.github.jan.supabase.postgrest.from
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -35,38 +34,486 @@ private data class EnrichedMetadata(
     val releaseYear: Int? = null
 )
 
+data class CatalogPageResult(
+    val works: List<GroupedWork>,
+    val hasMore: Boolean,
+    val nextOffset: Int,
+    val totalEstimate: Long? = null
+)
+
+data class BalancedCatalogResult(
+    val works: List<GroupedWork>,
+    val offsetsByType: Map<String, Int>,
+    val hasMoreByType: Map<String, Boolean>,
+    val totalEstimate: Long? = null
+)
+
 class SupabaseCatalogRepository {
 
-    private val jsonParser = Json { ignoreUnknownKeys = true }
+    private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
     private val metadataCache = ConcurrentHashMap<String, EnrichedMetadata>()
+    private val enrichSemaphore = Semaphore(4)
+    private val naturalTokenRegex = Regex("(\\d+)|(\\D+)")
 
-    /**
-     * Interroge `public.films` et `public.lecteurs` en parallèle,
-     * regroupe les fiches par (titre_serie + saison + episode) pour fusionner
-     * les lecteurs VF/VOSTFR et applique les règles de tri strictes.
-     */
-    suspend fun fetchGroupedCatalog(): List<GroupedWork> = withContext(Dispatchers.IO) {
-        val client = SupabaseManager.client
-        coroutineScope {
-            val filmsDeferred = async {
-                client.from("films").select().decodeList<FilmRowDto>()
+    private fun naturalCompare(a: String, b: String): Int {
+        val tokensA = naturalTokenRegex.findAll(a.lowercase()).map { it.value }.toList()
+        val tokensB = naturalTokenRegex.findAll(b.lowercase()).map { it.value }.toList()
+        val len = minOf(tokensA.size, tokensB.size)
+
+        for (i in 0 until len) {
+            val ta = tokensA[i]
+            val tb = tokensB[i]
+            val numA = ta.toLongOrNull()
+            val numB = tb.toLongOrNull()
+            if (numA != null && numB != null) {
+                val cmp = numA.compareTo(numB)
+                if (cmp != 0) return cmp
+            } else if (ta != tb) {
+                return ta.compareTo(tb)
             }
-            val lecteursDeferred = async {
-                client.from("lecteurs").select().decodeList<LecteurRowDto>()
-            }
+        }
+        return tokensA.size.compareTo(tokensB.size)
+    }
 
-            val filmRows = filmsDeferred.await()
-            val lecteurRows = lecteursDeferred.await()
+    private val lecteurComparator = Comparator<ResolvedLecteur> { a, b ->
+        val statusCmp = a.statut.priority.compareTo(b.statut.priority)
+        if (statusCmp != 0) return@Comparator statusCmp
+        val langCmp = a.langue.priority.compareTo(b.langue.priority)
+        if (langCmp != 0) return@Comparator langCmp
+        naturalCompare(a.nomServeur, b.nomServeur)
+    }
 
-            val grouped = groupAndSortWorks(filmRows, lecteurRows)
-            enrichWorksWithMetadata(grouped)
+    private fun normalizeWorkType(raw: String?): String {
+        return when (raw?.trim()?.lowercase()) {
+            "film", "movie" -> "film"
+            "anime", "animé" -> "anime"
+            else -> "serie"
         }
     }
 
     /**
-     * Regroupement des épisodes & fusion des lecteurs + règles de tri strictes :
-     * - Épisodes : saison ASC -> episode ASC -> cle_tri ASC
-     * - Lecteurs : statut (actif avant mort) -> langue (VF > MULTI > VFF > VFQ > VOSTFR > VO > Inconnue) -> nom_serveur ASC
+     * Vérifie activement la connectivité réelle de Supabase (table `films` + estimation du nombre de fiches)
+     * et de TMDB (`/3/configuration` avec la clé API v3 ou Bearer v4).
+     */
+    suspend fun checkConnections(): ConnectionHealth = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val supaDeferred = async {
+                if (!SupabaseManager.isConfigured) {
+                    ServiceCheckResult(ServiceStatus.NOT_CONFIGURED, "Non configuré")
+                } else {
+                    val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=id&limit=1"
+                    val res = supabaseGet(url, preferCount = true)
+                    when {
+                        res.statusCode in 200..299 -> {
+                            val totalLabel = res.totalEstimate?.let { " ($it fiches)" } ?: ""
+                            ServiceCheckResult(ServiceStatus.CONNECTED, "Connecté$totalLabel")
+                        }
+                        res.statusCode > 0 -> {
+                            ServiceCheckResult(ServiceStatus.ERROR, "Erreur HTTP ${res.statusCode}")
+                        }
+                        else -> {
+                            ServiceCheckResult(ServiceStatus.ERROR, "Injoignable")
+                        }
+                    }
+                }
+            }
+
+            val tmdbDeferred = async {
+                val key = SupabaseManager.tmdbApiKey
+                if (key.isBlank()) {
+                    ServiceCheckResult(ServiceStatus.NOT_CONFIGURED, "Clé absente (repli AniList)")
+                } else {
+                    val res = tmdbRawGet("/configuration", key)
+                    when {
+                        res.statusCode in 200..299 -> ServiceCheckResult(ServiceStatus.CONNECTED, "Connecté")
+                        res.statusCode == 401 || res.statusCode == 403 -> ServiceCheckResult(
+                            ServiceStatus.ERROR,
+                            "Clé invalide (${res.statusCode})"
+                        )
+                        res.statusCode > 0 -> ServiceCheckResult(
+                            ServiceStatus.ERROR,
+                            "Erreur HTTP ${res.statusCode}"
+                        )
+                        else -> ServiceCheckResult(ServiceStatus.ERROR, "Injoignable")
+                    }
+                }
+            }
+
+            ConnectionHealth(
+                supabase = supaDeferred.await(),
+                tmdb = tmdbDeferred.await()
+            )
+        }
+    }
+
+    /**
+     * Charge une tranche par `media_type` triée par `cle_tri ASC` sans télécharger `lecteurs` au démarrage.
+     */
+    suspend fun fetchCatalogPageForType(
+        mediaType: String,
+        offset: Int = 0,
+        pageSize: Int = 400
+    ): CatalogPageResult = withContext(Dispatchers.IO) {
+        require(SupabaseManager.isConfigured) {
+            "SUPABASE_URL et SUPABASE_ANON_KEY doivent être configurés."
+        }
+
+        val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=*&media_type=eq.$mediaType&order=cle_tri.asc&offset=$offset&limit=$pageSize"
+        val res = supabaseGet(url, preferCount = true)
+        if (res.statusCode !in 200..299) {
+            val detail = res.body.take(180).ifBlank { "HTTP ${res.statusCode}" }
+            throw IllegalStateException("Supabase (${res.statusCode}) : $detail")
+        }
+
+        val filmRows = jsonParser.decodeFromString<List<FilmRowDto>>(res.body)
+        val grouped = groupAndSortWorks(filmRows, emptyList())
+        val enrichedHead = enrichInitialSlice(grouped, maxItems = 12)
+
+        CatalogPageResult(
+            works = enrichedHead,
+            hasMore = filmRows.size >= pageSize,
+            nextOffset = offset + filmRows.size,
+            totalEstimate = res.totalEstimate
+        )
+    }
+
+    /**
+     * Charge un catalogue initial équilibré entre `film`, `serie` et `anime` (car `cle_tri` trie `1_film|...` en premier).
+     */
+    suspend fun fetchInitialBalancedCatalog(perTypeLimit: Int = 400): BalancedCatalogResult =
+        withContext(Dispatchers.IO) {
+            require(SupabaseManager.isConfigured) {
+                "SUPABASE_URL et SUPABASE_ANON_KEY doivent être configurés."
+            }
+
+            coroutineScope {
+                val types = listOf("film", "serie", "anime")
+                val pages = types.map { t ->
+                    t to async { fetchCatalogPageForType(t, offset = 0, pageSize = perTypeLimit) }
+                }.map { (t, def) -> t to def.await() }
+
+                val interleaved = mutableListOf<GroupedWork>()
+                val maxLen = pages.maxOfOrNull { it.second.works.size } ?: 0
+                for (i in 0 until maxLen) {
+                    for ((_, p) in pages) {
+                        if (i < p.works.size) interleaved.add(p.works[i])
+                    }
+                }
+
+                BalancedCatalogResult(
+                    works = interleaved,
+                    offsetsByType = pages.associate { (t, p) -> t to p.nextOffset },
+                    hasMoreByType = pages.associate { (t, p) -> t to p.hasMore },
+                    totalEstimate = pages.mapNotNull { it.second.totalEstimate }.sum().takeIf { it > 0L }
+                )
+            }
+        }
+
+    suspend fun fetchCatalogPage(offset: Int = 0, pageSize: Int = 1000): CatalogPageResult =
+        withContext(Dispatchers.IO) {
+            require(SupabaseManager.isConfigured) {
+                "SUPABASE_URL et SUPABASE_ANON_KEY doivent être configurés."
+            }
+
+            val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=*&order=cle_tri.asc&offset=$offset&limit=$pageSize"
+            val res = supabaseGet(url, preferCount = true)
+            if (res.statusCode !in 200..299) {
+                val detail = res.body.take(180).ifBlank { "HTTP ${res.statusCode}" }
+                throw IllegalStateException("Supabase (${res.statusCode}) : $detail")
+            }
+
+            val filmRows = jsonParser.decodeFromString<List<FilmRowDto>>(res.body)
+            val grouped = groupAndSortWorks(filmRows, emptyList())
+            val enrichedHead = enrichInitialSlice(grouped, maxItems = 18)
+
+            CatalogPageResult(
+                works = enrichedHead,
+                hasMore = filmRows.size >= pageSize,
+                nextOffset = offset + filmRows.size,
+                totalEstimate = res.totalEstimate
+            )
+        }
+
+    /**
+     * Recherche distante sur toute la table `public.films` (utile pour les catalogues de 400k+ lignes).
+     */
+    suspend fun searchCatalogRemote(rawQuery: String): List<GroupedWork> = withContext(Dispatchers.IO) {
+        val clean = rawQuery.trim().replace("(", " ").replace(")", " ").replace(",", " ").replace("*", " ").trim()
+        if (clean.length < 2 || !SupabaseManager.isConfigured) return@withContext emptyList()
+
+        val pattern = "*$clean*"
+        val orExpr = URLEncoder.encode("(titre_serie.ilike.$pattern,titre.ilike.$pattern)", "UTF-8")
+        val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=*&or=$orExpr&order=cle_tri.asc&limit=400"
+
+        val res = supabaseGet(url, preferCount = false)
+        if (res.statusCode !in 200..299 || res.body.isBlank()) return@withContext emptyList()
+
+        val filmRows = runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }
+            .getOrDefault(emptyList())
+        val grouped = groupAndSortWorks(filmRows, emptyList())
+        enrichInitialSlice(grouped, maxItems = 12)
+    }
+
+    /**
+     * Charge toutes les lignes/saisons d'une œuvre ouverte (`titre_serie=eq.<nom>&media_type=eq.<type>`),
+     * puis charge à la demande les `lecteurs` de sa première saison (ou du film).
+     */
+    suspend fun hydrateWorkEpisodes(work: GroupedWork): GroupedWork = withContext(Dispatchers.IO) {
+        if (!SupabaseManager.isConfigured) return@withContext enrichWorkLazy(work)
+
+        val rows = mutableListOf<FilmRowDto>()
+        if (work.type == "film") {
+            val ids = work.episodes.flatMap { it.sourceFilmIds }.distinct()
+            if (ids.isNotEmpty()) {
+                val inExpr = ids.joinToString(",") { id ->
+                    if (id.all(Char::isDigit)) id else "\"${id.replace("\"", "")}\""
+                }
+                val encodedIn = URLEncoder.encode("($inExpr)", "UTF-8")
+                val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=*&id=in.$encodedIn&limit=50"
+                val res = supabaseGet(url, preferCount = false)
+                if (res.statusCode in 200..299 && res.body.isNotBlank()) {
+                    runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }
+                        .getOrNull()?.let { rows.addAll(it) }
+                }
+            }
+        } else {
+            val encodedTitle = URLEncoder.encode(work.titreSerie, "UTF-8")
+            for (page in 0 until 3) {
+                val offset = page * 1000
+                val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=*&titre_serie=eq.$encodedTitle&media_type=eq.${work.type}&order=cle_tri.asc&offset=$offset&limit=1000"
+                val res = supabaseGet(url, preferCount = false)
+                if (res.statusCode !in 200..299 || res.body.isBlank()) break
+                val batch = runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }.getOrNull() ?: break
+                rows.addAll(batch)
+                if (batch.size < 1000) break
+            }
+
+            if (rows.isEmpty()) {
+                val cleanTitle = work.titreSerie.replace("(", " ").replace(")", " ").replace(",", " ").replace("*", " ").trim()
+                if (cleanTitle.isNotBlank()) {
+                    val orExpr = URLEncoder.encode("(titre_serie.ilike.*$cleanTitle*,titre.ilike.*$cleanTitle*)", "UTF-8")
+                    val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=*&media_type=eq.${work.type}&or=$orExpr&order=cle_tri.asc&limit=1000"
+                    val res = supabaseGet(url, preferCount = false)
+                    if (res.statusCode in 200..299 && res.body.isNotBlank()) {
+                        runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }
+                            .getOrNull()?.let { rows.addAll(it) }
+                    }
+                }
+            }
+        }
+
+        var baseWork = work
+        if (rows.isNotEmpty()) {
+            val matched = groupAndSortWorks(rows, emptyList()).firstOrNull {
+                it.id == work.id || it.titreSerie.equals(work.titreSerie, ignoreCase = true)
+            }
+            if (matched != null) {
+                baseWork = mergeWorks(listOf(work), listOf(matched)).firstOrNull() ?: work
+            }
+        }
+
+        // Hydrater immédiatement les lecteurs de la première saison
+        val firstSeason = baseWork.seasons.firstOrNull() ?: 1
+        val hydratedWithLecteurs = hydrateSeasonLecteurs(baseWork, firstSeason)
+        enrichWorkLazy(hydratedWithLecteurs)
+    }
+
+    /**
+     * Charge à la demande les `lecteurs` de tous les épisodes d'une saison donnée.
+     */
+    suspend fun hydrateSeasonLecteurs(work: GroupedWork, season: Int): GroupedWork =
+        withContext(Dispatchers.IO) {
+            if (!SupabaseManager.isConfigured) return@withContext work
+            val targetEpisodes = work.episodes.filter { it.saison == season && !it.lecteursLoaded }
+            val filmIds = targetEpisodes.flatMap { it.sourceFilmIds }.distinct()
+            if (filmIds.isEmpty()) return@withContext work
+
+            val lecteurRows = fetchLecteursForFilmIds(filmIds)
+            val byFilmId = lecteurRows.groupBy { it.filmId.trim() }
+
+            val updatedEpisodes = work.episodes.map { ep ->
+                if (ep.saison != season) ep
+                else {
+                    val matchingRows = ep.sourceFilmIds.flatMap { id -> byFilmId[id.trim()].orEmpty() }
+                    mergeLecteursIntoEpisode(ep, matchingRows)
+                }
+            }
+            work.copy(episodes = updatedEpisodes)
+        }
+
+    /**
+     * Charge à la demande les `lecteurs` exacts d'un épisode à partir de ses `sourceFilmIds`.
+     * Garantit 100% des serveurs même dans une base de 454 000+ entrées.
+     */
+    suspend fun fetchLecteursForFilmIds(filmIds: List<String>): List<LecteurRowDto> =
+        withContext(Dispatchers.IO) {
+            val cleanIds = filmIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (cleanIds.isEmpty() || !SupabaseManager.isConfigured) return@withContext emptyList()
+
+            val results = mutableListOf<LecteurRowDto>()
+            // Traiter par paquets de 60 IDs pour éviter une URL trop longue lors des téléchargements de saison
+            cleanIds.chunked(60).forEach { chunk ->
+                val inExpr = chunk.joinToString(",") { id ->
+                    if (id.all(Char::isDigit)) id else "\"${id.replace("\"", "")}\""
+                }
+                val encodedIn = URLEncoder.encode("($inExpr)", "UTF-8")
+                val url = "${SupabaseManager.supabaseUrl}/rest/v1/lecteurs?select=*&film_id=in.$encodedIn&limit=1000"
+                val res = supabaseGet(url, preferCount = false)
+                if (res.statusCode in 200..299 && res.body.isNotBlank()) {
+                    runCatching { jsonParser.decodeFromString<List<LecteurRowDto>>(res.body) }
+                        .getOrNull()
+                        ?.let { results.addAll(it) }
+                }
+            }
+            results
+        }
+
+    suspend fun fetchLecteursForEpisode(episode: GroupedEpisode): GroupedEpisode =
+        withContext(Dispatchers.IO) {
+            if (episode.sourceFilmIds.isEmpty()) {
+                return@withContext episode.copy(lecteursLoaded = true)
+            }
+            val rows = fetchLecteursForFilmIds(episode.sourceFilmIds)
+            mergeLecteursIntoEpisode(episode, rows)
+        }
+
+    fun mergeLecteursIntoEpisode(
+        episode: GroupedEpisode,
+        lecteurRows: List<LecteurRowDto>
+    ): GroupedEpisode {
+        val langs = episode.availableLanguages.toMutableSet()
+        val byKey = LinkedHashMap<String, ResolvedLecteur>()
+
+        for (existing in episode.lecteurs) {
+            byKey["${existing.nomServeur.lowercase()}::${existing.urlIframe}"] = existing
+        }
+
+        for (lec in lecteurRows) {
+            val url = normalizeStreamUrl(lec.urlIframe)
+            if (url.isBlank()) continue
+
+            val resolvedLang = LangueCode.fromRaw(lec.langue)
+            if (resolvedLang != LangueCode.INCONNUE) {
+                langs.add(resolvedLang)
+            }
+
+            val serverName = (lec.nomServeur ?: lec.fournisseur ?: "Serveur").trim()
+            val dedupKey = "${serverName.lowercase()}::${url}"
+            byKey[dedupKey] = ResolvedLecteur(
+                id = lec.id.trim(),
+                filmId = lec.filmId.trim(),
+                nomServeur = serverName,
+                urlIframe = url,
+                langue = resolvedLang,
+                statut = StatutLecteur.fromRaw(lec.statut),
+                qualite = (lec.qualite ?: "HD").trim(),
+                fournisseur = lec.fournisseur?.trim()?.takeIf { it.isNotEmpty() }
+            )
+        }
+
+        val sortedLecteurs = byKey.values.sortedWith(lecteurComparator)
+
+        return episode.copy(
+            availableLanguages = langs.sortedBy { it.priority },
+            lecteurs = sortedLecteurs,
+            lecteursLoaded = true
+        )
+    }
+
+    fun mergeWorks(existing: List<GroupedWork>, incoming: List<GroupedWork>): List<GroupedWork> {
+        val byId = LinkedHashMap<String, GroupedWork>()
+        existing.forEach { byId[it.id] = it }
+
+        for (next in incoming) {
+            val prev = byId[next.id]
+            if (prev == null) {
+                byId[next.id] = next
+                continue
+            }
+
+            val epMap = LinkedHashMap<String, GroupedEpisode>()
+            prev.episodes.forEach { epMap[it.key] = it }
+            for (ep in next.episodes) {
+                val prevEp = epMap[ep.key]
+                if (prevEp == null) {
+                    epMap[ep.key] = ep
+                } else {
+                    val mergedIds = (prevEp.sourceFilmIds + ep.sourceFilmIds).distinct()
+                    val mergedLangs = (prevEp.availableLanguages + ep.availableLanguages)
+                        .distinct()
+                        .sortedBy { it.priority }
+                    val mergedLecteurs = (prevEp.lecteurs + ep.lecteurs)
+                        .distinctBy { "${it.nomServeur.lowercase()}::${it.urlIframe}" }
+                        .sortedWith(lecteurComparator)
+                    epMap[ep.key] = prevEp.copy(
+                        codeEpisode = prevEp.codeEpisode ?: ep.codeEpisode,
+                        synopsis = prevEp.synopsis.ifBlank { ep.synopsis },
+                        sourceFilmIds = mergedIds,
+                        availableLanguages = mergedLangs,
+                        lecteurs = mergedLecteurs,
+                        lecteursLoaded = prevEp.lecteursLoaded || ep.lecteursLoaded
+                    )
+                }
+            }
+
+            val mergedEpisodes = epMap.values.sortedWith(
+                compareBy<GroupedEpisode> { it.saison }
+                    .thenBy { it.episode }
+                    .thenBy { it.cleTri }
+            )
+            byId[next.id] = prev.copy(
+                originalTitle = prev.originalTitle ?: next.originalTitle,
+                posterUrl = prev.posterUrl.ifBlank { next.posterUrl },
+                backdropUrl = prev.backdropUrl.ifBlank { next.backdropUrl },
+                synopsis = prev.synopsis.ifBlank { next.synopsis },
+                releaseYear = if (prev.hasExplicitYear || !next.hasExplicitYear) prev.releaseYear else next.releaseYear,
+                hasExplicitYear = prev.hasExplicitYear || next.hasExplicitYear,
+                rating = maxOf(prev.rating, next.rating),
+                tmdbId = prev.tmdbId ?: next.tmdbId,
+                genres = prev.genres.ifEmpty { next.genres },
+                seasons = mergedEpisodes.map { it.saison }.distinct().sorted(),
+                episodes = mergedEpisodes
+            )
+        }
+        return byId.values.toList()
+    }
+
+    private fun deriveSeriesTitle(titreSerieRaw: String?, titreRaw: String?): String {
+        val base = titreSerieRaw?.trim().orEmpty()
+        if (base.isNotEmpty()) {
+            val stripped = base.replace(Regex("\\s*[—–\\-:|]+\\s*S\\d{1,2}\\s*E\\d{1,4}.*$", RegexOption.IGNORE_CASE), "").trim()
+            return stripped.ifEmpty { base }
+        }
+        val ep = titreRaw?.trim().orEmpty()
+        if (ep.isEmpty()) return "Œuvre sans titre"
+        val stripped = ep
+            .replace(Regex("\\s*[—–\\-:|]+\\s*S\\d{1,2}\\s*E\\d{1,4}.*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+S\\d{1,2}\\s*E\\d{1,4}.*$", RegexOption.IGNORE_CASE), "")
+            .trim()
+        return stripped.ifEmpty { ep }
+    }
+
+    private fun extractSeasonEpisode(titreRaw: String?, explicitSeason: Int?, explicitEpisode: Int?): Pair<Int, Int> {
+        var s = explicitSeason?.takeIf { it > 0 } ?: 0
+        var e = explicitEpisode?.takeIf { it > 0 } ?: 0
+
+        val match = titreRaw?.let { Regex("\\bS(\\d{1,2})\\s*E(\\d{1,4})\\b", RegexOption.IGNORE_CASE).find(it) }
+        if (match != null) {
+            val titleS = match.groupValues[1].toIntOrNull() ?: 0
+            val titleE = match.groupValues[2].toIntOrNull() ?: 0
+            if (titleS > 0 && (s == 0 || (s == 1 && titleS > 1))) {
+                s = titleS
+            }
+            if (titleE > 0 && (e == 0 || (e == 1 && titleE > 1))) {
+                e = titleE
+            }
+        }
+        return (if (s > 0) s else 1) to (if (e > 0) e else 1)
+    }
+
+    /**
+     * Regroupement des fiches par `(media_type, COALESCE(titre_serie, titre))`
+     * puis par `(saison, episode)` + tri strict des lecteurs.
      */
     fun groupAndSortWorks(
         filmRows: List<FilmRowDto>,
@@ -78,18 +525,16 @@ class SupabaseCatalogRepository {
         val currentYear = Calendar.getInstance().get(Calendar.YEAR)
 
         val filmsBySeries = filmRows.groupBy { row ->
-            (row.titreSerie?.takeIf { it.isNotBlank() }
-                ?: row.titre?.takeIf { it.isNotBlank() }
-                ?: "Œuvre sans titre").trim().lowercase()
+            val workType = normalizeWorkType(row.mediaType)
+            val title = deriveSeriesTitle(row.titreSerie, row.titre)
+            "$workType::${title.lowercase()}"
         }
 
         return filmsBySeries.map { (seriesKey, seriesRows) ->
             val primaryMeta = seriesRows.maxByOrNull { it.rating ?: 0.0 } ?: seriesRows.first()
-            val resolvedTitle = (primaryMeta.titreSerie?.takeIf { it.isNotBlank() }
-                ?: primaryMeta.titre?.takeIf { it.isNotBlank() }
-                ?: "Œuvre sans titre").trim()
+            val workType = normalizeWorkType(primaryMeta.mediaType)
+            val resolvedTitle = deriveSeriesTitle(primaryMeta.titreSerie, primaryMeta.titre)
 
-            // Agréger les métadonnées depuis toutes les lignes de la série (au cas où une seule fiche porte l'affiche ou tmdb_id)
             val bestPosterRaw = seriesRows.firstNotNullOfOrNull { it.posterUrl?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
             val bestBackdropRaw = seriesRows.firstNotNullOfOrNull { it.backdropUrl?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
             val bestPoster = normalizeImageUrl(bestPosterRaw, isBackdrop = false)
@@ -97,31 +542,34 @@ class SupabaseCatalogRepository {
             val bestSynopsis = seriesRows.firstNotNullOfOrNull { it.synopsis?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
             val bestOriginalTitle = seriesRows.firstNotNullOfOrNull { it.originalTitle?.trim()?.takeIf(String::isNotEmpty) }
             val bestTmdbId = seriesRows.firstNotNullOfOrNull { it.tmdbId?.takeIf { id -> id > 0 } }
-            val bestYear = seriesRows.firstNotNullOfOrNull { it.releaseYear?.takeIf { y -> y > 1900 } } ?: currentYear
+            val explicitYear = seriesRows.firstNotNullOfOrNull { it.releaseYear?.takeIf { y -> y > 1900 } }
+            val bestYear = explicitYear ?: currentYear
             val bestRating = seriesRows.mapNotNull { it.rating }.maxOrNull() ?: 0.0
             val bestGenres = seriesRows.flatMap { it.genres.orEmpty() }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             val bestDuration = seriesRows.firstNotNullOfOrNull { it.duration?.trim()?.takeIf(String::isNotEmpty) }
 
             val episodesByKey = seriesRows.groupBy { row ->
-                val s = (row.saison ?: 1).coerceAtLeast(1)
-                val e = (row.episode ?: 1).coerceAtLeast(1)
+                val (s, e) = extractSeasonEpisode(row.codeEpisode ?: row.titre, row.saison, row.episode)
                 "${seriesKey}::S${s}E${e}"
             }
 
             val groupedEpisodes = episodesByKey.map { (epKey, rowsForEpisode) ->
                 val epMeta = rowsForEpisode.first()
-                val saisonNum = (epMeta.saison ?: 1).coerceAtLeast(1)
-                val epNum = (epMeta.episode ?: 1).coerceAtLeast(1)
+                val (saisonNum, epNum) = extractSeasonEpisode(epMeta.codeEpisode ?: epMeta.titre, epMeta.saison, epMeta.episode)
                 val mergedLecteurs = mutableListOf<ResolvedLecteur>()
                 val languagesSet = mutableSetOf<LangueCode>()
+                val sourceIds = mutableListOf<String>()
 
                 for (row in rowsForEpisode) {
+                    val cleanRowId = row.id.trim()
+                    if (cleanRowId.isNotEmpty()) sourceIds.add(cleanRowId)
+
                     val rowLang = LangueCode.fromRaw(row.langue)
                     if (rowLang != LangueCode.INCONNUE) {
                         languagesSet.add(rowLang)
                     }
 
-                    val rowLecteurs = lecteursByFilmId[row.id.trim()].orEmpty()
+                    val rowLecteurs = lecteursByFilmId[cleanRowId].orEmpty()
                     for (lec in rowLecteurs) {
                         val resolvedLang = LangueCode.fromRaw(lec.langue ?: row.langue)
                         if (resolvedLang != LangueCode.INCONNUE) {
@@ -131,11 +579,12 @@ class SupabaseCatalogRepository {
                             ResolvedLecteur(
                                 id = lec.id.trim(),
                                 filmId = lec.filmId.trim(),
-                                nomServeur = (lec.nomServeur ?: "Serveur").trim(),
+                                nomServeur = (lec.nomServeur ?: lec.fournisseur ?: "Serveur").trim(),
                                 urlIframe = normalizeStreamUrl(lec.urlIframe),
                                 langue = resolvedLang,
                                 statut = StatutLecteur.fromRaw(lec.statut),
-                                qualite = (lec.qualite ?: "HD").trim()
+                                qualite = (lec.qualite ?: "HD").trim(),
+                                fournisseur = lec.fournisseur?.trim()?.takeIf { it.isNotEmpty() }
                             )
                         )
                     }
@@ -143,25 +592,27 @@ class SupabaseCatalogRepository {
 
                 val sortedLecteurs = mergedLecteurs
                     .distinctBy { "${it.nomServeur.lowercase()}::${it.urlIframe}" }
-                    .sortedWith(
-                        compareBy<ResolvedLecteur> { it.statut.priority }
-                            .thenBy { it.langue.priority }
-                            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.nomServeur }
-                    )
+                    .sortedWith(lecteurComparator)
 
-                val sortedLanguages = languagesSet.sortedBy { it.priority }
+                val defaultCleTri = "${saisonNum.toString().padStart(3, '0')}|${epNum.toString().padStart(4, '0')}"
+                val resolvedCleTri = epMeta.cleTri.trim().ifEmpty { defaultCleTri }
 
                 GroupedEpisode(
                     key = epKey,
                     titreSerie = resolvedTitle,
                     saison = saisonNum,
                     episode = epNum,
-                    cleTri = epMeta.cleTri ?: (saisonNum * 10000 + epNum),
-                    episodeTitle = epMeta.titre?.takeIf { it.isNotBlank() } ?: "Épisode $epNum",
+                    cleTri = resolvedCleTri,
+                    episodeTitle = epMeta.titre?.takeIf { it.isNotBlank() }
+                        ?: if (workType == "film") resolvedTitle else "Épisode $epNum",
                     synopsis = epMeta.synopsis?.takeIf { it.isNotBlank() } ?: bestSynopsis,
-                    duration = epMeta.duration?.takeIf { it.isNotBlank() } ?: (bestDuration ?: "24 min"),
-                    availableLanguages = sortedLanguages,
-                    lecteurs = sortedLecteurs
+                    duration = epMeta.duration?.takeIf { it.isNotBlank() }
+                        ?: (bestDuration ?: if (workType == "film") "Film" else "24 min"),
+                    availableLanguages = languagesSet.sortedBy { it.priority },
+                    lecteurs = sortedLecteurs,
+                    sourceFilmIds = sourceIds.distinct(),
+                    lecteursLoaded = lecteurRows.isNotEmpty(),
+                    codeEpisode = epMeta.codeEpisode?.trim()?.takeIf { it.isNotEmpty() }
                 )
             }.sortedWith(
                 compareBy<GroupedEpisode> { it.saison }
@@ -169,13 +620,11 @@ class SupabaseCatalogRepository {
                     .thenBy { it.cleTri }
             )
 
-            val seasons = groupedEpisodes.map { it.saison }.distinct().sorted()
-
             GroupedWork(
                 id = seriesKey,
                 titreSerie = resolvedTitle,
                 originalTitle = bestOriginalTitle,
-                type = (primaryMeta.type ?: "serie").trim().lowercase(),
+                type = workType,
                 posterUrl = bestPoster,
                 backdropUrl = bestBackdrop,
                 synopsis = bestSynopsis,
@@ -184,11 +633,66 @@ class SupabaseCatalogRepository {
                 genres = bestGenres,
                 duration = bestDuration,
                 tmdbId = bestTmdbId,
-                seasons = seasons,
-                episodes = groupedEpisodes
+                seasons = groupedEpisodes.map { it.saison }.distinct().sorted(),
+                episodes = groupedEpisodes,
+                hasExplicitYear = explicitYear != null
             )
         }
     }
+
+    suspend fun enrichWorkLazy(work: GroupedWork): GroupedWork = withContext(Dispatchers.IO) {
+        val hasAllVisuals = work.posterUrl.isNotBlank() &&
+            work.backdropUrl.isNotBlank() &&
+            work.synopsis.isNotBlank()
+        if (hasAllVisuals) return@withContext work
+
+        metadataCache[work.id]?.let { cached ->
+            return@withContext applyEnrichedMetadata(work, cached)
+        }
+
+        enrichSemaphore.withPermit {
+            metadataCache[work.id]?.let { cached ->
+                return@withPermit applyEnrichedMetadata(work, cached)
+            }
+
+            val apiKey = SupabaseManager.tmdbApiKey
+            var resolved: EnrichedMetadata? = null
+
+            if (apiKey.isNotBlank()) {
+                resolved = fetchFromTmdb(work, apiKey)
+            }
+
+            if (resolved == null || (work.posterUrl.isBlank() && resolved.posterUrl.isBlank())) {
+                val aniList = fetchFromAniList(work)
+                if (aniList != null) {
+                    resolved = EnrichedMetadata(
+                        posterUrl = resolved?.posterUrl?.ifBlank { aniList.posterUrl } ?: aniList.posterUrl,
+                        backdropUrl = resolved?.backdropUrl?.ifBlank { aniList.backdropUrl } ?: aniList.backdropUrl,
+                        synopsis = resolved?.synopsis?.ifBlank { aniList.synopsis } ?: aniList.synopsis,
+                        tmdbId = resolved?.tmdbId,
+                        rating = resolved?.rating ?: aniList.rating,
+                        releaseYear = resolved?.releaseYear ?: aniList.releaseYear
+                    )
+                }
+            }
+
+            if (resolved != null) {
+                metadataCache[work.id] = resolved
+                applyEnrichedMetadata(work, resolved)
+            } else {
+                metadataCache[work.id] = EnrichedMetadata()
+                work
+            }
+        }
+    }
+
+    private suspend fun enrichInitialSlice(works: List<GroupedWork>, maxItems: Int): List<GroupedWork> =
+        coroutineScope {
+            val head = works.take(maxItems).map { work ->
+                async { enrichWorkLazy(work) }
+            }.awaitAll()
+            if (works.size <= maxItems) head else head + works.drop(maxItems)
+        }
 
     private fun normalizeImageUrl(raw: String, isBackdrop: Boolean): String {
         val clean = raw.trim()
@@ -209,68 +713,39 @@ class SupabaseCatalogRepository {
     }
 
     private fun cleanTitleForSearch(title: String): String {
-        return title
-            .replace(Regex("\\((VF|VOSTFR|VO|MULTI|VFF|VFQ|SUB|DUB)\\)", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\b(Saison|Season|Part|Partie|Cours|Cour)\\s*\\d+\\b", RegexOption.IGNORE_CASE), "")
+        var cleaned = title.trim()
+        if (!cleaned.contains(" ") && (cleaned.contains("-") || cleaned.contains("_"))) {
+            cleaned = cleaned.replace("-", " ").replace("_", " ")
+        }
+        return cleaned
+            .replace(Regex("\\[(VF|VOSTFR|VO|MULTI|VFF|VFQ|SUB|DUB|HD|1080P|720P|\\d{4})\\]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\((VF|VOSTFR|VO|MULTI|VFF|VFQ|SUB|DUB|HD|1080P|720P|\\d{4})\\)", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("(?:^|\\s)(VF|VOSTFR|MULTI|VFF|VFQ)\\s*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("(?:^|\\s)(Saison|Season|Part|Partie|Cours|Cour)\\s*\\d+(?=\\s|$)", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("(?:^|\\s)(Episode|Épisode|Ep|Ép)\\.?\\s*\\d+(?=\\s|$)", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("(?:^|\\s)S\\d{1,2}(?:E\\d{1,3})?(?=\\s|$)", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("(?:^|\\s)(VF|VOSTFR|MULTI|VFF|VFQ)\\s*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[\\-:|]+\\s*$"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
     }
 
-    /**
-     * Enrichit les œuvres en parallèle via TMDB (par `tmdb_id` OU recherche par titre,
-     * support v3 API Key & v4 Bearer Token), puis via AniList GraphQL (sans clé API)
-     * si l'affiche reste manquante.
-     */
-    private suspend fun enrichWorksWithMetadata(works: List<GroupedWork>): List<GroupedWork> =
-        withContext(Dispatchers.IO) {
-            val apiKey = SupabaseManager.tmdbApiKey.trim()
-            val semaphore = Semaphore(6)
-
-            coroutineScope {
-                works.map { work ->
-                    async {
-                        val hasAllVisuals = work.posterUrl.isNotBlank() &&
-                            work.backdropUrl.isNotBlank() &&
-                            work.synopsis.isNotBlank()
-                        if (hasAllVisuals) return@async work
-
-                        val cached = metadataCache[work.id]
-                        if (cached != null) {
-                            return@async applyEnrichedMetadata(work, cached)
-                        }
-
-                        semaphore.withPermit {
-                            var resolved: EnrichedMetadata? = null
-
-                            if (apiKey.isNotBlank()) {
-                                resolved = fetchFromTmdb(work, apiKey)
-                            }
-
-                            if (resolved == null || (work.posterUrl.isBlank() && resolved.posterUrl.isBlank())) {
-                                val aniList = fetchFromAniList(work)
-                                if (aniList != null) {
-                                    resolved = EnrichedMetadata(
-                                        posterUrl = resolved?.posterUrl?.ifBlank { aniList.posterUrl } ?: aniList.posterUrl,
-                                        backdropUrl = resolved?.backdropUrl?.ifBlank { aniList.backdropUrl } ?: aniList.backdropUrl,
-                                        synopsis = resolved?.synopsis?.ifBlank { aniList.synopsis } ?: aniList.synopsis,
-                                        tmdbId = resolved?.tmdbId,
-                                        rating = resolved?.rating ?: aniList.rating,
-                                        releaseYear = resolved?.releaseYear ?: aniList.releaseYear
-                                    )
-                                }
-                            }
-
-                            if (resolved != null) {
-                                metadataCache[work.id] = resolved
-                                applyEnrichedMetadata(work, resolved)
-                            } else {
-                                work
-                            }
-                        }
-                    }
-                }.awaitAll()
+    private fun buildSearchCandidates(work: GroupedWork): List<String> {
+        val rawCandidates = listOfNotNull(
+            work.titreSerie.takeIf { it.isNotBlank() },
+            work.originalTitle?.takeIf { it.isNotBlank() }
+        )
+        val expanded = mutableListOf<String>()
+        for (raw in rawCandidates) {
+            val cleaned = cleanTitleForSearch(raw)
+            if (cleaned.isNotBlank()) expanded.add(cleaned)
+            val beforeColon = cleaned.substringBefore(":").substringBefore(" - ").trim()
+            if (beforeColon.length >= 3 && beforeColon != cleaned) {
+                expanded.add(beforeColon)
             }
         }
+        return expanded.distinct()
+    }
 
     private fun applyEnrichedMetadata(work: GroupedWork, meta: EnrichedMetadata): GroupedWork {
         val finalPoster = work.posterUrl.ifBlank { meta.posterUrl }
@@ -285,7 +760,37 @@ class SupabaseCatalogRepository {
         )
     }
 
-    private fun tmdbGet(pathWithParams: String, apiKey: String): JsonObject? {
+    private data class HttpResponsePayload(
+        val statusCode: Int,
+        val body: String,
+        val totalEstimate: Long? = null
+    )
+
+    private fun supabaseGet(fullUrl: String, preferCount: Boolean): HttpResponsePayload {
+        return runCatching {
+            val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 7000
+                readTimeout = 10000
+                setRequestProperty("apikey", SupabaseManager.supabaseAnonKey)
+                setRequestProperty("Authorization", "Bearer ${SupabaseManager.supabaseAnonKey}")
+                setRequestProperty("Accept", "application/json")
+                if (preferCount) {
+                    setRequestProperty("Prefer", "count=estimated")
+                }
+            }
+            val code = conn.responseCode
+            val rangeHeader = conn.getHeaderField("Content-Range")
+            val total = rangeHeader?.substringAfter('/', "")?.trim()?.toLongOrNull()
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            HttpResponsePayload(code, body, total)
+        }.getOrElse {
+            HttpResponsePayload(0, it.localizedMessage ?: "Erreur réseau")
+        }
+    }
+
+    private fun tmdbRawGet(pathWithParams: String, apiKey: String): HttpResponsePayload {
         val isBearer = apiKey.length > 40 || apiKey.startsWith("eyJ")
         val fullUrl = if (isBearer) {
             "https://api.themoviedb.org/3$pathWithParams"
@@ -303,14 +808,20 @@ class SupabaseCatalogRepository {
                     setRequestProperty("Authorization", "Bearer $apiKey")
                 }
             }
-            if (conn.responseCode !in 200..299) {
-                conn.disconnect()
-                return null
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             conn.disconnect()
-            jsonParser.parseToJsonElement(body).jsonObject
-        }.getOrNull()
+            HttpResponsePayload(code, body)
+        }.getOrElse {
+            HttpResponsePayload(0, "")
+        }
+    }
+
+    private fun tmdbGet(pathWithParams: String, apiKey: String): JsonObject? {
+        val res = tmdbRawGet(pathWithParams, apiKey)
+        if (res.statusCode !in 200..299 || res.body.isBlank()) return null
+        return runCatching { jsonParser.parseToJsonElement(res.body).jsonObject }.getOrNull()
     }
 
     private fun extractTmdbMeta(obj: JsonObject): EnrichedMetadata {
@@ -337,7 +848,6 @@ class SupabaseCatalogRepository {
         val preferredType = if (work.type == "film" || work.type == "movie") "movie" else "tv"
         val fallbackType = if (preferredType == "movie") "tv" else "movie"
 
-        // 1. Si tmdb_id est renseigné dans Supabase
         val tmdbId = work.tmdbId
         if (tmdbId != null && tmdbId > 0) {
             val byId = tmdbGet("/$preferredType/$tmdbId?language=fr-FR", apiKey)
@@ -347,29 +857,37 @@ class SupabaseCatalogRepository {
             }
         }
 
-        // 2. Sinon recherche automatique par titre sur TMDB
-        val candidates = listOfNotNull(
-            cleanTitleForSearch(work.titreSerie).takeIf { it.isNotBlank() },
-            work.originalTitle?.let(::cleanTitleForSearch)?.takeIf { it.isNotBlank() }
-        ).distinct()
-
+        val candidates = buildSearchCandidates(work)
+        val yearParam = if (work.hasExplicitYear && work.releaseYear > 1900) {
+            if (preferredType == "movie") "&year=${work.releaseYear}" else "&first_air_date_year=${work.releaseYear}"
+        } else {
+            ""
+        }
         for (queryTitle in candidates) {
             val encoded = URLEncoder.encode(queryTitle, "UTF-8")
-            val searchEndpoints = listOf(
-                "/search/$preferredType?query=$encoded&language=fr-FR&include_adult=false",
-                "/search/multi?query=$encoded&language=fr-FR&include_adult=false"
-            )
+            val searchEndpoints = buildList {
+                if (yearParam.isNotEmpty()) {
+                    add("/search/$preferredType?query=$encoded$yearParam&language=fr-FR&include_adult=false")
+                }
+                add("/search/$preferredType?query=$encoded&language=fr-FR&include_adult=false")
+                add("/search/multi?query=$encoded&language=fr-FR&include_adult=false")
+                add("/search/$preferredType?query=$encoded&include_adult=false")
+            }
             for (endpoint in searchEndpoints) {
                 val res = tmdbGet(endpoint, apiKey) ?: continue
                 val results = res["results"]?.jsonArray ?: continue
-                val firstWithPoster = results
+                val validItems = results
                     .mapNotNull { runCatching { it.jsonObject }.getOrNull() }
-                    .firstOrNull { item ->
-                        !item["poster_path"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
-                    } ?: results.firstOrNull()?.let { runCatching { it.jsonObject }.getOrNull() }
+                    .filter { item ->
+                        item["media_type"]?.jsonPrimitive?.contentOrNull != "person"
+                    }
 
-                if (firstWithPoster != null) {
-                    return extractTmdbMeta(firstWithPoster)
+                val bestItem = validItems.firstOrNull { item ->
+                    !item["poster_path"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+                } ?: validItems.firstOrNull()
+
+                if (bestItem != null) {
+                    return extractTmdbMeta(bestItem)
                 }
             }
         }
@@ -377,10 +895,6 @@ class SupabaseCatalogRepository {
         return null
     }
 
-    /**
-     * Fallback sans clé API via AniList GraphQL pour garantir des affiches HD sur les animés
-     * même si `tmdb_id` ou `TMDB_API_KEY` ne sont pas configurés.
-     */
     private fun fetchFromAniList(work: GroupedWork): EnrichedMetadata? {
         val queryTitle = cleanTitleForSearch(work.originalTitle?.takeIf { it.isNotBlank() } ?: work.titreSerie)
         if (queryTitle.isBlank()) return null

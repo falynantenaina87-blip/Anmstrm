@@ -9,6 +9,7 @@ import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.local.DownloadStatus
 import com.cineflow.app.data.local.DownloadedEpisodeEntity
 import com.cineflow.app.data.model.*
+import com.cineflow.app.data.repository.SupabaseCatalogRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -20,6 +21,7 @@ class DownloadQueueManager(private val context: Context) {
 
     private val workManager = WorkManager.getInstance(context)
     private val dao = AppDatabase.getDatabase(context).downloadDao()
+    private val repository = SupabaseCatalogRepository()
     private val scope = CoroutineScope(Dispatchers.IO)
 
     fun enqueueEpisode(work: GroupedWork, episode: GroupedEpisode, lecteur: ResolvedLecteur) {
@@ -53,7 +55,23 @@ class DownloadQueueManager(private val context: Context) {
         preferredLanguage: LangueCode? = null
     ) {
         scope.launch {
-            for (ep in episodes) {
+            val missingIds = episodes
+                .filter { !it.lecteursLoaded && it.lecteurs.isEmpty() }
+                .flatMap { it.sourceFilmIds }
+                .distinct()
+
+            val hydratedEpisodes = if (missingIds.isNotEmpty()) {
+                val fetchedRows = repository.fetchLecteursForFilmIds(missingIds)
+                episodes.map { ep ->
+                    val epIdSet = ep.sourceFilmIds.toSet()
+                    val matching = fetchedRows.filter { epIdSet.contains(it.filmId.trim()) }
+                    repository.mergeLecteursIntoEpisode(ep, matching)
+                }
+            } else {
+                episodes
+            }
+
+            for (ep in hydratedEpisodes) {
                 val chosen = (preferredLanguage?.let { lang ->
                     ep.lecteurs.firstOrNull { it.statut == StatutLecteur.ACTIF && it.langue == lang }
                 }) ?: ep.lecteurs.firstOrNull { it.statut == StatutLecteur.ACTIF } ?: continue

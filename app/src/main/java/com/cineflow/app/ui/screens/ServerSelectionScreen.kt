@@ -8,9 +8,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
+import com.cineflow.app.ui.icons.CineFlowIcons
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,6 +29,8 @@ import com.cineflow.app.data.model.StatutLecteur
 fun ServerSelectionScreen(
     episode: GroupedEpisode,
     seasonEpisodes: List<GroupedEpisode>,
+    isLoadingLecteurs: Boolean = false,
+    onRefreshLecteurs: () -> Unit = {},
     onBack: () -> Unit,
     onPlayStream: (ResolvedLecteur) -> Unit,
     onDownloadEpisode: (ResolvedLecteur) -> Unit,
@@ -123,14 +126,69 @@ fun ServerSelectionScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            Text(
-                text = "Source de lecture (${filteredLecteurs.size})",
-                color = Color(0xFFA1A1AA),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Source de lecture (${filteredLecteurs.size})",
+                    color = Color(0xFFA1A1AA),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(onClick = onRefreshLecteurs) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        tint = Color(0xFFEF4444),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Actualiser", color = Color(0xFFEF4444), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
 
+            if (isLoadingLecteurs && filteredLecteurs.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = Color(0xFFDC2626))
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Recherche des lecteurs disponibles…",
+                            color = Color(0xFFA1A1AA),
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            } else if (filteredLecteurs.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Aucun lecteur trouvé pour cet épisode.",
+                            color = Color(0xFFA1A1AA),
+                            fontSize = 14.sp
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(onClick = onRefreshLecteurs) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Recharger les lecteurs", color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                }
+            } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -197,6 +255,7 @@ fun ServerSelectionScreen(
                     }
                 }
             }
+            }
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -226,7 +285,7 @@ fun ServerSelectionScreen(
                         .weight(1f)
                         .height(52.dp)
                 ) {
-                    Icon(Icons.Default.Download, contentDescription = null, tint = Color.White)
+                    Icon(CineFlowIcons.Download, contentDescription = null, tint = Color.White)
                     Spacer(Modifier.width(6.dp))
                     Text("Télécharger", color = Color.White, fontWeight = FontWeight.Bold)
                 }
@@ -239,7 +298,7 @@ fun ServerSelectionScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Download,
+                        imageVector = CineFlowIcons.Download,
                         contentDescription = null,
                         tint = Color(0xFFEF4444),
                         modifier = Modifier.size(16.dp)

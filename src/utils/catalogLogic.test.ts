@@ -5,7 +5,13 @@ import {
   sortLecteurs,
   smartSearchWorks,
   normalizeLanguage,
-  normalizeImageUrl
+  normalizeImageUrl,
+  cleanTitleForSearch,
+  buildTitleSearchCandidates,
+  deriveSeriesTitle,
+  extractSeasonEpisodeFromTitle,
+  mergeLecteursIntoEpisode,
+  mergeGroupedWorks
 } from './catalogLogic';
 import { RawFilmRow, RawLecteurRow, MergedLecteur } from '../types';
 
@@ -133,3 +139,166 @@ test('smartSearchWorks ranks exact title matches first', () => {
   assert.equal(results.length > 0, true);
   assert.equal(results[0].titre_serie, 'Inception');
 });
+
+test('cleanTitleForSearch strips language tags, seasons, episodes, and normalizes slugs', () => {
+  assert.equal(cleanTitleForSearch('Solo Leveling (VF) - Saison 2'), 'Solo Leveling');
+  assert.equal(cleanTitleForSearch('solo-leveling'), 'solo leveling');
+  assert.equal(cleanTitleForSearch('Demon Slayer: Kimetsu no Yaiba [VOSTFR]'), 'Demon Slayer: Kimetsu no Yaiba');
+  assert.equal(cleanTitleForSearch('One Piece Épisode 1071 VOSTFR'), 'One Piece');
+  assert.equal(cleanTitleForSearch('Attack on Titan S04E12 [1080P]'), 'Attack on Titan');
+});
+
+test('buildTitleSearchCandidates produces cleaned full title and subtitle fallback', () => {
+  assert.deepEqual(
+    buildTitleSearchCandidates('Demon Slayer: Kimetsu no Yaiba [VOSTFR]', 'Kimetsu no Yaiba'),
+    ['Demon Slayer: Kimetsu no Yaiba', 'Demon Slayer', 'Kimetsu no Yaiba']
+  );
+  assert.deepEqual(
+    buildTitleSearchCandidates('Solo Leveling (VF) - Saison 2', null),
+    ['Solo Leveling']
+  );
+});
+
+test('deriveSeriesTitle and extractSeasonEpisodeFromTitle handle MediaIndex S02E12 titles', () => {
+  assert.equal(
+    deriveSeriesTitle(null, '100-man no Inochi no Ue ni Ore wa Tatteiru — S02E12'),
+    '100-man no Inochi no Ue ni Ore wa Tatteiru'
+  );
+  assert.deepEqual(
+    extractSeasonEpisodeFromTitle('100-man no Inochi no Ue ni Ore wa Tatteiru — S02E12', 1, 1),
+    { saison: 2, episode: 12 }
+  );
+  assert.deepEqual(
+    extractSeasonEpisodeFromTitle('100-man no Inochi no Ue ni Ore wa Tatteiru — S02E12', null, null),
+    { saison: 2, episode: 12 }
+  );
+});
+
+test('mergeLecteursIntoEpisode attaches fetched lecteurs and sorts by statut/langue/serveur', () => {
+  const initialWorks = groupSupabaseCatalog(
+    [{ id: 500, titre_serie: '100-man', titre: '100-man — S02E12', langue: 'VF', saison: 2, episode: 12 }],
+    []
+  );
+  const ep = initialWorks[0].episodes[0];
+  assert.equal(ep.lecteurs.length, 0);
+
+  const hydrated = mergeLecteursIntoEpisode(ep, [
+    { id: 1, film_id: 500, nom_serveur: 'MyTV', url_iframe: 'https://mytv.example/1', langue: 'VOSTFR' },
+    { id: 2, film_id: 500, nom_serveur: 'MOON', url_iframe: 'https://moon.example/2', langue: 'VF' }
+  ]);
+  assert.equal(hydrated.lecteurs.length, 2);
+  assert.equal(hydrated.lecteurs[0].nom_serveur, 'MOON'); // VF before VOSTFR
+  assert.equal(hydrated.lecteurs[1].nom_serveur, 'MyTV');
+  assert.deepEqual(hydrated.languages, ['VF', 'VOSTFR']);
+  assert.equal(hydrated.lecteursLoaded, true);
+});
+
+test('mergeGroupedWorks merges paginated episodes without duplicating series', () => {
+  const page1 = groupSupabaseCatalog(
+    [{ id: 1, titre_serie: 'Solo Leveling', saison: 1, episode: 1, langue: 'VF' }],
+    []
+  );
+  const page2 = groupSupabaseCatalog(
+    [{ id: 2, titre_serie: 'Solo Leveling', saison: 1, episode: 1, langue: 'VOSTFR', poster_url: '/sl.jpg' }],
+    []
+  );
+  const merged = mergeGroupedWorks(page1, page2);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].poster_url, 'https://image.tmdb.org/t/p/w500/sl.jpg');
+  assert.deepEqual(merged[0].episodes[0].sourceFilmIds, ['1', '2']);
+  assert.deepEqual(merged[0].episodes[0].languages, ['VF', 'VOSTFR']);
+});
+
+test('groupSupabaseCatalog aligns 100% with exact PostgreSQL films & lecteurs JSON schema', () => {
+  const exactFilms: RawFilmRow[] = [
+    {
+      id: 10,
+      media_type: 'film',
+      titre: 'Inception',
+      titre_serie: null,
+      saison: null,
+      episode: null,
+      code_episode: null,
+      annee: 2010,
+      slug: 'inception-2010',
+      cle_tri: '1_film|inception|000|0000|2010',
+      tmdb_id: '27205'
+    },
+    {
+      id: 13,
+      media_type: 'anime',
+      titre: 'Naruto Shippuden — S01E01',
+      titre_serie: 'Naruto Shippuden',
+      saison: 1,
+      episode: 1,
+      code_episode: 'S01E01',
+      annee: null,
+      slug: 'naruto-shippuden-s01e01',
+      cle_tri: '3_anime|naruto-shippuden|001|0001|0000',
+      tmdb_id: null
+    },
+    {
+      id: 14,
+      media_type: 'anime',
+      titre: 'Naruto Shippuden — S01E02',
+      titre_serie: 'Naruto Shippuden',
+      saison: 1,
+      episode: 2,
+      code_episode: 'S01E02',
+      annee: null,
+      slug: 'naruto-shippuden-s01e02',
+      cle_tri: '3_anime|naruto-shippuden|001|0002|0000',
+      tmdb_id: null
+    },
+    // Same title but different media_type must stay separate
+    {
+      id: 99,
+      media_type: 'film',
+      titre: 'Naruto Shippuden',
+      titre_serie: null,
+      annee: 2007,
+      cle_tri: '1_film|naruto-shippuden|000|0000|2007',
+      tmdb_id: null
+    }
+  ];
+
+  const exactLecteurs: RawLecteurRow[] = [
+    { id: 88, film_id: 13, nom_serveur: 'Serveur 5 · Stape', fournisseur: 'Stape', langue: 'VOSTFR', url_iframe: 'https://stape.to/5', statut: 'mort' },
+    { id: 84, film_id: 13, nom_serveur: 'Serveur 10 · VOE', fournisseur: 'VOE', langue: 'VOSTFR', url_iframe: 'https://voe.sx/10', statut: 'actif' },
+    { id: 83, film_id: 13, nom_serveur: 'Serveur 2 · MOON', fournisseur: 'MOON', langue: 'VF', url_iframe: 'https://moon.to/2', statut: 'actif' },
+    { id: 82, film_id: 13, nom_serveur: 'Serveur 1 · MyTV', fournisseur: 'MyTV', langue: 'VF', url_iframe: 'https://mytv.to/1', statut: 'actif' },
+    { id: 85, film_id: 13, nom_serveur: 'Serveur 3 · VOE', fournisseur: 'VOE', langue: 'VOSTFR', url_iframe: 'https://voe.sx/3', statut: 'actif' }
+  ];
+
+  const works = groupSupabaseCatalog(exactFilms, exactLecteurs);
+  assert.equal(works.length, 3);
+
+  const inception = works.find(w => w.titre_serie === 'Inception' && w.type === 'film');
+  assert.ok(inception);
+  assert.equal(inception.tmdb_id, 27205);
+  assert.equal(inception.release_year, 2010);
+  assert.equal(inception.has_explicit_year, true);
+
+  const narutoAnime = works.find(w => w.titre_serie === 'Naruto Shippuden' && w.type === 'anime');
+  assert.ok(narutoAnime);
+  assert.equal(narutoAnime.has_explicit_year, false);
+  assert.equal(narutoAnime.episodes.length, 2);
+  assert.equal(narutoAnime.episodes[0].code_episode, 'S01E01');
+  assert.equal(narutoAnime.episodes[0].cle_tri, '3_anime|naruto-shippuden|001|0001|0000');
+
+  // Strict sort: actif < mort, VF < VOSTFR, natural sort (Serveur 1 -> 2, then 3 -> 10, then mort)
+  const lecs = narutoAnime.episodes[0].lecteurs;
+  assert.deepEqual(
+    lecs.map(l => l.nom_serveur),
+    [
+      'Serveur 1 · MyTV',
+      'Serveur 2 · MOON',
+      'Serveur 3 · VOE',
+      'Serveur 10 · VOE',
+      'Serveur 5 · Stape'
+    ]
+  );
+  assert.equal(lecs[0].fournisseur, 'MyTV');
+  assert.equal(lecs[4].statut, 'mort');
+});
+

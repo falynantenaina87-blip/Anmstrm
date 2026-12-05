@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { GroupedWork } from '../types';
+import { ConnectionStatus, GroupedWork, ServiceCheckResult } from '../types';
 import { smartSearchWorks } from '../utils/catalogLogic';
 import {
   Play,
@@ -13,7 +13,8 @@ import {
   Loader2,
   AlertCircle,
   RefreshCw,
-  Film
+  Film,
+  Settings
 } from 'lucide-react';
 
 interface HomeCatalogProps {
@@ -22,10 +23,50 @@ interface HomeCatalogProps {
   onSelectWork: (work: GroupedWork) => void;
   isConfigured: boolean;
   isLoading: boolean;
+  isLoadingMore?: boolean;
+  hasMore?: boolean;
+  onLoadMore?: () => void;
+  selectedCategory?: 'all' | 'film' | 'serie' | 'anime';
+  onCategoryChange?: (category: 'all' | 'film' | 'serie' | 'anime') => void;
+  connectionStatus?: ConnectionStatus;
   error: string | null;
   onOpenConfig: () => void;
   onRetry: () => void;
 }
+
+const StatusBadge: React.FC<{
+  label: string;
+  check: ServiceCheckResult;
+  onClick?: () => void;
+}> = ({ label, check, onClick }) => {
+  const dotClass =
+    check.status === 'connected'
+      ? 'bg-emerald-400'
+      : check.status === 'checking'
+      ? 'bg-amber-400 animate-pulse'
+      : check.status === 'not_configured'
+      ? 'bg-amber-400'
+      : 'bg-rose-500';
+
+  const borderClass =
+    check.status === 'connected'
+      ? 'border-emerald-500/30 bg-emerald-950/30 text-emerald-200'
+      : check.status === 'error'
+      ? 'border-rose-500/40 bg-rose-950/30 text-rose-200'
+      : 'border-zinc-800 bg-zinc-900/90 text-zinc-300';
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors hover:border-zinc-600 ${borderClass}`}
+    >
+      <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} />
+      <span className="font-bold text-white">{label}</span>
+      <span className="text-zinc-300 truncate max-w-[200px]">{check.detail}</span>
+    </button>
+  );
+};
 
 export const HomeCatalog: React.FC<HomeCatalogProps> = ({
   works,
@@ -33,11 +74,22 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
   onSelectWork,
   isConfigured,
   isLoading,
+  isLoadingMore = false,
+  hasMore = false,
+  onLoadMore,
+  selectedCategory: controlledCategory,
+  onCategoryChange,
+  connectionStatus,
   error,
   onOpenConfig,
   onRetry
 }) => {
-  const [selectedCategory, setSelectedCategory] = useState<'all' | 'film' | 'serie' | 'anime'>('all');
+  const [internalCategory, setInternalCategory] = useState<'all' | 'film' | 'serie' | 'anime'>('all');
+  const selectedCategory = controlledCategory ?? internalCategory;
+  const setSelectedCategory = (cat: 'all' | 'film' | 'serie' | 'anime') => {
+    setInternalCategory(cat);
+    onCategoryChange?.(cat);
+  };
   const [selectedGenre, setSelectedGenre] = useState<string>('all');
 
   const allGenres = useMemo(
@@ -126,6 +178,35 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
 
   return (
     <div className="space-y-8 pb-16">
+      {connectionStatus && (
+        <div
+          data-testid="connection-status-bar"
+          className="flex flex-wrap items-center justify-between gap-2 bg-zinc-900/70 border border-zinc-800/80 rounded-2xl px-4 py-2.5"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge label="Supabase" check={connectionStatus.supabase} onClick={onOpenConfig} />
+            <StatusBadge label="TMDB" check={connectionStatus.tmdb} onClick={onOpenConfig} />
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onRetry}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-semibold text-zinc-300 hover:text-white hover:border-zinc-700"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Actualiser</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenConfig}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-semibold text-zinc-300 hover:text-white hover:border-zinc-700"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>Clés</span>
+            </button>
+          </div>
+        </div>
+      )}
       
       {/* Hero Banner */}
       {!searchQuery && featuredWork && (
@@ -386,6 +467,20 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
                 </div>
               </button>
             ))}
+          </div>
+        )}
+
+        {hasMore && onLoadMore && !searchQuery && (
+          <div className="mt-8 flex justify-center">
+            <button
+              type="button"
+              onClick={onLoadMore}
+              disabled={isLoadingMore}
+              className="px-6 py-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-sm font-bold text-white flex items-center gap-2 disabled:opacity-60"
+            >
+              {isLoadingMore && <Loader2 className="w-4 h-4 animate-spin text-red-500" />}
+              <span>{isLoadingMore ? 'Chargement...' : 'Charger plus de titres'}</span>
+            </button>
           </div>
         )}
       </section>

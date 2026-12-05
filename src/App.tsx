@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ConnectionStatus,
   GroupedEpisode,
   GroupedWork,
   DownloadItem,
@@ -7,7 +8,16 @@ import {
   MergedLecteur,
   PlaybackProgress
 } from './types';
-import { fetchSupabaseCatalog, isDirectMediaUrl } from './services/supabaseService';
+import {
+  checkConnectionStatus,
+  fetchBalancedCatalog,
+  fetchLecteursForFilmIds,
+  fetchSupabaseCatalogByType,
+  hydrateWorkFromSupabase,
+  isDirectMediaUrl,
+  searchRemoteCatalog
+} from './services/supabaseService';
+import { mergeGroupedWorks, mergeLecteursIntoEpisode } from './utils/catalogLogic';
 import { togglePauseResumeDownload } from './utils/streamAndQueueLogic';
 import { Navbar } from './components/Navbar';
 import { HomeCatalog } from './components/HomeCatalog';
@@ -73,8 +83,24 @@ export default function App() {
   });
 
   const [groupedWorks, setGroupedWorks] = useState<GroupedWork[]>([]);
+  const [selectedCategory, setSelectedCategory] = useState<'all' | 'film' | 'serie' | 'anime'>('all');
   const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [offsetsByType, setOffsetsByType] = useState<Record<'film' | 'serie' | 'anime', number>>({
+    film: 0,
+    serie: 0,
+    anime: 0
+  });
+  const [hasMoreByType, setHasMoreByType] = useState<Record<'film' | 'serie' | 'anime', boolean>>({
+    film: false,
+    serie: false,
+    anime: false
+  });
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>({
+    supabase: { status: 'checking', detail: 'Vérification...' },
+    tmdb: { status: 'checking', detail: 'Vérification...' }
+  });
 
   const [selectedWork, setSelectedWork] = useState<GroupedWork | null>(null);
   const [activeEpisodeContext, setActiveEpisodeContext] = useState<{
@@ -133,26 +159,45 @@ export default function App() {
     }
   }, [downloads]);
 
+  const hasMoreWorks =
+    selectedCategory === 'all'
+      ? hasMoreByType.film || hasMoreByType.serie || hasMoreByType.anime
+      : hasMoreByType[selectedCategory];
+
   const loadCatalog = useCallback(async () => {
+    const activeTmdbKey = tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '';
+    const healthPromise = checkConnectionStatus(supabaseUrl, supabaseKey, activeTmdbKey);
+
     if (!supabaseUrl.trim() || !supabaseKey.trim()) {
       setGroupedWorks([]);
       setCatalogError(null);
+      setHasMoreByType({ film: false, serie: false, anime: false });
+      setOffsetsByType({ film: 0, serie: 0, anime: 0 });
+      setConnectionStatus(await healthPromise);
       return;
     }
 
     setIsLoadingCatalog(true);
     setCatalogError(null);
+    setConnectionStatus({
+      supabase: { status: 'checking', detail: 'Connexion...' },
+      tmdb: { status: 'checking', detail: 'Vérification...' }
+    });
+
     try {
-      const works = await fetchSupabaseCatalog(
-        supabaseUrl,
-        supabaseKey,
-        tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY
-      );
-      setGroupedWorks(works);
+      const [balanced, health] = await Promise.all([
+        fetchBalancedCatalog(supabaseUrl, supabaseKey, activeTmdbKey, 400),
+        healthPromise
+      ]);
+      setGroupedWorks(balanced.works);
+      setOffsetsByType(balanced.offsetsByType);
+      setHasMoreByType(balanced.hasMoreByType);
+      setConnectionStatus(health);
     } catch (err) {
       setCatalogError(
         err instanceof Error ? err.message : 'Erreur lors du chargement du catalogue.'
       );
+      setConnectionStatus(await healthPromise);
     } finally {
       setIsLoadingCatalog(false);
     }
@@ -161,6 +206,159 @@ export default function App() {
   useEffect(() => {
     loadCatalog();
   }, [loadCatalog]);
+
+  const handleLoadMoreWorks = useCallback(async () => {
+    if (!hasMoreWorks || isLoadingMore || !supabaseUrl.trim() || !supabaseKey.trim()) return;
+    setIsLoadingMore(true);
+    try {
+      const activeTmdbKey = tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '';
+      const targetTypes: Array<'film' | 'serie' | 'anime'> =
+        selectedCategory === 'all'
+          ? (['film', 'serie', 'anime'] as const).filter(t => hasMoreByType[t])
+          : [selectedCategory];
+
+      const pages = await Promise.all(
+        targetTypes.map(async t => ({
+          type: t,
+          page: await fetchSupabaseCatalogByType(
+            supabaseUrl,
+            supabaseKey,
+            t,
+            activeTmdbKey,
+            offsetsByType[t],
+            400
+          )
+        }))
+      );
+
+      const incomingWorks = pages.flatMap(p => p.page.works);
+      setGroupedWorks(prev => mergeGroupedWorks(prev, incomingWorks));
+      setOffsetsByType(prev => {
+        const next = { ...prev };
+        for (const p of pages) next[p.type] = p.page.nextOffset;
+        return next;
+      });
+      setHasMoreByType(prev => {
+        const next = { ...prev };
+        for (const p of pages) next[p.type] = p.page.hasMore;
+        return next;
+      });
+    } catch {
+      // Ignorer erreur ponctuelle de page suivante
+    } finally {
+      setIsLoadingMore(false);
+    }
+  }, [hasMoreWorks, isLoadingMore, selectedCategory, hasMoreByType, offsetsByType, supabaseUrl, supabaseKey, tmdbApiKey]);
+
+  // Recherche distante légère dans toute la base Supabase (même 450k+ fiches)
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2 || !supabaseUrl.trim() || !supabaseKey.trim()) return;
+    const timer = window.setTimeout(async () => {
+      try {
+        const activeTmdbKey = tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '';
+        const remote = await searchRemoteCatalog(supabaseUrl, supabaseKey, q, activeTmdbKey);
+        if (remote.length > 0) {
+          setGroupedWorks(prev => mergeGroupedWorks(prev, remote));
+        }
+      } catch {
+        // Ignorer
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, supabaseUrl, supabaseKey, tmdbApiKey]);
+
+  const handleSelectWork = useCallback(
+    async (work: GroupedWork) => {
+      setSelectedWork(work);
+      if (!supabaseUrl.trim() || !supabaseKey.trim()) return;
+      try {
+        const activeTmdbKey = tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '';
+        const hydrated = await hydrateWorkFromSupabase(supabaseUrl, supabaseKey, work, activeTmdbKey);
+        setGroupedWorks(prev => prev.map(w => (w.id === hydrated.id ? hydrated : w)));
+        setSelectedWork(prev => (prev?.id === hydrated.id ? hydrated : prev));
+      } catch {
+        // Conserver les données déjà chargées
+      }
+    },
+    [supabaseUrl, supabaseKey, tmdbApiKey]
+  );
+
+  const ensureSeasonLecteurs = useCallback(
+    async (work: GroupedWork, _season: number, seasonEpisodes: GroupedEpisode[]) => {
+      const filmIds = Array.from(
+        new Set(
+          seasonEpisodes
+            .filter(ep => !ep.lecteursLoaded)
+            .flatMap(ep => ep.sourceFilmIds)
+        )
+      );
+      if (filmIds.length === 0 || !supabaseUrl.trim() || !supabaseKey.trim()) return;
+      try {
+        const rows = await fetchLecteursForFilmIds(supabaseUrl, supabaseKey, filmIds);
+        const applySeasonRows = (w: GroupedWork): GroupedWork => {
+          if (w.id !== work.id) return w;
+          const updatedEpisodes = w.episodes.map(ep => {
+            if (!seasonEpisodes.some(se => se.key === ep.key)) return ep;
+            const epIds = new Set(ep.sourceFilmIds);
+            const matching = rows.filter(r => epIds.has(String(r.film_id ?? '').trim()));
+            return mergeLecteursIntoEpisode(ep, matching);
+          });
+          return { ...w, episodes: updatedEpisodes };
+        };
+        setGroupedWorks(prev => prev.map(applySeasonRows));
+        setSelectedWork(prev => (prev ? applySeasonRows(prev) : prev));
+      } catch {
+        // Ignorer erreur ponctuelle
+      }
+    },
+    [supabaseUrl, supabaseKey]
+  );
+
+  const ensureEpisodeLecteurs = useCallback(
+    async (workId: string, episode: GroupedEpisode): Promise<GroupedEpisode> => {
+      if (episode.lecteursLoaded || episode.sourceFilmIds.length === 0) {
+        return episode;
+      }
+      if (!supabaseUrl.trim() || !supabaseKey.trim()) return episode;
+      try {
+        const rows = await fetchLecteursForFilmIds(supabaseUrl, supabaseKey, episode.sourceFilmIds);
+        const updatedEp = mergeLecteursIntoEpisode(episode, rows);
+        setGroupedWorks(prev =>
+          prev.map(w =>
+            w.id === workId
+              ? {
+                  ...w,
+                  episodes: w.episodes.map(ep => (ep.key === updatedEp.key ? updatedEp : ep))
+                }
+              : w
+          )
+        );
+        setSelectedWork(prev =>
+          prev?.id === workId
+            ? {
+                ...prev,
+                episodes: prev.episodes.map(ep => (ep.key === updatedEp.key ? updatedEp : ep))
+              }
+            : prev
+        );
+        setActiveEpisodeContext(prev => {
+          if (!prev || prev.episode.key !== updatedEp.key) return prev;
+          return {
+            ...prev,
+            episode: updatedEp,
+            seasonEpisodes: prev.seasonEpisodes.map(ep =>
+              ep.key === updatedEp.key ? updatedEp : ep
+            )
+          };
+        });
+        return updatedEp;
+      } catch {
+        return episode;
+      }
+    },
+    [supabaseUrl, supabaseKey]
+  );
 
   // Exécution réelle de la file d'attente (max 2 téléchargements simultanés)
   const startRealDownload = useCallback(async (item: DownloadItem) => {
@@ -329,17 +527,38 @@ export default function App() {
     showToast(`« ${episode.episode_title} » ajouté à la file d'attente.`);
   };
 
-  const handleDownloadSeasonBatch = (
+  const handleDownloadSeasonBatch = async (
     work: GroupedWork,
     season: number,
     episodes: GroupedEpisode[],
     languageFilter?: LanguageCode | null
   ) => {
+    let hydratedEpisodes = episodes;
+    const missingIds = Array.from(
+      new Set(
+        episodes
+          .filter(ep => !ep.lecteursLoaded && ep.lecteurs.length === 0)
+          .flatMap(ep => ep.sourceFilmIds)
+      )
+    );
+    if (missingIds.length > 0 && supabaseUrl.trim() && supabaseKey.trim()) {
+      try {
+        const fetchedRows = await fetchLecteursForFilmIds(supabaseUrl, supabaseKey, missingIds);
+        hydratedEpisodes = episodes.map(ep => {
+          const epIdSet = new Set(ep.sourceFilmIds);
+          const matching = fetchedRows.filter(r => epIdSet.has(String(r.film_id ?? '').trim()));
+          return mergeLecteursIntoEpisode(ep, matching);
+        });
+      } catch {
+        // Fallback sur les lecteurs déjà chargés
+      }
+    }
+
     const existingIds = new Set(downloads.map(d => d.id));
     let activeCount = downloads.filter(d => d.status === 'downloading').length;
     const toAdd: DownloadItem[] = [];
 
-    for (const ep of episodes) {
+    for (const ep of hydratedEpisodes) {
       if (existingIds.has(ep.key)) continue;
       const bestLecteur =
         (languageFilter
@@ -443,12 +662,14 @@ export default function App() {
     }
 
     // Reconstitution hors-ligne autonome si le catalogue réseau n'est pas encore chargé
+    const sNum = item.seasonNumber || 1;
+    const eNum = item.episodeNumber || 1;
     const fallbackEp: GroupedEpisode = {
       key: item.id,
       titre_serie: item.title,
-      saison: item.seasonNumber || 1,
-      episode: item.episodeNumber || 1,
-      cle_tri: (item.seasonNumber || 1) * 10000 + (item.episodeNumber || 1),
+      saison: sNum,
+      episode: eNum,
+      cle_tri: `${String(sNum).padStart(3, '0')}|${String(eNum).padStart(4, '0')}`,
       episode_title: item.episodeTitle || item.title,
       synopsis: '',
       duration: 'Hors-ligne',
@@ -531,9 +752,15 @@ export default function App() {
           <HomeCatalog
             works={groupedWorks}
             searchQuery={searchQuery}
-            onSelectWork={(work) => setSelectedWork(work)}
+            onSelectWork={handleSelectWork}
             isConfigured={isConfigured}
             isLoading={isLoadingCatalog}
+            isLoadingMore={isLoadingMore}
+            hasMore={hasMoreWorks}
+            onLoadMore={handleLoadMoreWorks}
+            selectedCategory={selectedCategory}
+            onCategoryChange={setSelectedCategory}
+            connectionStatus={connectionStatus}
             error={catalogError}
             onOpenConfig={() => setIsConfigModalOpen(true)}
             onRetry={loadCatalog}
@@ -558,9 +785,11 @@ export default function App() {
         <DetailModal
           work={selectedWork}
           onClose={() => setSelectedWork(null)}
-          onSelectEpisode={(episode, seasonEpisodes) =>
-            setActiveEpisodeContext({ episode, seasonEpisodes, startPlaying: false })
-          }
+          onSelectEpisode={(episode, seasonEpisodes) => {
+            setActiveEpisodeContext({ episode, seasonEpisodes, startPlaying: false });
+            void ensureEpisodeLecteurs(selectedWork.id, episode);
+          }}
+          onLoadSeasonLecteurs={ensureSeasonLecteurs}
           onDownloadSeasonBatch={handleDownloadSeasonBatch}
           downloadedKeys={downloadedCompletedKeys}
         />
@@ -582,6 +811,7 @@ export default function App() {
               seasonEpisodes: seasonEps,
               startPlaying
             });
+            void ensureEpisodeLecteurs(selectedWork.id, nextEp);
           }}
           onClose={() => setActiveEpisodeContext(null)}
           onDownloadEpisode={handleDownloadEpisode}

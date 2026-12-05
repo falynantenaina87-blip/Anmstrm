@@ -10,13 +10,17 @@ export type LanguageCode = 'VF' | 'MULTI' | 'VFF' | 'VFQ' | 'VOSTFR' | 'VO' | 'I
  */
 export interface RawFilmRow {
   id: string | number;
+  media_type?: string | null;
+  type?: string | null;
   titre_serie?: string | null;
   titre?: string | null;
   original_title?: string | null;
-  type?: string | null;
   saison?: number | string | null;
   episode?: number | string | null;
-  cle_tri?: number | string | null;
+  code_episode?: string | null;
+  cle_tri?: string | number | null;
+  annee?: number | string | null;
+  slug?: string | null;
   langue?: string | null;
   poster_url?: string | null;
   backdrop_url?: string | null;
@@ -25,7 +29,10 @@ export interface RawFilmRow {
   rating?: number | string | null;
   genres?: string[] | string | null;
   duration?: string | null;
-  tmdb_id?: number | string | null;
+  tmdb_id?: string | number | null;
+  url_source?: string | null;
+  lastmod?: string | null;
+  date_ajout?: string | null;
   created_at?: string | null;
 }
 
@@ -36,10 +43,12 @@ export interface RawLecteurRow {
   id: string | number;
   film_id: string | number;
   nom_serveur?: string | null;
+  fournisseur?: string | null;
   url_iframe: string;
   langue?: string | null;
   statut?: string | null;
   qualite?: string | null;
+  date_verification?: string | null;
 }
 
 /**
@@ -49,6 +58,7 @@ export interface MergedLecteur {
   id: string;
   film_id: string;
   nom_serveur: string;
+  fournisseur?: string;
   url_iframe: string;
   langue: LanguageCode;
   statut: ServerStatus;
@@ -56,7 +66,7 @@ export interface MergedLecteur {
 }
 
 /**
- * Un épisode unique obtenu après regroupement par (titre_serie + saison + episode)
+ * Un épisode unique obtenu après regroupement par (media_type + titre_serie + saison + episode)
  * et fusion de tous les lecteurs de ses différentes fiches VF/VOSTFR.
  */
 export interface GroupedEpisode {
@@ -64,13 +74,15 @@ export interface GroupedEpisode {
   titre_serie: string;
   saison: number;
   episode: number;
-  cle_tri: number;
+  code_episode?: string;
+  cle_tri: string;
   episode_title: string;
   synopsis: string;
   duration: string;
   languages: LanguageCode[];
   lecteurs: MergedLecteur[];
   sourceFilmIds: string[];
+  lecteursLoaded?: boolean;
 }
 
 /**
@@ -85,6 +97,7 @@ export interface GroupedWork {
   backdrop_url: string;
   synopsis: string;
   release_year: number;
+  has_explicit_year?: boolean;
   rating: number;
   genres: string[];
   duration?: string;
@@ -92,6 +105,18 @@ export interface GroupedWork {
   seasons: number[];
   episodes: GroupedEpisode[];
   availableLanguages: LanguageCode[];
+}
+
+export type ServiceStatus = 'checking' | 'connected' | 'not_configured' | 'error';
+
+export interface ServiceCheckResult {
+  status: ServiceStatus;
+  detail: string;
+}
+
+export interface ConnectionStatus {
+  supabase: ServiceCheckResult;
+  tmdb: ServiceCheckResult;
 }
 
 export interface DownloadItem {

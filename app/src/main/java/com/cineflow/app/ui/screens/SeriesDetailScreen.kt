@@ -10,10 +10,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
+import com.cineflow.app.ui.icons.CineFlowIcons
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,10 +37,15 @@ fun SeriesDetailScreen(
     downloadedEpisodeKeys: Set<String>,
     onBack: () -> Unit,
     onSelectEpisode: (GroupedEpisode) -> Unit,
+    onSeasonSelected: (Int) -> Unit = {},
     onDownloadSeasonBatch: (season: Int, episodes: List<GroupedEpisode>) -> Unit
 ) {
     var selectedSeason by remember(work.id) {
         mutableIntStateOf(work.seasons.firstOrNull() ?: 1)
+    }
+
+    LaunchedEffect(work.id, selectedSeason) {
+        onSeasonSelected(selectedSeason)
     }
 
     val seasonEpisodes = remember(work, selectedSeason) {
@@ -125,6 +130,7 @@ fun SeriesDetailScreen(
                                 model = remember(work.posterUrl) {
                                     ImageRequest.Builder(ctx)
                                         .data(work.posterUrl)
+                                        .size(360, 540)
                                         .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36")
                                         .crossfade(true)
                                         .build()
@@ -263,7 +269,7 @@ fun SeriesDetailScreen(
                             border = ButtonDefaults.outlinedButtonBorder(enabled = true)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Download,
+                                imageVector = CineFlowIcons.Download,
                                 contentDescription = null,
                                 tint = Color(0xFFEF4444),
                                 modifier = Modifier.size(16.dp)
@@ -341,7 +347,7 @@ private fun EpisodeRowCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Ép. ${episode.episode}",
+                        text = episode.codeEpisode ?: "Ép. ${episode.episode}",
                         color = Color(0xFFEF4444),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
@@ -390,7 +396,7 @@ private fun EpisodeRowCard(
                     shape = CircleShape
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Download,
+                        imageVector = CineFlowIcons.Download,
                         contentDescription = "Téléchargé",
                         tint = Color(0xFF34D399),
                         modifier = Modifier

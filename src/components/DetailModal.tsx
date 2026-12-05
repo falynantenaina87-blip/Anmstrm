@@ -6,6 +6,7 @@ interface DetailModalProps {
   work: GroupedWork;
   onClose: () => void;
   onSelectEpisode: (episode: GroupedEpisode, seasonEpisodes: GroupedEpisode[]) => void;
+  onLoadSeasonLecteurs?: (work: GroupedWork, season: number, seasonEpisodes: GroupedEpisode[]) => void;
   onDownloadSeasonBatch: (work: GroupedWork, season: number, episodes: GroupedEpisode[]) => void;
   downloadedKeys: string[];
 }
@@ -14,6 +15,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   work,
   onClose,
   onSelectEpisode,
+  onLoadSeasonLecteurs,
   onDownloadSeasonBatch,
   downloadedKeys
 }) => {
@@ -24,6 +26,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   }, [work.id, work.seasons]);
 
   const seasonEpisodes = work.episodes.filter(ep => ep.saison === selectedSeason);
+
+  useEffect(() => {
+    if (!onLoadSeasonLecteurs || seasonEpisodes.length === 0) return;
+    const needsLoad = seasonEpisodes.some(ep => !ep.lecteursLoaded && ep.sourceFilmIds.length > 0);
+    if (needsLoad) {
+      onLoadSeasonLecteurs(work, selectedSeason, seasonEpisodes);
+    }
+  }, [work.id, selectedSeason, seasonEpisodes.length]);
   const allSeasonDownloaded = seasonEpisodes.length > 0 && seasonEpisodes.every(ep => downloadedKeys.includes(ep.key));
 
   return (
@@ -189,7 +199,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   <div className="space-y-1.5 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-bold text-red-500 bg-red-950/60 px-2.5 py-0.5 rounded-md border border-red-900/50">
-                        {work.type === 'film' ? 'Complet' : `Ép. ${ep.episode}`}
+                        {work.type === 'film' ? 'Complet' : ep.code_episode || `Ép. ${ep.episode}`}
                       </span>
                       <h4 className="font-bold text-white text-sm md:text-base">
                         {ep.episode_title}
@@ -220,9 +230,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                           </span>
                         ))}
                       </div>
-                      <span className="text-xs text-zinc-500">
-                        ({activeCount} {activeCount > 1 ? 'sources prêtes' : 'source prête'})
-                      </span>
+                      {(ep.lecteursLoaded || activeCount > 0) && (
+                        <span className="text-xs text-zinc-500">
+                          ({activeCount} {activeCount > 1 ? 'sources prêtes' : 'source prête'})
+                        </span>
+                      )}
                     </div>
                   </div>
 

@@ -23,7 +23,9 @@ val keystoreProperties = Properties().apply {
 }
 
 fun readConfigLiteral(key: String): String {
-    val raw = (localProperties.getProperty(key) ?: System.getenv(key) ?: "").trim()
+    val propVal = localProperties.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
+    val envVal = System.getenv(key)?.trim()?.takeIf { it.isNotEmpty() }
+    val raw = propVal ?: envVal ?: ""
     val escaped = raw.replace("\\", "\\\\").replace("\"", "\\\"")
     return "\"$escaped\""
 }
@@ -67,6 +69,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -97,14 +100,12 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)
     implementation(libs.androidx.material3)
-    implementation(libs.androidx.material.icons.extended)
-    implementation(libs.androidx.navigation.compose)
+    implementation(libs.androidx.material.icons.core)
 
     implementation(platform(libs.supabase.bom))
     implementation(libs.supabase.kt)
     implementation(libs.supabase.postgrest)
     implementation(libs.ktor.client.android)
-    implementation(libs.ktor.client.cio)
     implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.androidx.room.runtime)
