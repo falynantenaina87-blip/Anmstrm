@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -27,7 +28,9 @@ import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
 import com.cineflow.app.extractor.StreamResult
 import com.cineflow.app.extractor.WebViewStreamExtractor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -45,13 +48,14 @@ class DownloadWorker(
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    private fun createForegroundInfo(title: String): ForegroundInfo {
+    private fun createForegroundInfo(title: String, detailText: String = "Détection du flux vidéo…"): ForegroundInfo {
         CineFlowDownloadService.ensureNotificationChannel(applicationContext)
         val notification = NotificationCompat.Builder(applicationContext, CineFlowDownloadService.CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("CineFlow")
-            .setContentText("Préparation de $title…")
+            .setContentTitle(title.ifBlank { "CineFlow" })
+            .setContentText(detailText)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
 
@@ -185,69 +189,31 @@ class DownloadWorker(
             return Result.success()
         }
 
-        runCatching { setForeground(createForegroundInfo(entity.title)) }
+        runCatching { setForeground(createForegroundInfo(entity.title, "Détection du flux vidéo…")) }
         CineFlowDownloadService.ensureNotificationChannel(applicationContext)
 
-        // 1. Vérifier si Media3 DownloadManager possède déjà un téléchargement partiel valide
+        val preservedProgress = entity.progress.coerceIn(0, 99)
+
+        // 1. Vérifier si Media3 DownloadManager possède déjà un téléchargement complet ou en reprise
         val existingDl = CineFlowDownloadService.getExistingDownload(applicationContext, episodeKey)
-        if (existingDl != null) {
-            when (existingDl.state) {
-                Download.STATE_COMPLETED -> {
-                    dao.updateProgressAndSize(
-                        id = episodeKey,
-                        status = DownloadStatus.COMPLETED.name,
-                        progress = 100,
-                        fileSize = CineFlowDownloadService.formatFileSize(existingDl.bytesDownloaded)
-                    )
-                    return Result.success()
-                }
-                Download.STATE_DOWNLOADING -> {
-                    dao.updateStatusKeepProgress(episodeKey, DownloadStatus.DOWNLOADING.name)
-                    return Result.success()
-                }
-                Download.STATE_STOPPED -> {
-                    if (entity.streamUrl.isNotBlank() && isStreamUrlStillReachable(
-                            url = entity.streamUrl,
-                            referer = entity.referer,
-                            userAgent = entity.userAgent,
-                            origin = entity.origin,
-                            cookie = entity.cookie
-                        )
-                    ) {
-                        CineFlowDownloadService.registerHeadersForUrl(
-                            url = entity.streamUrl,
-                            referer = entity.referer,
-                            userAgent = entity.userAgent,
-                            origin = entity.origin,
-                            cookie = entity.cookie
-                        )
-                        dao.updateStatusKeepProgress(episodeKey, DownloadStatus.DOWNLOADING.name)
-                        runCatching {
-                            DownloadService.sendSetStopReason(
-                                applicationContext, CineFlowDownloadService::class.java, episodeKey, 0, true
-                            )
-                        }.onFailure {
-                            runCatching {
-                                DownloadService.sendSetStopReason(
-                                    applicationContext, CineFlowDownloadService::class.java, episodeKey, 0, false
-                                )
-                            }
-                        }
-                        return Result.success()
-                    }
-                }
-                else -> Unit
-            }
+        if (existingDl != null && existingDl.state == Download.STATE_COMPLETED) {
+            dao.updateProgressAndSize(
+                id = episodeKey,
+                status = DownloadStatus.COMPLETED.name,
+                progress = 100,
+                fileSize = CineFlowDownloadService.formatFileSize(existingDl.bytesDownloaded)
+            )
+            DownloadQueueManager.schedulePendingWork(applicationContext)
+            return Result.success()
         }
 
-        val preservedProgress = entity.progress.coerceIn(0, 99)
-        dao.updateProgress(episodeKey, DownloadStatus.DOWNLOADING.name, maxOf(preservedProgress, 2))
+        // Passer honnêtement à l'état DETECTING sans jamais inventer 2% ou 5%
+        dao.updateProgress(episodeKey, DownloadStatus.DETECTING.name, preservedProgress)
 
         return try {
             val targetQuality = DownloadQuality.fromLabel(entity.targetQuality)
             var resolvedStream: StreamResult? = null
 
-            // Réutiliser l'URL déjà extraite si elle répond toujours (évite de tout ré-extraire)
             if (entity.streamUrl.isNotBlank() && isStreamUrlStillReachable(
                     url = entity.streamUrl,
                     referer = entity.referer,
@@ -308,13 +274,13 @@ class DownloadWorker(
                     episode = pseudoEpisode,
                     primaryLecteur = primaryLecteur,
                     targetQuality = targetQuality,
-                    timeoutPerServerMs = 14_000L,
-                    maxCandidates = 6
+                    timeoutPerServerMs = 10_000L,
+                    maxCandidates = 4
                 )
             }
 
             val extracted = resolvedStream ?: run {
-                if (runAttemptCount < 2) {
+                if (runAttemptCount < 1) {
                     dao.updateStatusKeepProgress(episodeKey, DownloadStatus.QUEUED.name)
                     return Result.retry()
                 }
@@ -324,6 +290,7 @@ class DownloadWorker(
                     progress = preservedProgress,
                     errorMessage = "Impossible d'extraire ce flux vidéo (réessayez un autre serveur)"
                 )
+                DownloadQueueManager.schedulePendingWork(applicationContext)
                 return Result.failure()
             }
 
@@ -337,6 +304,7 @@ class DownloadWorker(
                     progress = preservedProgress,
                     errorMessage = "URL de flux invalide"
                 )
+                DownloadQueueManager.schedulePendingWork(applicationContext)
                 return Result.failure()
             }
 
@@ -345,7 +313,8 @@ class DownloadWorker(
                 referer = extracted.referer,
                 userAgent = extracted.userAgent,
                 origin = extracted.origin,
-                cookie = extracted.cookie
+                cookie = extracted.cookie,
+                episodeKey = episodeKey
             )
 
             val downloadRequest = buildQualityAwareDownloadRequest(
@@ -354,10 +323,11 @@ class DownloadWorker(
                 targetQuality = targetQuality
             )
 
+            // Rester à 0% (ou progression réelle déjà enregistrée) jusqu'à ce que des octets réels arrivent
             dao.updateDownloadState(
                 id = episodeKey,
                 status = DownloadStatus.DOWNLOADING.name,
-                progress = maxOf(preservedProgress, 5),
+                progress = preservedProgress,
                 streamUrl = cleanStreamUrl,
                 localPath = cleanStreamUrl,
                 referer = extracted.referer,
@@ -366,31 +336,146 @@ class DownloadWorker(
                 cookie = extracted.cookie
             )
 
-            val serviceSent = runCatching {
-                DownloadService.sendAddDownload(
+            runCatching {
+                setForeground(createForegroundInfo(entity.title, "Connexion au flux (0%)…"))
+            }
+
+            val manager = CineFlowDownloadService.getDownloadManager(applicationContext)
+            manager.addDownload(downloadRequest)
+            manager.resumeDownloads()
+
+            // Démarrer également le service Media3 si possible pour notification système
+            runCatching {
+                DownloadService.sendStartDownloads(
                     applicationContext,
                     CineFlowDownloadService::class.java,
-                    downloadRequest,
-                    true
-                )
-            }.recoverCatching {
-                DownloadService.sendAddDownload(
-                    applicationContext,
-                    CineFlowDownloadService::class.java,
-                    downloadRequest,
                     false
                 )
-            }.isSuccess
-
-            if (!serviceSent) {
-                val manager = CineFlowDownloadService.getDownloadManager(applicationContext)
-                manager.addDownload(downloadRequest)
-                manager.resumeDownloads()
             }
+
+            // Boucle de supervision directe : maintient le worker DATA_SYNC actif tant que le fichier télécharge,
+            // empêche le gel à 0%/2% en arrière-plan et remonte les erreurs réelles rapidement.
+            val startedAt = System.currentTimeMillis()
+            var lastBytes = 0L
+            var lastBytesAt = startedAt
+            var lastReportedPct = preservedProgress
+            var lastReportedBytes = 0L
+
+            while (!isStopped) {
+                delay(800L)
+
+                val dbRow = dao.getDownloadById(episodeKey) ?: return Result.success()
+                if (dbRow.status == DownloadStatus.PAUSED.name) {
+                    return Result.success()
+                }
+                if (dbRow.status == DownloadStatus.COMPLETED.name) {
+                    DownloadQueueManager.schedulePendingWork(applicationContext)
+                    return Result.success()
+                }
+
+                val snap = CineFlowDownloadService.getLiveDownloadSnapshot(applicationContext, episodeKey)
+                if (snap == null) {
+                    if (System.currentTimeMillis() - startedAt > 20_000L) {
+                        dao.updateError(
+                            id = episodeKey,
+                            status = DownloadStatus.ERROR.name,
+                            progress = lastReportedPct,
+                            errorMessage = "Téléchargement non démarré par le moteur vidéo"
+                        )
+                        DownloadQueueManager.schedulePendingWork(applicationContext)
+                        return Result.failure()
+                    }
+                    continue
+                }
+
+                when (snap.state) {
+                    Download.STATE_COMPLETED -> {
+                        dao.updateProgressAndSize(
+                            id = episodeKey,
+                            status = DownloadStatus.COMPLETED.name,
+                            progress = 100,
+                            fileSize = CineFlowDownloadService.formatFileSize(snap.bytesDownloaded)
+                        )
+                        DownloadQueueManager.schedulePendingWork(applicationContext)
+                        return Result.success()
+                    }
+                    Download.STATE_FAILED -> {
+                        dao.updateError(
+                            id = episodeKey,
+                            status = DownloadStatus.ERROR.name,
+                            progress = lastReportedPct,
+                            errorMessage = "Échec du transfert vidéo (code ${snap.failureReason})"
+                        )
+                        DownloadQueueManager.schedulePendingWork(applicationContext)
+                        return Result.failure()
+                    }
+                    Download.STATE_STOPPED -> {
+                        dao.updateStatusKeepProgress(episodeKey, DownloadStatus.PAUSED.name)
+                        return Result.success()
+                    }
+                    else -> {
+                        val bytes = snap.bytesDownloaded
+                        if (bytes > lastBytes) {
+                            lastBytes = bytes
+                            lastBytesAt = System.currentTimeMillis()
+                        }
+
+                        val now = System.currentTimeMillis()
+                        if (bytes == 0L && now - startedAt > 45_000L) {
+                            runCatching { manager.removeDownload(episodeKey) }
+                            dao.updateError(
+                                id = episodeKey,
+                                status = DownloadStatus.ERROR.name,
+                                progress = 0,
+                                errorMessage = "Le serveur vidéo ne répond pas (0 octet reçu)"
+                            )
+                            DownloadQueueManager.schedulePendingWork(applicationContext)
+                            return Result.failure()
+                        }
+
+                        if (bytes > 0L && now - lastBytesAt > 60_000L) {
+                            dao.updateError(
+                                id = episodeKey,
+                                status = DownloadStatus.ERROR.name,
+                                progress = lastReportedPct,
+                                errorMessage = "Flux interrompu (délai dépassé)"
+                            )
+                            DownloadQueueManager.schedulePendingWork(applicationContext)
+                            return Result.retry()
+                        }
+
+                        val pct = when {
+                            bytes <= 0L -> 0
+                            snap.percentDownloaded != C.PERCENTAGE_UNSET.toFloat() && snap.percentDownloaded >= 0f ->
+                                snap.percentDownloaded.toInt().coerceIn(0, 99)
+                            snap.contentLength > 0L ->
+                                ((bytes * 100L) / snap.contentLength).toInt().coerceIn(0, 99)
+                            else -> 0
+                        }
+
+                        if (pct != lastReportedPct || (bytes > 0L && bytes - lastReportedBytes >= 262_144L)) {
+                            lastReportedPct = pct
+                            lastReportedBytes = bytes
+                            val sizeLabel = CineFlowDownloadService.formatFileSize(
+                                if (snap.contentLength > 0L) snap.contentLength else bytes
+                            )
+                            dao.updateProgressAndSize(
+                                id = episodeKey,
+                                status = DownloadStatus.DOWNLOADING.name,
+                                progress = pct,
+                                fileSize = sizeLabel
+                            )
+                            val notifLabel = if (pct > 0) "Téléchargement $pct%" else "Téléchargement… $sizeLabel"
+                            runCatching { setForeground(createForegroundInfo(entity.title, notifLabel)) }
+                        }
+                    }
+                }
+            }
+
             Result.success()
         } catch (t: Throwable) {
-            if (t is kotlinx.coroutines.CancellationException) throw t
-            if (runAttemptCount < 2) {
+            if (t is CancellationException) throw t
+            if (runAttemptCount < 1) {
                 runCatching { dao.updateStatusKeepProgress(episodeKey, DownloadStatus.QUEUED.name) }
                 Result.retry()
             } else {
@@ -401,6 +486,7 @@ class DownloadWorker(
                         progress = preservedProgress,
                         errorMessage = t.localizedMessage ?: "Erreur lors du téléchargement"
                     )
+                    DownloadQueueManager.schedulePendingWork(applicationContext)
                 }
                 Result.failure()
             }

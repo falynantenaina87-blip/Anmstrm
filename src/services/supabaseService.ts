@@ -7,28 +7,16 @@ import {
 } from '../types';
 import {
   groupSupabaseCatalog,
+  mergeGroupedWorks,
   cleanTitleForSearch,
   buildTitleSearchCandidates
 } from '../utils/catalogLogic';
+import { sortWorksAtoZ, stripVisualAssetsForHome } from '../utils/catalogCache';
 
 const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p';
 
-const MAX_METADATA_CACHE_ENTRIES = 500;
-const metadataCache = new Map<
-  string,
-  { poster_url: string; backdrop_url: string; synopsis: string; tmdb_id?: number } | null
->();
-
-function setBoundedMetadataCache(
-  key: string,
-  value: { poster_url: string; backdrop_url: string; synopsis: string; tmdb_id?: number } | null
-) {
-  if (metadataCache.size >= MAX_METADATA_CACHE_ENTRIES && !metadataCache.has(key)) {
-    const oldestKey = metadataCache.keys().next().value;
-    if (oldestKey !== undefined) metadataCache.delete(oldestKey);
-  }
-  metadataCache.set(key, value);
-}
+const LIGHTWEIGHT_FILM_FIELDS =
+  'id,media_type,titre,titre_serie,saison,episode,code_episode,annee,cle_tri,tmdb_id,slug';
 
 function normalizeSupabaseUrl(rawUrl: string): string {
   return rawUrl.trim().replace(/\/+$/, '');
@@ -243,27 +231,14 @@ async function fetchAniListMetadata(
   }
 }
 
-export async function enrichSingleWorkMetadata(
+/**
+ * Récupère l'affiche TMDB (ou repli AniList) uniquement pour la série actuellement ouverte en détail.
+ * Ne met rien en cache global et ne touche pas au catalogue d'accueil.
+ */
+export async function fetchSingleWorkTmdbPoster(
   work: GroupedWork,
-  tmdbApiKey?: string,
-  skipExternalMetadata = false
+  tmdbApiKey?: string
 ): Promise<GroupedWork> {
-  if (skipExternalMetadata || (work.poster_url && work.backdrop_url && work.synopsis)) {
-    return work;
-  }
-
-  if (metadataCache.has(work.id)) {
-    const cached = metadataCache.get(work.id);
-    if (!cached) return work;
-    return {
-      ...work,
-      poster_url: work.poster_url || cached.poster_url,
-      backdrop_url: work.backdrop_url || cached.backdrop_url || cached.poster_url,
-      synopsis: work.synopsis || cached.synopsis,
-      tmdb_id: work.tmdb_id || cached.tmdb_id
-    };
-  }
-
   const cleanTmdbKey = (tmdbApiKey || '').trim();
   let poster = work.poster_url;
   let backdrop = work.backdrop_url;
@@ -289,45 +264,14 @@ export async function enrichSingleWorkMetadata(
     }
   }
 
-  const meta =
-    poster || backdrop || synopsis
-      ? { poster_url: poster, backdrop_url: backdrop || poster, synopsis, tmdb_id: tmdbId }
-      : null;
-  setBoundedMetadataCache(work.id, meta);
-
-  if (!meta) return work;
+  if (!poster && !backdrop && !synopsis) return work;
   return {
     ...work,
-    poster_url: meta.poster_url,
-    backdrop_url: meta.backdrop_url,
-    synopsis: meta.synopsis,
-    tmdb_id: meta.tmdb_id
+    poster_url: poster,
+    backdrop_url: backdrop || poster,
+    synopsis,
+    tmdb_id: tmdbId
   };
-}
-
-export async function enrichWorksBatch(
-  works: GroupedWork[],
-  tmdbApiKey?: string,
-  maxItems = 24,
-  skipExternalMetadata = false
-): Promise<GroupedWork[]> {
-  if (skipExternalMetadata) return works;
-  const cleanKey = (tmdbApiKey || '').trim();
-  const slice = works.slice(0, maxItems);
-  const concurrency = 4;
-  const enrichedMap = new Map<string, GroupedWork>();
-
-  for (let i = 0; i < slice.length; i += concurrency) {
-    const chunk = slice.slice(i, i + concurrency);
-    const resolved = await Promise.all(
-      chunk.map(w => enrichSingleWorkMetadata(w, cleanKey, skipExternalMetadata))
-    );
-    for (const item of resolved) {
-      enrichedMap.set(item.id, item);
-    }
-  }
-
-  return works.map(w => enrichedMap.get(w.id) || w);
 }
 
 export interface CatalogPageResult {
@@ -344,16 +288,77 @@ export interface BalancedCatalogResult {
 }
 
 /**
- * Charge une tranche par media_type triée par `cle_tri ASC` (sans jamais charger `lecteurs` au démarrage).
+ * Synchronise tous les titres disponibles de A jusqu'à Z depuis Supabase (zéro affiche TMDB).
+ * Utilise en priorité la vue `catalogue_series` (1 ligne par titre), sinon `films` paginé.
+ */
+export async function fetchFullCatalogAtoZ(
+  supabaseUrl: string,
+  supabaseAnonKey: string,
+  onProgress?: (loadedTitles: number) => void
+): Promise<GroupedWork[]> {
+  const baseUrl = normalizeSupabaseUrl(supabaseUrl);
+  const anonKey = supabaseAnonKey.trim();
+  if (!baseUrl || !anonKey) {
+    throw new Error('Veuillez configurer l’URL Supabase et la clé publique anon.');
+  }
+
+  let accumulated: GroupedWork[] = [];
+  const pageSize = 1000;
+  let usedView = false;
+
+  // 1. Tenter d'abord la vue optimisée `catalogue_series` (1 ligne par œuvre)
+  for (let page = 0; page < 50; page++) {
+    const offset = page * pageSize;
+    const viewRes = await fetch(
+      `${baseUrl}/rest/v1/catalogue_series?select=*&order=titre_serie.asc.nullslast,titre.asc&offset=${offset}&limit=${pageSize}`,
+      { headers: buildSupabaseHeaders(anonKey) }
+    );
+    if (!viewRes.ok) break;
+    const rows = (await viewRes.json()) as RawFilmRow[];
+    if (page === 0 && rows.length === 0) break;
+    usedView = true;
+    const grouped = groupSupabaseCatalog(rows, []).map(stripVisualAssetsForHome);
+    accumulated = mergeGroupedWorks(accumulated, grouped);
+    onProgress?.(accumulated.length);
+    if (rows.length < pageSize) break;
+  }
+
+  // 2. Repli sur `films` (colonnes légères uniquement, trié A–Z) si `catalogue_series` n'existe pas
+  if (!usedView) {
+    for (let page = 0; page < 60; page++) {
+      const offset = page * pageSize;
+      const res = await fetch(
+        `${baseUrl}/rest/v1/films?select=${LIGHTWEIGHT_FILM_FIELDS}&order=titre_serie.asc.nullslast,titre.asc,cle_tri.asc&offset=${offset}&limit=${pageSize}`,
+        { headers: buildSupabaseHeaders(anonKey) }
+      );
+      if (!res.ok) {
+        if (page === 0) {
+          throw new Error(`Erreur Supabase (films) : HTTP ${res.status}`);
+        }
+        break;
+      }
+      const rows = (await res.json()) as RawFilmRow[];
+      if (rows.length === 0) break;
+      const grouped = groupSupabaseCatalog(rows, []).map(stripVisualAssetsForHome);
+      accumulated = mergeGroupedWorks(accumulated, grouped);
+      onProgress?.(accumulated.length);
+      if (rows.length < pageSize) break;
+    }
+  }
+
+  return sortWorksAtoZ(accumulated.map(stripVisualAssetsForHome));
+}
+
+/**
+ * Charge une tranche par media_type sans affiches TMDB.
  */
 export async function fetchSupabaseCatalogByType(
   supabaseUrl: string,
   supabaseAnonKey: string,
   mediaType: 'film' | 'serie' | 'anime',
-  tmdbApiKey?: string,
+  _tmdbApiKey?: string,
   offset = 0,
-  pageSize = 400,
-  skipExternalMetadata = false
+  pageSize = 400
 ): Promise<CatalogPageResult> {
   const baseUrl = normalizeSupabaseUrl(supabaseUrl);
   const anonKey = supabaseAnonKey.trim();
@@ -363,7 +368,7 @@ export async function fetchSupabaseCatalogByType(
   }
 
   const res = await fetch(
-    `${baseUrl}/rest/v1/films?select=*&media_type=eq.${mediaType}&order=cle_tri.asc&offset=${offset}&limit=${pageSize}`,
+    `${baseUrl}/rest/v1/films?select=${LIGHTWEIGHT_FILM_FIELDS}&media_type=eq.${mediaType}&order=titre_serie.asc.nullslast,titre.asc&offset=${offset}&limit=${pageSize}`,
     {
       headers: buildSupabaseHeaders(anonKey, { Prefer: 'count=estimated' })
     }
@@ -375,100 +380,10 @@ export async function fetchSupabaseCatalogByType(
 
   const totalEstimate = parseContentRangeTotal(res.headers.get('content-range'));
   const filmRows = (await res.json()) as RawFilmRow[];
-  const grouped = groupSupabaseCatalog(filmRows, []);
-  const enriched = await enrichWorksBatch(grouped, tmdbApiKey, 12, skipExternalMetadata);
+  const grouped = groupSupabaseCatalog(filmRows, []).map(stripVisualAssetsForHome);
 
   return {
-    works: enriched,
-    hasMore: filmRows.length >= pageSize,
-    nextOffset: offset + filmRows.length,
-    totalEstimate
-  };
-}
-
-/**
- * Charge un catalogue initial équilibré entre Films, Séries et Animés (car `cle_tri` trie `1_film|...` en premier).
- */
-export async function fetchBalancedCatalog(
-  supabaseUrl: string,
-  supabaseAnonKey: string,
-  tmdbApiKey?: string,
-  perTypeLimit = 400,
-  skipExternalMetadata = false
-): Promise<BalancedCatalogResult> {
-  const types: Array<'film' | 'serie' | 'anime'> = ['film', 'serie', 'anime'];
-  const pages = await Promise.all(
-    types.map(t =>
-      fetchSupabaseCatalogByType(
-        supabaseUrl,
-        supabaseAnonKey,
-        t,
-        tmdbApiKey,
-        0,
-        perTypeLimit,
-        skipExternalMetadata
-      )
-    )
-  );
-
-  const combinedWorks: GroupedWork[] = [];
-  const maxLen = Math.max(...pages.map(p => p.works.length), 0);
-  for (let i = 0; i < maxLen; i++) {
-    for (const p of pages) {
-      if (i < p.works.length) {
-        combinedWorks.push(p.works[i]);
-      }
-    }
-  }
-
-  return {
-    works: combinedWorks,
-    offsetsByType: {
-      film: pages[0].nextOffset,
-      serie: pages[1].nextOffset,
-      anime: pages[2].nextOffset
-    },
-    hasMoreByType: {
-      film: pages[0].hasMore,
-      serie: pages[1].hasMore,
-      anime: pages[2].hasMore
-    }
-  };
-}
-
-export async function fetchSupabaseCatalogPage(
-  supabaseUrl: string,
-  supabaseAnonKey: string,
-  tmdbApiKey?: string,
-  offset = 0,
-  pageSize = 1000,
-  skipExternalMetadata = false
-): Promise<CatalogPageResult> {
-  const baseUrl = normalizeSupabaseUrl(supabaseUrl);
-  const anonKey = supabaseAnonKey.trim();
-
-  if (!baseUrl || !anonKey) {
-    throw new Error('Veuillez configurer l’URL Supabase et la clé publique anon.');
-  }
-
-  const res = await fetch(
-    `${baseUrl}/rest/v1/films?select=*&order=cle_tri.asc&offset=${offset}&limit=${pageSize}`,
-    {
-      headers: buildSupabaseHeaders(anonKey, { Prefer: 'count=estimated' })
-    }
-  );
-
-  if (!res.ok) {
-    throw new Error(`Erreur Supabase (films) : HTTP ${res.status}`);
-  }
-
-  const totalEstimate = parseContentRangeTotal(res.headers.get('content-range'));
-  const filmRows = (await res.json()) as RawFilmRow[];
-  const grouped = groupSupabaseCatalog(filmRows, []);
-  const enriched = await enrichWorksBatch(grouped, tmdbApiKey, 24, skipExternalMetadata);
-
-  return {
-    works: enriched,
+    works: sortWorksAtoZ(grouped),
     hasMore: filmRows.length >= pageSize,
     nextOffset: offset + filmRows.length,
     totalEstimate
@@ -478,9 +393,7 @@ export async function fetchSupabaseCatalogPage(
 export async function searchRemoteCatalog(
   supabaseUrl: string,
   supabaseAnonKey: string,
-  query: string,
-  tmdbApiKey?: string,
-  skipExternalMetadata = false
+  query: string
 ): Promise<GroupedWork[]> {
   const baseUrl = normalizeSupabaseUrl(supabaseUrl);
   const anonKey = supabaseAnonKey.trim();
@@ -491,7 +404,7 @@ export async function searchRemoteCatalog(
   const orExpr = encodeURIComponent(`(titre_serie.ilike.${pattern},titre.ilike.${pattern})`);
 
   const res = await fetch(
-    `${baseUrl}/rest/v1/films?select=*&or=${orExpr}&order=cle_tri.asc&limit=400`,
+    `${baseUrl}/rest/v1/films?select=${LIGHTWEIGHT_FILM_FIELDS}&or=${orExpr}&order=titre_serie.asc.nullslast,titre.asc&limit=400`,
     {
       headers: buildSupabaseHeaders(anonKey)
     }
@@ -499,16 +412,17 @@ export async function searchRemoteCatalog(
   if (!res.ok) return [];
 
   const rows = (await res.json()) as RawFilmRow[];
-  const grouped = groupSupabaseCatalog(rows, []);
-  return enrichWorksBatch(grouped, tmdbApiKey, 18, skipExternalMetadata);
+  return sortWorksAtoZ(groupSupabaseCatalog(rows, []).map(stripVisualAssetsForHome));
 }
 
-export async function hydrateWorkFromSupabase(
+/**
+ * Charge les épisodes + les 30 premiers lecteurs d'une série depuis Supabase (sans affiches TMDB)
+ * pour mise en cache locale définitive des épisodes et de leur nombre.
+ */
+export async function hydrateWorkEpisodesOnly(
   supabaseUrl: string,
   supabaseAnonKey: string,
-  work: GroupedWork,
-  tmdbApiKey?: string,
-  skipExternalMetadata = false
+  work: GroupedWork
 ): Promise<GroupedWork> {
   const baseUrl = normalizeSupabaseUrl(supabaseUrl);
   const anonKey = supabaseAnonKey.trim();
@@ -529,7 +443,6 @@ export async function hydrateWorkFromSupabase(
       }
     }
   } else {
-    // Requête exacte par titre_serie + media_type ordonnée par cle_tri ASC (avec pagination si >1000 épisodes)
     const encodedTitle = encodeURIComponent(work.titre_serie);
     for (let page = 0; page < 5; page++) {
       const offset = page * 1000;
@@ -558,23 +471,21 @@ export async function hydrateWorkFromSupabase(
     }
   }
 
-  let baseWork = work;
+  let baseWork: GroupedWork = stripVisualAssetsForHome(work);
   if (rows.length > 0) {
     const matching = groupSupabaseCatalog(rows, []).find(
       w => w.id === work.id || w.titre_serie.toLowerCase() === work.titre_serie.toLowerCase()
     );
     if (matching) {
-      baseWork = {
+      baseWork = stripVisualAssetsForHome({
         ...matching,
-        poster_url: matching.poster_url || work.poster_url,
-        backdrop_url: matching.backdrop_url || work.backdrop_url,
         synopsis: matching.synopsis || work.synopsis,
-        tmdb_id: matching.tmdb_id ?? work.tmdb_id
-      };
+        tmdb_id: matching.tmdb_id ?? work.tmdb_id,
+        episodesCached: true
+      });
     }
   }
 
-  // Précharger au maximum les 30 premiers épisodes de la saison 1 pour éviter de surcharger le réseau/RAM sur les animés de 500–1000+ épisodes
   const firstSeason = baseWork.seasons[0] || 1;
   const firstSeasonHead = baseWork.episodes
     .filter(ep => ep.saison === firstSeason)
@@ -594,22 +505,24 @@ export async function hydrateWorkFromSupabase(
       w => w.id === baseWork.id || w.titre_serie.toLowerCase() === baseWork.titre_serie.toLowerCase()
     );
     if (regrouped) {
-      baseWork = {
+      baseWork = stripVisualAssetsForHome({
         ...regrouped,
-        poster_url: regrouped.poster_url || baseWork.poster_url,
-        backdrop_url: regrouped.backdrop_url || baseWork.backdrop_url,
         synopsis: regrouped.synopsis || baseWork.synopsis,
         tmdb_id: regrouped.tmdb_id ?? baseWork.tmdb_id,
+        episodesCached: true,
         episodes: regrouped.episodes.map(ep =>
           preloadedEpisodeKeys.has(ep.key)
             ? { ...ep, lecteursLoaded: true }
             : { ...ep, lecteursLoaded: false }
         )
-      };
+      });
     }
   }
 
-  return enrichSingleWorkMetadata(baseWork, tmdbApiKey, skipExternalMetadata);
+  return {
+    ...baseWork,
+    episodesCached: true
+  };
 }
 
 export async function fetchLecteursForFilmIds(

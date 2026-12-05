@@ -10,8 +10,6 @@ interface SupabaseConfigModalProps {
   setSupabaseKey: (key: string) => void;
   tmdbApiKey: string;
   setTmdbApiKey: (key: string) => void;
-  skipExternalMetadata: boolean;
-  setSkipExternalMetadata: (skip: boolean) => void;
 }
 
 export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
@@ -22,14 +20,11 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
   supabaseKey,
   setSupabaseKey,
   tmdbApiKey,
-  setTmdbApiKey,
-  skipExternalMetadata,
-  setSkipExternalMetadata
+  setTmdbApiKey
 }) => {
   const [draftUrl, setDraftUrl] = useState(supabaseUrl);
   const [draftKey, setDraftKey] = useState(supabaseKey);
   const [draftTmdbKey, setDraftTmdbKey] = useState(tmdbApiKey);
-  const [draftSkipMeta, setDraftSkipMeta] = useState(skipExternalMetadata);
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
@@ -37,10 +32,9 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
       setDraftUrl(supabaseUrl);
       setDraftKey(supabaseKey);
       setDraftTmdbKey(tmdbApiKey);
-      setDraftSkipMeta(skipExternalMetadata);
       setSaved(false);
     }
-  }, [isOpen, supabaseUrl, supabaseKey, tmdbApiKey, skipExternalMetadata]);
+  }, [isOpen, supabaseUrl, supabaseKey, tmdbApiKey]);
 
   if (!isOpen) return null;
 
@@ -49,7 +43,6 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
     setSupabaseUrl(draftUrl.trim());
     setSupabaseKey(draftKey.trim());
     setTmdbApiKey(draftTmdbKey.trim());
-    setSkipExternalMetadata(draftSkipMeta);
     setSaved(true);
     setTimeout(() => {
       setSaved(false);
@@ -76,7 +69,7 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
           </div>
           <div>
             <h3 className="text-xl font-bold text-white">Connexion Supabase & Catalogue</h3>
-            <p className="text-xs text-zinc-400">Configuration des tables `films` / `lecteurs` et métadonnées</p>
+            <p className="text-xs text-zinc-400">Configuration des tables `films` / `lecteurs` et clé TMDB fiche détail</p>
           </div>
         </div>
 
@@ -107,42 +100,25 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
             />
           </div>
 
-          <label className="flex items-start gap-3 p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800 cursor-pointer hover:border-zinc-700">
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-zinc-300 uppercase tracking-wider flex items-center gap-1.5">
+              <Film className="w-3.5 h-3.5 text-sky-400" /> Clé API TMDB (Fiche série uniquement)
+            </label>
             <input
-              type="checkbox"
-              checked={draftSkipMeta}
-              onChange={(e) => setDraftSkipMeta(e.target.checked)}
-              className="mt-0.5 h-4 w-4 accent-red-600 rounded"
+              type="password"
+              value={draftTmdbKey}
+              onChange={(e) => setDraftTmdbKey(e.target.value)}
+              placeholder="Clé API v3 ou Token v4 TMDB (chargée uniquement à l’ouverture d’une fiche)"
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-2.5 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-red-500 font-mono"
             />
-            <div className="text-xs space-y-0.5">
-              <div className="font-bold text-white">Mode léger sans TMDB / AniList</div>
-              <p className="text-zinc-400">
-                Désactive les appels externes et le chargement lourd d&apos;affiches TMDB/AniList. Recommandé pour parcourir de grandes listes d&apos;animés sans ralentissement.
-              </p>
-            </div>
-          </label>
-
-          {!draftSkipMeta && (
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-zinc-300 uppercase tracking-wider flex items-center gap-1.5">
-                <Film className="w-3.5 h-3.5 text-sky-400" /> Clé API TMDB (Optionnelle)
-              </label>
-              <input
-                type="password"
-                value={draftTmdbKey}
-                onChange={(e) => setDraftTmdbKey(e.target.value)}
-                placeholder="Clé API v3 ou Token v4 TMDB (affiches & synopsis)"
-                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-2.5 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-red-500 font-mono"
-              />
-            </div>
-          )}
+          </div>
 
           <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-4 text-xs text-zinc-400 space-y-2">
             <div className="flex items-center gap-1.5 text-emerald-400 font-semibold">
-              <ShieldCheck className="w-4 h-4" /> Sécurité RLS & Catalogue Direct
+              <ShieldCheck className="w-4 h-4" /> Sécurité RLS & Cache Local A–Z
             </div>
             <p>
-              Les fiches et lecteurs proviennent uniquement de vos tables Supabase (`films` et `lecteurs`). Aucune donnée fictive n&apos;est injectée.
+              Les titres sont synchronisés de A à Z dans le cache local au premier démarrage. Aucune affiche TMDB n&apos;est chargée sur l&apos;accueil.
             </p>
           </div>
 

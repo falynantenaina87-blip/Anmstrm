@@ -49,10 +49,11 @@ class DownloadQueueManager(private val context: Context) {
                         episodeNumber = episode.episode,
                         language = lecteur.langue.label,
                         serverName = lecteur.nomServeur,
-                        posterUrl = work.posterUrl,
+                        posterUrl = "",
                         iframeUrl = lecteur.urlIframe,
                         fallbackLecteursJson = activeServersJson,
                         targetQuality = targetQuality.label,
+                        progress = 0,
                         status = DownloadStatus.QUEUED.name
                     )
                 )
@@ -108,10 +109,11 @@ class DownloadQueueManager(private val context: Context) {
                         episodeNumber = ep.episode,
                         language = chosen.langue.label,
                         serverName = chosen.nomServeur,
-                        posterUrl = work.posterUrl,
+                        posterUrl = "",
                         iframeUrl = chosen.urlIframe,
                         fallbackLecteursJson = activeServersJson,
                         targetQuality = targetQuality.label,
+                        progress = 0,
                         status = DownloadStatus.QUEUED.name
                     )
                 }
@@ -181,7 +183,9 @@ class DownloadQueueManager(private val context: Context) {
                 val dao = AppDatabase.getDatabase(appContext).downloadDao()
                 val wm = WorkManager.getInstance(appContext)
                 val pending = dao.getPendingDownloads()
-                val activeCount = pending.count { it.status == DownloadStatus.DOWNLOADING.name }
+                val activeCount = pending.count {
+                    it.status == DownloadStatus.DOWNLOADING.name || it.status == DownloadStatus.DETECTING.name
+                }
                 val slotsAvailable = (2 - activeCount).coerceAtLeast(0)
 
                 pending

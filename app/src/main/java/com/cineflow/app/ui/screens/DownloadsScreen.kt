@@ -16,14 +16,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.cineflow.app.data.local.DownloadStatus
 import com.cineflow.app.data.local.DownloadedEpisodeEntity
 
@@ -112,9 +108,11 @@ private fun DownloadItemCard(
     onDelete: () -> Unit
 ) {
     val isCompleted = item.status == DownloadStatus.COMPLETED.name
+    val isDetecting = item.status == DownloadStatus.DETECTING.name
     val isDownloading = item.status == DownloadStatus.DOWNLOADING.name
     val isPaused = item.status == DownloadStatus.PAUSED.name
     val isError = item.status == DownloadStatus.ERROR.name
+    val isWaitingBytes = isDetecting || (isDownloading && item.progress <= 0)
 
     Surface(
         color = Color(0xFF18181B),
@@ -125,37 +123,19 @@ private fun DownloadItemCard(
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (item.posterUrl.isNotBlank()) {
-                    val ctx = LocalContext.current
-                    AsyncImage(
-                        model = ImageRequest.Builder(ctx)
-                            .data(item.posterUrl)
-                            .size(168, 240)
-                            .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36")
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .width(56.dp)
-                            .height(80.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                Box(
+                    modifier = Modifier
+                        .width(56.dp)
+                        .height(80.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF27272A)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = item.title.take(2).uppercase(),
+                        color = Color(0xFFA1A1AA),
+                        fontWeight = FontWeight.Bold
                     )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .width(56.dp)
-                            .height(80.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF27272A)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = item.title.take(2).uppercase(),
-                            color = Color(0xFFA1A1AA),
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
                 }
 
                 Spacer(modifier = Modifier.width(12.dp))
@@ -182,37 +162,62 @@ private fun DownloadItemCard(
                     val sizeSuffix = item.fileSize.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
                     val statusLabel = when {
                         isCompleted -> "Prêt hors-ligne • ${item.language} • $qualityTag$sizeSuffix"
+                        isDetecting -> "Détection du flux vidéo… (0%) • ${item.language} • $qualityTag"
+                        isDownloading && item.progress <= 0 -> "Connexion au flux (0%) • ${item.language} • $qualityTag$sizeSuffix"
                         isDownloading -> "Téléchargement ${item.progress}% • ${item.language} • $qualityTag$sizeSuffix"
                         isPaused -> "En pause (${item.progress}%) • $qualityTag$sizeSuffix"
                         isError -> item.errorMessage.ifBlank { "Échec • Appuyez sur Reprendre" }
-                        else -> "En file d'attente • ${item.language} • $qualityTag"
+                        else -> "En file d'attente (0%) • ${item.language} • $qualityTag"
                     }
                     val statusColor = when {
                         isCompleted -> Color(0xFF34D399)
                         isError -> Color(0xFFF87171)
-                        isPaused -> Color(0xFFFBBF24)
+                        isPaused || isDetecting -> Color(0xFFFBBF24)
                         else -> Color(0xFFE4E4E7)
                     }
-                    Text(
-                        text = statusLabel,
-                        color = statusColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (isWaitingBytes) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                strokeWidth = 2.dp,
+                                color = statusColor
+                            )
+                        }
+                        Text(
+                            text = statusLabel,
+                            color = statusColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
 
             if (!isCompleted) {
                 Spacer(modifier = Modifier.height(10.dp))
-                LinearProgressIndicator(
-                    progress = { (item.progress.coerceIn(0, 100)) / 100f },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = if (isError) Color(0xFFEF4444) else Color(0xFFDC2626),
-                    trackColor = Color(0xFF27272A)
-                )
+                if (isWaitingBytes) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = Color(0xFFDC2626),
+                        trackColor = Color(0xFF27272A)
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { (item.progress.coerceIn(0, 100)) / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = if (isError) Color(0xFFEF4444) else Color(0xFFDC2626),
+                        trackColor = Color(0xFF27272A)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -232,7 +237,7 @@ private fun DownloadItemCard(
                         Spacer(Modifier.width(4.dp))
                         Text("Lire hors-ligne", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
-                } else if (isDownloading) {
+                } else if (isDownloading || isDetecting) {
                     OutlinedButton(
                         onClick = onPause,
                         shape = RoundedCornerShape(10.dp)

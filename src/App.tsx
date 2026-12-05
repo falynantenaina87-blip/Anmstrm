@@ -11,14 +11,20 @@ import {
 } from './types';
 import {
   checkConnectionStatus,
-  fetchBalancedCatalog,
+  fetchFullCatalogAtoZ,
   fetchLecteursForFilmIds,
-  fetchSupabaseCatalogByType,
-  hydrateWorkFromSupabase,
-  isDirectMediaUrl,
-  searchRemoteCatalog
+  fetchSingleWorkTmdbPoster,
+  hydrateWorkEpisodesOnly,
+  isDirectMediaUrl
 } from './services/supabaseService';
-import { mergeGroupedWorks, mergeLecteursIntoEpisode } from './utils/catalogLogic';
+import { mergeLecteursIntoEpisode } from './utils/catalogLogic';
+import {
+  loadCachedCatalog,
+  saveCachedCatalog,
+  sortWorksAtoZ,
+  stripVisualAssetsForHome,
+  updateCachedWorkEpisodes
+} from './utils/catalogCache';
 import { togglePauseResumeDownload } from './utils/streamAndQueueLogic';
 import { Navbar } from './components/Navbar';
 import { HomeCatalog } from './components/HomeCatalog';
@@ -35,7 +41,7 @@ const SUPABASE_CONFIG_KEY = 'cineflow_supabase_config';
 const OFFLINE_CACHE_NAME = 'cineflow-offline-media';
 
 function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '—';
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
   const mb = bytes / (1024 * 1024);
   if (mb >= 1024) return `${(mb / 1024).toFixed(1)} Go`;
   return `${Math.max(1, Math.round(mb))} Mo`;
@@ -83,18 +89,6 @@ export default function App() {
     return import.meta.env.VITE_TMDB_API_KEY ?? '';
   });
 
-  const [skipExternalMetadata, setSkipExternalMetadata] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem(SUPABASE_CONFIG_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (typeof parsed.skipExternalMetadata === 'boolean') return parsed.skipExternalMetadata;
-      }
-    } catch {
-      // Ignorer
-    }
-    return false;
-  });
   const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => {
     try {
       const saved = localStorage.getItem(SUPABASE_CONFIG_KEY);
@@ -105,27 +99,17 @@ export default function App() {
     } catch {
       // Ignorer
     }
-    return 'grid';
+    return 'list';
   });
 
   const [groupedWorks, setGroupedWorks] = useState<GroupedWork[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<'all' | 'film' | 'serie' | 'anime'>('all');
   const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [offsetsByType, setOffsetsByType] = useState<Record<'film' | 'serie' | 'anime', number>>({
-    film: 0,
-    serie: 0,
-    anime: 0
-  });
-  const [hasMoreByType, setHasMoreByType] = useState<Record<'film' | 'serie' | 'anime', boolean>>({
-    film: false,
-    serie: false,
-    anime: false
-  });
+  const [syncStatusText, setSyncStatusText] = useState<string | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>({
     supabase: { status: 'checking', detail: 'Vérification...' },
-    tmdb: { status: 'checking', detail: 'Vérification...' }
+    tmdb: { status: 'not_configured', detail: 'À la demande' }
   });
 
   const [selectedWork, setSelectedWork] = useState<GroupedWork | null>(null);
@@ -156,6 +140,7 @@ export default function App() {
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const activeControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const selectedWorkIdRef = useRef<string | null>(null);
 
   const isConfigured = Boolean(supabaseUrl.trim() && supabaseKey.trim());
 
@@ -174,14 +159,13 @@ export default function App() {
           url: supabaseUrl.trim(),
           key: supabaseKey.trim(),
           tmdbKey: tmdbApiKey.trim(),
-          skipExternalMetadata,
           viewMode
         })
       );
     } catch {
       // Ignorer
     }
-  }, [supabaseUrl, supabaseKey, tmdbApiKey, skipExternalMetadata, viewMode]);
+  }, [supabaseUrl, supabaseKey, tmdbApiKey, viewMode]);
 
   useEffect(() => {
     try {
@@ -191,132 +175,101 @@ export default function App() {
     }
   }, [downloads]);
 
-  const hasMoreWorks =
-    selectedCategory === 'all'
-      ? hasMoreByType.film || hasMoreByType.serie || hasMoreByType.anime
-      : hasMoreByType[selectedCategory];
+  const loadCatalogInitial = useCallback(
+    async (forceResync = false) => {
+      const healthPromise = checkConnectionStatus(supabaseUrl, supabaseKey, '');
 
-  const loadCatalog = useCallback(async () => {
-    const activeTmdbKey = skipExternalMetadata ? '' : (tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '');
-    const healthPromise = checkConnectionStatus(supabaseUrl, supabaseKey, activeTmdbKey);
-
-    if (!supabaseUrl.trim() || !supabaseKey.trim()) {
-      setGroupedWorks([]);
-      setCatalogError(null);
-      setHasMoreByType({ film: false, serie: false, anime: false });
-      setOffsetsByType({ film: 0, serie: 0, anime: 0 });
-      setConnectionStatus(await healthPromise);
-      return;
-    }
-
-    setIsLoadingCatalog(true);
-    setCatalogError(null);
-    setConnectionStatus({
-      supabase: { status: 'checking', detail: 'Connexion...' },
-      tmdb: skipExternalMetadata
-        ? { status: 'not_configured', detail: 'Désactivé (mode léger)' }
-        : { status: 'checking', detail: 'Vérification...' }
-    });
-
-    try {
-      const [balanced, health] = await Promise.all([
-        fetchBalancedCatalog(supabaseUrl, supabaseKey, activeTmdbKey, 400, skipExternalMetadata),
-        healthPromise
-      ]);
-      setGroupedWorks(balanced.works);
-      setOffsetsByType(balanced.offsetsByType);
-      setHasMoreByType(balanced.hasMoreByType);
-      setConnectionStatus(health);
-    } catch (err) {
-      setCatalogError(
-        err instanceof Error ? err.message : 'Erreur lors du chargement du catalogue.'
-      );
-      setConnectionStatus(await healthPromise);
-    } finally {
-      setIsLoadingCatalog(false);
-    }
-  }, [supabaseUrl, supabaseKey, tmdbApiKey, skipExternalMetadata]);
-
-  useEffect(() => {
-    loadCatalog();
-  }, [loadCatalog]);
-
-  const handleLoadMoreWorks = useCallback(async () => {
-    if (!hasMoreWorks || isLoadingMore || !supabaseUrl.trim() || !supabaseKey.trim()) return;
-    setIsLoadingMore(true);
-    try {
-      const activeTmdbKey = skipExternalMetadata ? '' : (tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '');
-      const targetTypes: Array<'film' | 'serie' | 'anime'> =
-        selectedCategory === 'all'
-          ? (['film', 'serie', 'anime'] as const).filter(t => hasMoreByType[t])
-          : [selectedCategory];
-
-      const pages = await Promise.all(
-        targetTypes.map(async t => ({
-          type: t,
-          page: await fetchSupabaseCatalogByType(
-            supabaseUrl,
-            supabaseKey,
-            t,
-            activeTmdbKey,
-            offsetsByType[t],
-            400,
-            skipExternalMetadata
-          )
-        }))
-      );
-
-      const incomingWorks = pages.flatMap(p => p.page.works);
-      setGroupedWorks(prev => mergeGroupedWorks(prev, incomingWorks));
-      setOffsetsByType(prev => {
-        const next = { ...prev };
-        for (const p of pages) next[p.type] = p.page.nextOffset;
-        return next;
-      });
-      setHasMoreByType(prev => {
-        const next = { ...prev };
-        for (const p of pages) next[p.type] = p.page.hasMore;
-        return next;
-      });
-    } catch {
-      // Ignorer erreur ponctuelle de page suivante
-    } finally {
-      setIsLoadingMore(false);
-    }
-  }, [hasMoreWorks, isLoadingMore, selectedCategory, hasMoreByType, offsetsByType, supabaseUrl, supabaseKey, tmdbApiKey, skipExternalMetadata]);
-
-  // Recherche distante légère dans toute la base Supabase (même 450k+ fiches)
-  useEffect(() => {
-    const q = searchQuery.trim();
-    if (q.length < 2 || !supabaseUrl.trim() || !supabaseKey.trim()) return;
-    const timer = window.setTimeout(async () => {
-      try {
-        const activeTmdbKey = skipExternalMetadata ? '' : (tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '');
-        const remote = await searchRemoteCatalog(supabaseUrl, supabaseKey, q, activeTmdbKey, skipExternalMetadata);
-        if (remote.length > 0) {
-          setGroupedWorks(prev => mergeGroupedWorks(prev, remote));
-        }
-      } catch {
-        // Ignorer
+      if (!supabaseUrl.trim() || !supabaseKey.trim()) {
+        setGroupedWorks([]);
+        setCatalogError(null);
+        setConnectionStatus(await healthPromise);
+        return;
       }
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [searchQuery, supabaseUrl, supabaseKey, tmdbApiKey, skipExternalMetadata]);
 
-  const handleSelectWork = useCallback(
-    async (work: GroupedWork) => {
-      setSelectedWork(work);
-      if (!supabaseUrl.trim() || !supabaseKey.trim()) return;
+      setCatalogError(null);
+
+      // 1. Lire le cache local A–Z persistant : si déjà synchronisé au premier démarrage, zéro rechargement Supabase !
+      if (!forceResync) {
+        const cached = await loadCachedCatalog();
+        if (cached && cached.synced && cached.works.length > 0) {
+          setGroupedWorks(sortWorksAtoZ(cached.works.map(stripVisualAssetsForHome)));
+          setConnectionStatus(await healthPromise);
+          return;
+        }
+      }
+
+      // 2. Premier démarrage (ou resynchronisation manuelle) : charger tous les titres de A jusqu'à Z puis mettre en cache
+      setIsLoadingCatalog(true);
+      setSyncStatusText('Synchronisation initiale A–Z...');
       try {
-        const activeTmdbKey = skipExternalMetadata ? '' : (tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '');
-        const hydrated = await hydrateWorkFromSupabase(supabaseUrl, supabaseKey, work, activeTmdbKey, skipExternalMetadata);
-        setGroupedWorks(prev => prev.map(w => (w.id === hydrated.id ? hydrated : w)));
-        setSelectedWork(prev => (prev?.id === hydrated.id ? hydrated : prev));
-      } catch {
-        // Conserver les données déjà chargées
+        const [allWorks, health] = await Promise.all([
+          fetchFullCatalogAtoZ(supabaseUrl, supabaseKey, count => {
+            setSyncStatusText(`Synchronisation A–Z… (${count} titres)`);
+          }),
+          healthPromise
+        ]);
+        const cleanHomeWorks = sortWorksAtoZ(allWorks.map(stripVisualAssetsForHome));
+        await saveCachedCatalog(cleanHomeWorks, true);
+        setGroupedWorks(cleanHomeWorks);
+        setConnectionStatus(health);
+      } catch (err) {
+        setCatalogError(
+          err instanceof Error ? err.message : 'Erreur lors du chargement du catalogue.'
+        );
+        setConnectionStatus(await healthPromise);
+      } finally {
+        setSyncStatusText(null);
+        setIsLoadingCatalog(false);
       }
     },
-    [supabaseUrl, supabaseKey, tmdbApiKey, skipExternalMetadata]
+    [supabaseUrl, supabaseKey]
+  );
+
+  useEffect(() => {
+    loadCatalogInitial(false);
+  }, [loadCatalogInitial]);
+
+  // Clic sur une série :
+  // 1) Si ses épisodes + leur nombre sont déjà en cache, ne plus interroger Supabase pour les épisodes.
+  // 2) Charger uniquement l'affiche TMDB de CETTE série dans l'état détail éphémère (zéro affiche sur l'accueil).
+  const handleSelectWork = useCallback(
+    async (work: GroupedWork) => {
+      const cleanStart = stripVisualAssetsForHome(work);
+      selectedWorkIdRef.current = cleanStart.id;
+      setSelectedWork(cleanStart);
+
+      const activeTmdbKey = tmdbApiKey || import.meta.env.VITE_TMDB_API_KEY || '';
+      let workWithEpisodes = cleanStart;
+
+      if (!work.episodesCached || work.episodes.length === 0) {
+        if (supabaseUrl.trim() && supabaseKey.trim()) {
+          try {
+            const hydrated = await hydrateWorkEpisodesOnly(supabaseUrl, supabaseKey, cleanStart);
+            workWithEpisodes = stripVisualAssetsForHome({ ...hydrated, episodesCached: true });
+            await updateCachedWorkEpisodes(workWithEpisodes);
+            setGroupedWorks(prev =>
+              prev.map(w => (w.id === workWithEpisodes.id ? workWithEpisodes : w))
+            );
+            if (selectedWorkIdRef.current === workWithEpisodes.id) {
+              setSelectedWork(workWithEpisodes);
+            }
+          } catch {
+            // Conserver les données locales
+          }
+        }
+      }
+
+      // Charger UNIQUEMENT l'affiche TMDB de cette série ouverte (sans l'enregistrer sur l'accueil)
+      try {
+        const withDetailPoster = await fetchSingleWorkTmdbPoster(workWithEpisodes, activeTmdbKey);
+        if (selectedWorkIdRef.current === withDetailPoster.id) {
+          setSelectedWork(withDetailPoster);
+        }
+      } catch {
+        // Ignorer erreur TMDB ponctuelle
+      }
+    },
+    [supabaseUrl, supabaseKey, tmdbApiKey]
   );
 
   const ensureSeasonLecteurs = useCallback(
@@ -339,10 +292,14 @@ export default function App() {
             const matching = rows.filter(r => epIds.has(String(r.film_id ?? '').trim()));
             return mergeLecteursIntoEpisode(ep, matching);
           });
-          return { ...w, episodes: updatedEpisodes };
+          return { ...w, episodes: updatedEpisodes, episodesCached: true };
         };
-        setGroupedWorks(prev => prev.map(applySeasonRows));
+        setGroupedWorks(prev =>
+          prev.map(w => (w.id === work.id ? stripVisualAssetsForHome(applySeasonRows(w)) : w))
+        );
         setSelectedWork(prev => (prev ? applySeasonRows(prev) : prev));
+        const updatedHome = stripVisualAssetsForHome(applySeasonRows(work));
+        void updateCachedWorkEpisodes(updatedHome);
       } catch {
         // Ignorer erreur ponctuelle
       }
@@ -395,7 +352,7 @@ export default function App() {
     [supabaseUrl, supabaseKey]
   );
 
-  // Exécution réelle de la file d'attente (max 2 téléchargements simultanés)
+  // Téléchargement honnête : commence à 0% pendant la détection/connexion, aucune fausse progression à 2% ou 50%
   const startRealDownload = useCallback(async (item: DownloadItem) => {
     const sourceUrl = item.streamUrl?.trim();
     if (!sourceUrl || activeControllersRef.current.has(item.id)) return;
@@ -405,12 +362,18 @@ export default function App() {
     const MAX_IN_MEMORY_BYTES = 150 * 1024 * 1024;
 
     try {
-      if (!isDirectMediaUrl(sourceUrl) || sourceUrl.toLowerCase().includes('.m3u8') || sourceUrl.toLowerCase().includes('.mpd')) {
-        // Pour un flux adaptatif (.m3u8/.mpd) ou source distante, enregistrement du lien pour reprise rapide
+      const lowerUrl = sourceUrl.toLowerCase();
+      if (!isDirectMediaUrl(sourceUrl) || lowerUrl.includes('.m3u8') || lowerUrl.includes('.mpd')) {
         setDownloads(prev =>
           prev.map(d =>
             d.id === item.id
-              ? { ...d, progress: 100, status: 'completed', fileSize: item.quality && item.quality !== 'Auto' ? `Flux ${item.quality}` : 'Flux HD' }
+              ? {
+                  ...d,
+                  progress: 0,
+                  status: 'error',
+                  fileSize: '',
+                  statusMessage: 'Flux iframe/HLS : utilisez l’application Android pour extraire et télécharger'
+                }
               : d
           )
         );
@@ -428,12 +391,32 @@ export default function App() {
         setDownloads(prev =>
           prev.map(d =>
             d.id === item.id
-              ? { ...d, progress: 100, status: 'completed', fileSize: `Flux (${formatBytes(contentLength)})` }
+              ? {
+                  ...d,
+                  progress: 0,
+                  status: 'error',
+                  fileSize: formatBytes(contentLength),
+                  statusMessage: 'Fichier > 150 Mo : téléchargement natif Android requis'
+                }
               : d
           )
         );
         return;
       }
+
+      setDownloads(prev =>
+        prev.map(d =>
+          d.id === item.id
+            ? {
+                ...d,
+                status: 'downloading',
+                progress: 0,
+                statusMessage: undefined,
+                fileSize: contentLength > 0 ? formatBytes(contentLength) : ''
+              }
+            : d
+        )
+      );
 
       const reader = response.body?.getReader();
 
@@ -469,22 +452,28 @@ export default function App() {
             setDownloads(prev =>
               prev.map(d =>
                 d.id === item.id
-                  ? { ...d, progress: 100, status: 'completed', fileSize: `Flux (>150 Mo)` }
+                  ? {
+                      ...d,
+                      progress: 0,
+                      status: 'error',
+                      fileSize: '> 150 Mo',
+                      statusMessage: 'Fichier > 150 Mo : téléchargement natif Android requis'
+                    }
                   : d
               )
             );
             return;
           }
           chunks.push(value);
-          const pct = contentLength > 0 ? Math.min(99, Math.round((received / contentLength) * 100)) : 50;
+          const pct = contentLength > 0 ? Math.min(99, Math.round((received / contentLength) * 100)) : 0;
           const now = Date.now();
-          if (now - lastUpdateAt >= 350 && Math.abs(pct - lastPct) >= 2) {
+          if (now - lastUpdateAt >= 350 && (pct !== lastPct || contentLength === 0)) {
             lastUpdateAt = now;
             lastPct = pct;
             setDownloads(prev =>
               prev.map(d =>
                 d.id === item.id
-                  ? { ...d, progress: pct, fileSize: formatBytes(contentLength || received) }
+                  ? { ...d, status: 'downloading', progress: pct, fileSize: formatBytes(contentLength || received) }
                   : d
               )
             );
@@ -511,7 +500,14 @@ export default function App() {
       if ((err as Error)?.name === 'AbortError') return;
       setDownloads(prev =>
         prev.map(d =>
-          d.id === item.id ? { ...d, status: 'error' } : d
+          d.id === item.id
+            ? {
+                ...d,
+                status: 'error',
+                progress: d.progress,
+                statusMessage: err instanceof Error ? err.message : 'Échec du téléchargement'
+              }
+            : d
         )
       );
     } finally {
@@ -519,16 +515,15 @@ export default function App() {
     }
   }, []);
 
-  // Promotion automatique des éléments 'queued' jusqu'à 2 téléchargements simultanés
   useEffect(() => {
-    const activeItems = downloads.filter(d => d.status === 'downloading');
+    const activeItems = downloads.filter(d => d.status === 'detecting' || d.status === 'downloading');
     const availableSlots = Math.max(0, 2 - activeItems.length);
     const queuedToPromote = downloads.filter(d => d.status === 'queued').slice(0, availableSlots);
 
     if (queuedToPromote.length > 0) {
       const idsToStart = new Set(queuedToPromote.map(q => q.id));
       setDownloads(prev =>
-        prev.map(d => (idsToStart.has(d.id) ? { ...d, status: 'downloading' } : d))
+        prev.map(d => (idsToStart.has(d.id) ? { ...d, status: 'detecting', progress: 0 } : d))
       );
     }
 
@@ -576,7 +571,9 @@ export default function App() {
       return;
     }
 
-    const activeCount = downloads.filter(d => d.status === 'downloading').length;
+    const activeCount = downloads.filter(
+      d => d.status === 'downloading' || d.status === 'detecting'
+    ).length;
 
     const newItem: DownloadItem = {
       id: episode.key,
@@ -588,10 +585,10 @@ export default function App() {
       language: lecteur.langue,
       quality,
       serverName: lecteur.nom_serveur,
-      posterUrl: parentWork.poster_url,
+      posterUrl: '',
       progress: 0,
-      status: activeCount < 2 ? 'downloading' : 'queued',
-      fileSize: 'Calcul...',
+      status: activeCount < 2 ? 'detecting' : 'queued',
+      fileSize: '',
       streamUrl: lecteur.url_iframe,
       downloadDate: Date.now()
     };
@@ -629,7 +626,9 @@ export default function App() {
     }
 
     const existingIds = new Set(downloads.map(d => d.id));
-    let activeCount = downloads.filter(d => d.status === 'downloading').length;
+    let activeCount = downloads.filter(
+      d => d.status === 'downloading' || d.status === 'detecting'
+    ).length;
     const toAdd: DownloadItem[] = [];
 
     for (const ep of hydratedEpisodes) {
@@ -656,10 +655,10 @@ export default function App() {
         language: bestLecteur.langue,
         quality,
         serverName: bestLecteur.nom_serveur,
-        posterUrl: work.poster_url,
+        posterUrl: '',
         progress: 0,
-        status: isSlotFree ? 'downloading' : 'queued',
-        fileSize: 'Calcul...',
+        status: isSlotFree ? 'detecting' : 'queued',
+        fileSize: '',
         streamUrl: bestLecteur.url_iframe,
         downloadDate: Date.now()
       });
@@ -725,6 +724,7 @@ export default function App() {
         parentWork.episodes.find(e => e.key === item.id) || parentWork.episodes[0];
       if (matchingEpisode) {
         const seasonEps = parentWork.episodes.filter(e => e.saison === matchingEpisode.saison);
+        selectedWorkIdRef.current = parentWork.id;
         setSelectedWork(parentWork);
         setActiveEpisodeContext({
           episode: matchingEpisode,
@@ -736,7 +736,6 @@ export default function App() {
       }
     }
 
-    // Reconstitution hors-ligne autonome si le catalogue réseau n'est pas encore chargé
     const sNum = item.seasonNumber || 1;
     const eNum = item.episodeNumber || 1;
     const fallbackEp: GroupedEpisode = {
@@ -769,8 +768,8 @@ export default function App() {
       id: item.workId,
       titre_serie: item.title,
       type: item.seasonNumber ? 'serie' : 'film',
-      poster_url: item.posterUrl,
-      backdrop_url: item.posterUrl,
+      poster_url: '',
+      backdrop_url: '',
       synopsis: '',
       release_year: new Date().getFullYear(),
       rating: 0,
@@ -780,6 +779,7 @@ export default function App() {
       availableLanguages: fallbackEp.languages
     };
 
+    selectedWorkIdRef.current = fallbackWork.id;
     setSelectedWork(fallbackWork);
     setActiveEpisodeContext({
       episode: fallbackEp,
@@ -812,7 +812,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-zinc-950 text-white font-sans antialiased selection:bg-red-600 selection:text-white">
-      
       <Navbar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
@@ -830,19 +829,15 @@ export default function App() {
             onSelectWork={handleSelectWork}
             isConfigured={isConfigured}
             isLoading={isLoadingCatalog}
-            isLoadingMore={isLoadingMore}
-            hasMore={hasMoreWorks}
-            onLoadMore={handleLoadMoreWorks}
+            syncStatusText={syncStatusText}
             selectedCategory={selectedCategory}
             onCategoryChange={setSelectedCategory}
             connectionStatus={connectionStatus}
             error={catalogError}
             onOpenConfig={() => setIsConfigModalOpen(true)}
-            onRetry={loadCatalog}
+            onRetry={() => loadCatalogInitial(true)}
             viewMode={viewMode}
             onViewModeChange={setViewMode}
-            skipExternalMetadata={skipExternalMetadata}
-            onToggleSkipExternalMetadata={() => setSkipExternalMetadata(prev => !prev)}
           />
         )}
 
@@ -863,7 +858,10 @@ export default function App() {
       {selectedWork && !activeEpisodeContext && (
         <DetailModal
           work={selectedWork}
-          onClose={() => setSelectedWork(null)}
+          onClose={() => {
+            selectedWorkIdRef.current = null;
+            setSelectedWork(null);
+          }}
           onSelectEpisode={(episode, seasonEpisodes) => {
             setActiveEpisodeContext({ episode, seasonEpisodes, startPlaying: false });
             void ensureEpisodeLecteurs(selectedWork.id, episode);
@@ -908,8 +906,6 @@ export default function App() {
         setSupabaseKey={setSupabaseKey}
         tmdbApiKey={tmdbApiKey}
         setTmdbApiKey={setTmdbApiKey}
-        skipExternalMetadata={skipExternalMetadata}
-        setSkipExternalMetadata={setSkipExternalMetadata}
       />
 
       {toastMessage && (
@@ -924,7 +920,6 @@ export default function App() {
           <p className="text-sm font-semibold text-white">{toastMessage}</p>
         </div>
       )}
-
     </div>
   );
 }

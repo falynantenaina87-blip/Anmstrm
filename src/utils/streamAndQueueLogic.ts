@@ -79,17 +79,20 @@ export function togglePauseResumeDownload(
   id: string,
   maxConcurrent: number = 2
 ): DownloadItem[] {
-  const activeCount = items.filter(i => i.status === 'downloading' && i.id !== id).length;
+  const activeCount = items.filter(
+    i => (i.status === 'downloading' || i.status === 'detecting') && i.id !== id
+  ).length;
 
   return items.map(item => {
     if (item.id !== id) return item;
-    if (item.status === 'downloading' || item.status === 'queued') {
-      return { ...item, status: 'paused' as const };
+    if (item.status === 'detecting' || item.status === 'downloading' || item.status === 'queued') {
+      return { ...item, status: 'paused' as const, statusMessage: undefined };
     }
     if (item.status === 'paused' || item.status === 'error') {
       return {
         ...item,
-        status: activeCount < maxConcurrent ? ('downloading' as const) : ('queued' as const)
+        statusMessage: undefined,
+        status: activeCount < maxConcurrent ? ('detecting' as const) : ('queued' as const)
       };
     }
     return item;

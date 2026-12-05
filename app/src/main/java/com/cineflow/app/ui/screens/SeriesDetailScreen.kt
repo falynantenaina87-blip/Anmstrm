@@ -44,6 +44,11 @@ fun SeriesDetailScreen(
     var selectedSeason by remember(work.id) {
         mutableIntStateOf(work.seasons.firstOrNull() ?: 1)
     }
+    LaunchedEffect(work.id, work.seasons) {
+        if (work.seasons.isNotEmpty() && selectedSeason !in work.seasons) {
+            selectedSeason = work.seasons.first()
+        }
+    }
     var episodePage by remember(work.id, selectedSeason) { mutableIntStateOf(0) }
     var showBatchQualityDialog by remember { mutableStateOf(false) }
 

@@ -85,6 +85,7 @@ class CineFlowDownloadService : DownloadService(
 
         private val headersByHost = ConcurrentHashMap<String, Map<String, String>>()
         private val headersByRootDomain = ConcurrentHashMap<String, Map<String, String>>()
+        private val headersByDownloadId = ConcurrentHashMap<String, Map<String, String>>()
 
         @Volatile
         private var lastActiveHeaders: Map<String, String> = emptyMap()
@@ -123,7 +124,8 @@ class CineFlowDownloadService : DownloadService(
             referer: String,
             userAgent: String,
             origin: String,
-            cookie: String = ""
+            cookie: String = "",
+            episodeKey: String = ""
         ) {
             val map = buildMap {
                 if (referer.isNotBlank()) put("Referer", referer)
@@ -132,6 +134,9 @@ class CineFlowDownloadService : DownloadService(
                 if (cookie.isNotBlank()) put("Cookie", cookie)
             }
             lastActiveHeaders = map
+            if (episodeKey.isNotBlank()) {
+                headersByDownloadId[episodeKey] = map
+            }
             val host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
             if (host.isNotBlank()) {
                 headersByHost[host] = map
@@ -212,7 +217,9 @@ class CineFlowDownloadService : DownloadService(
                 object : DataSource by upstream {
                     override fun open(dataSpec: DataSpec): Long {
                         val host = dataSpec.uri.host.orEmpty()
-                        resolveHeadersForHost(appContext, host).forEach { (k, v) ->
+                        val keyHeaders = dataSpec.key?.let { headersByDownloadId[it] }
+                        val resolved = keyHeaders ?: resolveHeadersForHost(appContext, host)
+                        resolved.forEach { (k, v) ->
                             upstream.setRequestProperty(k, v)
                         }
                         return upstream.open(dataSpec)
@@ -229,6 +236,22 @@ class CineFlowDownloadService : DownloadService(
             return runCatching {
                 getDownloadManager(context).downloadIndex.getDownload(id)
             }.getOrNull()
+        }
+
+        fun getLiveDownloadSnapshot(context: Context, id: String): Download? {
+            val manager = runCatching { getDownloadManager(context) }.getOrNull() ?: return null
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                return manager.currentDownloads.firstOrNull { it.request.id == id }
+                    ?: runCatching { manager.downloadIndex.getDownload(id) }.getOrNull()
+            }
+            val latch = CountDownLatch(1)
+            var live: Download? = null
+            Handler(Looper.getMainLooper()).post {
+                live = manager.currentDownloads.firstOrNull { it.request.id == id }
+                latch.countDown()
+            }
+            latch.await(1500, TimeUnit.MILLISECONDS)
+            return live ?: runCatching { manager.downloadIndex.getDownload(id) }.getOrNull()
         }
 
         fun getDownloadManager(context: Context): DownloadManager {
@@ -268,7 +291,7 @@ class CineFlowDownloadService : DownloadService(
                     Executors.newFixedThreadPool(2)
                 ).apply {
                     maxParallelDownloads = 2
-                    minRetryCount = 8
+                    minRetryCount = 2
                     requirements = Requirements(Requirements.NETWORK)
                     addListener(object : DownloadManager.Listener {
                         override fun onDownloadChanged(
@@ -279,11 +302,12 @@ class CineFlowDownloadService : DownloadService(
                             val episodeKey = download.request.id
                             val rawPct = download.percentDownloaded
                             val computedPct = when {
+                                download.bytesDownloaded <= 0L -> 0
                                 rawPct != C.PERCENTAGE_UNSET.toFloat() && rawPct >= 0f ->
                                     rawPct.toInt().coerceIn(0, 100)
                                 download.contentLength > 0L ->
                                     ((download.bytesDownloaded * 100L) / download.contentLength).toInt().coerceIn(0, 100)
-                                else -> -1
+                                else -> 0
                             }
                             val sizeLabel = formatFileSize(
                                 if (download.contentLength > 0L) download.contentLength else download.bytesDownloaded
@@ -291,8 +315,7 @@ class CineFlowDownloadService : DownloadService(
                             val dao = AppDatabase.getDatabase(appContext).downloadDao()
                             ioScope.launch {
                                 runCatching {
-                                    val existingProgress = dao.getDownloadById(episodeKey)?.progress ?: 0
-                                    val safePct = if (computedPct >= 0) maxOf(computedPct, existingProgress) else existingProgress
+                                    val safePct = computedPct.coerceIn(0, 100)
 
                                     when (download.state) {
                                         Download.STATE_COMPLETED -> {

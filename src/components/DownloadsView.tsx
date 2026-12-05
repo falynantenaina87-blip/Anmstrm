@@ -16,7 +16,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
   onDeleteDownload
 }) => {
   const completedCount = downloads.filter(d => d.status === 'completed').length;
-  const activeCount = downloads.filter(d => d.status === 'downloading').length;
+  const activeCount = downloads.filter(d => d.status === 'downloading' || d.status === 'detecting').length;
   const queuedCount = downloads.filter(d => d.status === 'queued').length;
 
   const progressRatio = downloads.length > 0
@@ -88,9 +88,12 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
           <div data-testid="downloads-list" className="space-y-4">
             {downloads.map(item => {
               const isCompleted = item.status === 'completed';
+              const isDetecting = item.status === 'detecting';
               const isDownloading = item.status === 'downloading';
               const isQueued = item.status === 'queued';
               const isPaused = item.status === 'paused';
+              const isError = item.status === 'error';
+              const isWaitingBytes = isDetecting || (isDownloading && item.progress <= 0);
 
               return (
                 <div
@@ -98,17 +101,9 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                   className="bg-zinc-900 border border-zinc-800/80 hover:border-zinc-700 rounded-2xl p-4 md:p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 transition-all shadow-lg"
                 >
                   <div className="flex items-center gap-4 w-full md:w-auto flex-1">
-                    {item.posterUrl ? (
-                      <img
-                        src={item.posterUrl}
-                        alt={item.title}
-                        className="w-16 md:w-20 aspect-[2/3] object-cover rounded-xl border border-zinc-700/60 shadow shrink-0"
-                      />
-                    ) : (
-                      <div className="w-16 md:w-20 aspect-[2/3] rounded-xl border border-zinc-800 bg-zinc-950 flex items-center justify-center shrink-0">
-                        <Film className="w-6 h-6 text-zinc-700" />
-                      </div>
-                    )}
+                    <div className="w-16 md:w-20 aspect-[2/3] rounded-xl border border-zinc-800 bg-zinc-950 flex items-center justify-center shrink-0">
+                      <Film className="w-6 h-6 text-zinc-700" />
+                    </div>
                     <div className="space-y-1.5 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         {isCompleted && (
@@ -116,19 +111,32 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                             <CheckCircle2 className="w-3 h-3" /> Prêt hors-ligne
                           </span>
                         )}
+                        {isDetecting && (
+                          <span className="bg-amber-950/80 border border-amber-800 text-amber-300 text-xs font-bold px-2 py-0.5 rounded-md flex items-center gap-1">
+                            <Loader2 className="w-3 h-3 animate-spin" /> Détection du flux vidéo… (0%)
+                          </span>
+                        )}
                         {isDownloading && (
                           <span className="bg-red-950/80 border border-red-800 text-red-400 text-xs font-bold px-2 py-0.5 rounded-md flex items-center gap-1">
-                            <Loader2 className="w-3 h-3 animate-spin" /> Téléchargement {item.progress}%
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            {item.progress > 0
+                              ? `Téléchargement ${item.progress}%`
+                              : 'Connexion au flux… (0%)'}
                           </span>
                         )}
                         {isQueued && (
                           <span className="bg-amber-950/70 border border-amber-800 text-amber-300 text-xs font-bold px-2 py-0.5 rounded-md flex items-center gap-1">
-                            <Clock className="w-3 h-3" /> En attente
+                            <Clock className="w-3 h-3" /> En attente (0%)
                           </span>
                         )}
                         {isPaused && (
                           <span className="bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs font-bold px-2 py-0.5 rounded-md">
                             En pause ({item.progress}%)
+                          </span>
+                        )}
+                        {isError && (
+                          <span className="bg-rose-950/80 border border-rose-800 text-rose-300 text-xs font-bold px-2 py-0.5 rounded-md">
+                            {item.statusMessage || 'Échec du téléchargement'}
                           </span>
                         )}
                         {item.language && (
@@ -141,7 +149,9 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                             {item.quality}
                           </span>
                         )}
-                        <span className="text-xs text-zinc-400">{item.fileSize}</span>
+                        {item.fileSize && (
+                          <span className="text-xs text-zinc-400">{item.fileSize}</span>
+                        )}
                       </div>
 
                       <h4 className="font-bold text-white text-base md:text-lg">
@@ -156,12 +166,16 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
 
                       {!isCompleted && (
                         <div className="w-full max-w-md h-1.5 bg-zinc-950 rounded-full overflow-hidden border border-zinc-800">
-                          <div
-                            className={`h-full transition-all duration-300 ${
-                              isPaused ? 'bg-zinc-500' : 'bg-red-600'
-                            }`}
-                            style={{ width: `${item.progress}%` }}
-                          />
+                          {isWaitingBytes ? (
+                            <div className="h-full w-1/3 bg-red-600/80 animate-pulse rounded-full" />
+                          ) : (
+                            <div
+                              className={`h-full transition-all duration-300 ${
+                                isPaused ? 'bg-zinc-500' : 'bg-red-600'
+                              }`}
+                              style={{ width: `${item.progress}%` }}
+                            />
+                          )}
                         </div>
                       )}
                     </div>

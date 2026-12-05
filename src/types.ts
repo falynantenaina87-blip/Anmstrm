@@ -105,6 +105,7 @@ export interface GroupedWork {
   seasons: number[];
   episodes: GroupedEpisode[];
   availableLanguages: LanguageCode[];
+  episodesCached?: boolean;
 }
 
 export type ServiceStatus = 'checking' | 'connected' | 'not_configured' | 'error';
@@ -133,7 +134,8 @@ export interface DownloadItem {
   serverName?: string;
   posterUrl: string;
   progress: number; // 0 to 100
-  status: 'downloading' | 'queued' | 'completed' | 'paused' | 'error';
+  status: 'detecting' | 'downloading' | 'queued' | 'completed' | 'paused' | 'error';
+  statusMessage?: string;
   fileSize: string;
   localPath?: string;
   streamUrl?: string;

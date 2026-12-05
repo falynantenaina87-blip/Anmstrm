@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.Flow
 
 enum class DownloadStatus {
     QUEUED,
+    DETECTING,
     DOWNLOADING,
     PAUSED,
     COMPLETED,
@@ -73,22 +74,48 @@ data class CachedWorkEntity(
     val seasonsCount: Int = 1,
     val cleTri: String = "",
     val hasExplicitYear: Boolean = false,
+    val episodesCached: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "cached_episodes",
+    indices = [Index(value = ["workId"])]
+)
+data class CachedEpisodeEntity(
+    @PrimaryKey val key: String,
+    val workId: String,
+    val titreSerie: String,
+    val saison: Int,
+    val episode: Int,
+    val cleTri: String,
+    val episodeTitle: String,
+    val synopsis: String = "",
+    val duration: String = "",
+    val availableLanguages: String = "",
+    val sourceFilmIds: String = "",
+    val codeEpisode: String? = null
 )
 
 @Dao
 interface CachedWorkDao {
-    @Query("SELECT * FROM cached_works ORDER BY cleTri ASC, titreSerie ASC LIMIT :limit OFFSET :offset")
+    @Query("SELECT * FROM cached_works ORDER BY titreSerie COLLATE NOCASE ASC")
+    suspend fun getAllAtoZ(): List<CachedWorkEntity>
+
+    @Query("SELECT * FROM cached_works WHERE mediaType = :mediaType ORDER BY titreSerie COLLATE NOCASE ASC")
+    suspend fun getByTypeAtoZ(mediaType: String): List<CachedWorkEntity>
+
+    @Query("SELECT * FROM cached_works ORDER BY titreSerie COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
     suspend fun getAllPaged(limit: Int, offset: Int): List<CachedWorkEntity>
 
-    @Query("SELECT * FROM cached_works WHERE mediaType = :mediaType ORDER BY cleTri ASC, titreSerie ASC LIMIT :limit OFFSET :offset")
+    @Query("SELECT * FROM cached_works WHERE mediaType = :mediaType ORDER BY titreSerie COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
     suspend fun getByTypePaged(mediaType: String, limit: Int, offset: Int): List<CachedWorkEntity>
 
-    @Query("SELECT * FROM cached_works WHERE titreSerie LIKE '%' || :query || '%' OR originalTitle LIKE '%' || :query || '%' ORDER BY CASE WHEN titreSerie LIKE :query || '%' THEN 0 ELSE 1 END, titreSerie ASC LIMIT :limit OFFSET :offset")
-    suspend fun searchAll(query: String, limit: Int = 60, offset: Int = 0): List<CachedWorkEntity>
+    @Query("SELECT * FROM cached_works WHERE titreSerie LIKE '%' || :query || '%' OR originalTitle LIKE '%' || :query || '%' ORDER BY CASE WHEN titreSerie LIKE :query || '%' THEN 0 ELSE 1 END, titreSerie COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun searchAll(query: String, limit: Int = 80, offset: Int = 0): List<CachedWorkEntity>
 
-    @Query("SELECT * FROM cached_works WHERE mediaType = :mediaType AND (titreSerie LIKE '%' || :query || '%' OR originalTitle LIKE '%' || :query || '%') ORDER BY CASE WHEN titreSerie LIKE :query || '%' THEN 0 ELSE 1 END, titreSerie ASC LIMIT :limit OFFSET :offset")
-    suspend fun searchByType(query: String, mediaType: String, limit: Int = 60, offset: Int = 0): List<CachedWorkEntity>
+    @Query("SELECT * FROM cached_works WHERE mediaType = :mediaType AND (titreSerie LIKE '%' || :query || '%' OR originalTitle LIKE '%' || :query || '%') ORDER BY CASE WHEN titreSerie LIKE :query || '%' THEN 0 ELSE 1 END, titreSerie COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun searchByType(query: String, mediaType: String, limit: Int = 80, offset: Int = 0): List<CachedWorkEntity>
 
     @Query("SELECT * FROM cached_works WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): CachedWorkEntity?
@@ -102,19 +129,31 @@ interface CachedWorkDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(works: List<CachedWorkEntity>)
 
-    @Query("UPDATE cached_works SET posterUrl = CASE WHEN :posterUrl != '' THEN :posterUrl ELSE posterUrl END, backdropUrl = CASE WHEN :backdropUrl != '' THEN :backdropUrl ELSE backdropUrl END, synopsis = CASE WHEN :synopsis != '' THEN :synopsis ELSE synopsis END, rating = CASE WHEN :rating > 0.0 THEN :rating ELSE rating END, tmdbId = COALESCE(:tmdbId, tmdbId), releaseYear = CASE WHEN :releaseYear > 0 THEN :releaseYear ELSE releaseYear END, updatedAt = :updatedAt WHERE id = :id")
-    suspend fun updateMetadata(
+    @Query("UPDATE cached_works SET totalEpisodes = :totalEpisodes, seasonsCount = :seasonsCount, episodesCached = :episodesCached, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateEpisodesCachedMeta(
         id: String,
-        posterUrl: String,
-        backdropUrl: String,
-        synopsis: String,
-        rating: Double,
-        tmdbId: Int?,
-        releaseYear: Int,
+        totalEpisodes: Int,
+        seasonsCount: Int,
+        episodesCached: Boolean = true,
         updatedAt: Long = System.currentTimeMillis()
     )
 
     @Query("DELETE FROM cached_works")
+    suspend fun clearAll()
+}
+
+@Dao
+interface CachedEpisodeDao {
+    @Query("SELECT * FROM cached_episodes WHERE workId = :workId ORDER BY saison ASC, episode ASC, cleTri ASC")
+    suspend fun getEpisodesForWork(workId: String): List<CachedEpisodeEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEpisodes(episodes: List<CachedEpisodeEntity>)
+
+    @Query("DELETE FROM cached_episodes WHERE workId = :workId")
+    suspend fun deleteForWork(workId: String)
+
+    @Query("DELETE FROM cached_episodes")
     suspend fun clearAll()
 }
 
@@ -129,7 +168,7 @@ interface DownloadDao {
     @Query("SELECT * FROM downloaded_episodes WHERE id = :id LIMIT 1")
     suspend fun getDownloadById(id: String): DownloadedEpisodeEntity?
 
-    @Query("SELECT * FROM downloaded_episodes WHERE status IN ('QUEUED', 'DOWNLOADING') ORDER BY downloadDate ASC")
+    @Query("SELECT * FROM downloaded_episodes WHERE status IN ('QUEUED', 'DETECTING', 'DOWNLOADING') ORDER BY downloadDate ASC")
     suspend fun getPendingDownloads(): List<DownloadedEpisodeEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -183,15 +222,17 @@ interface PlaybackProgressDao {
     entities = [
         DownloadedEpisodeEntity::class,
         PlaybackProgressEntity::class,
-        CachedWorkEntity::class
+        CachedWorkEntity::class,
+        CachedEpisodeEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun downloadDao(): DownloadDao
     abstract fun playbackProgressDao(): PlaybackProgressDao
     abstract fun cachedWorkDao(): CachedWorkDao
+    abstract fun cachedEpisodeDao(): CachedEpisodeDao
 
     companion object {
         @Volatile

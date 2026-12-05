@@ -250,7 +250,46 @@ data class GroupedEpisode(
     val sourceFilmIds: List<String> = emptyList(),
     val lecteursLoaded: Boolean = false,
     val codeEpisode: String? = null
-)
+) {
+    fun toCachedEntity(workId: String): com.cineflow.app.data.local.CachedEpisodeEntity {
+        return com.cineflow.app.data.local.CachedEpisodeEntity(
+            key = key,
+            workId = workId,
+            titreSerie = titreSerie,
+            saison = saison,
+            episode = episode,
+            cleTri = cleTri,
+            episodeTitle = episodeTitle,
+            synopsis = synopsis,
+            duration = duration,
+            availableLanguages = availableLanguages.joinToString(",") { it.label },
+            sourceFilmIds = sourceFilmIds.joinToString(","),
+            codeEpisode = codeEpisode
+        )
+    }
+}
+
+fun com.cineflow.app.data.local.CachedEpisodeEntity.toGroupedEpisode(): GroupedEpisode {
+    val langs = if (availableLanguages.isBlank()) emptyList()
+    else availableLanguages.split(",").map { LangueCode.fromRaw(it) }.filter { it != LangueCode.INCONNUE }.distinct()
+    val ids = if (sourceFilmIds.isBlank()) emptyList()
+    else sourceFilmIds.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    return GroupedEpisode(
+        key = key,
+        titreSerie = titreSerie,
+        saison = saison,
+        episode = episode,
+        cleTri = cleTri,
+        episodeTitle = episodeTitle,
+        synopsis = synopsis,
+        duration = duration,
+        availableLanguages = langs,
+        lecteurs = emptyList(),
+        sourceFilmIds = ids,
+        lecteursLoaded = false,
+        codeEpisode = codeEpisode
+    )
+}
 
 data class GroupedWork(
     val id: String,
@@ -267,26 +306,30 @@ data class GroupedWork(
     val tmdbId: Int?,
     val seasons: List<Int>,
     val episodes: List<GroupedEpisode>,
-    val hasExplicitYear: Boolean = false
+    val hasExplicitYear: Boolean = false,
+    val episodesCached: Boolean = false,
+    val cachedEpisodesCount: Int = 0
 ) {
     fun toCachedEntity(): com.cineflow.app.data.local.CachedWorkEntity {
+        val totalEps = maxOf(episodes.size, cachedEpisodesCount)
         return com.cineflow.app.data.local.CachedWorkEntity(
             id = id,
             mediaType = type,
             titreSerie = titreSerie,
             originalTitle = originalTitle.orEmpty(),
-            posterUrl = posterUrl,
-            backdropUrl = backdropUrl,
+            posterUrl = "",
+            backdropUrl = "",
             synopsis = synopsis,
             releaseYear = releaseYear,
             rating = rating,
             genres = genres.joinToString(","),
             duration = duration.orEmpty(),
             tmdbId = tmdbId,
-            totalEpisodes = episodes.size,
+            totalEpisodes = totalEps,
             seasonsCount = seasons.size.coerceAtLeast(1),
             cleTri = episodes.firstOrNull()?.cleTri.orEmpty(),
-            hasExplicitYear = hasExplicitYear
+            hasExplicitYear = hasExplicitYear,
+            episodesCached = episodesCached
         )
     }
 }
@@ -299,8 +342,8 @@ fun com.cineflow.app.data.local.CachedWorkEntity.toGroupedWork(): GroupedWork {
         titreSerie = titreSerie,
         originalTitle = originalTitle.takeIf { it.isNotBlank() },
         type = mediaType,
-        posterUrl = posterUrl,
-        backdropUrl = backdropUrl,
+        posterUrl = "",
+        backdropUrl = "",
         synopsis = synopsis,
         releaseYear = releaseYear,
         rating = rating,
@@ -309,7 +352,9 @@ fun com.cineflow.app.data.local.CachedWorkEntity.toGroupedWork(): GroupedWork {
         tmdbId = tmdbId,
         seasons = seasonList,
         episodes = emptyList(),
-        hasExplicitYear = hasExplicitYear
+        hasExplicitYear = hasExplicitYear,
+        episodesCached = episodesCached,
+        cachedEpisodesCount = totalEpisodes
     )
 }
 

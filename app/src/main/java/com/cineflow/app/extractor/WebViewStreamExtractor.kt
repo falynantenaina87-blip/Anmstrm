@@ -16,6 +16,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.os.HandlerCompat
 import com.cineflow.app.data.model.DownloadQuality
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.ResolvedLecteur
@@ -176,8 +177,8 @@ class WebViewStreamExtractor(private val context: Context) {
         episode: GroupedEpisode,
         primaryLecteur: ResolvedLecteur,
         targetQuality: DownloadQuality = DownloadQuality.AUTO,
-        timeoutPerServerMs: Long = 14_000L,
-        maxCandidates: Int = 6
+        timeoutPerServerMs: Long = 10_000L,
+        maxCandidates: Int = 4
     ): StreamResult? {
         val primaryNormalized = primaryLecteur.copy(urlIframe = normalizeUrl(primaryLecteur.urlIframe))
 
@@ -280,10 +281,11 @@ class WebViewStreamExtractor(private val context: Context) {
                 val resolved = AtomicBoolean(false)
                 val graceScheduled = AtomicBoolean(false)
                 val discovered = CopyOnWriteArrayList<DiscoveredCandidate>()
+                val handlerToken = Any()
                 var currentPageUrl = iframeUrl
 
                 fun destroySafe() {
-                    mainHandler.removeCallbacksAndMessages(null)
+                    mainHandler.removeCallbacksAndMessages(handlerToken)
                     mainHandler.post {
                         runCatching {
                             (webView.parent as? ViewGroup)?.removeView(webView)
@@ -352,12 +354,12 @@ class WebViewStreamExtractor(private val context: Context) {
                     // laisser une courte fenêtre (900ms) pour capter d'éventuelles résolutions MP4/m3u8 puis conclure.
                     if (isAdaptivePlaylist(clean) || targetQuality == DownloadQuality.AUTO) {
                         if (graceScheduled.compareAndSet(false, true)) {
-                            mainHandler.postDelayed({ finalizeBestCandidate() }, 700L)
+                            HandlerCompat.postDelayed(mainHandler, { finalizeBestCandidate() }, handlerToken, 700L)
                         }
                     } else if (qh != null && qh == targetQuality.maxHeight) {
                         finalizeBestCandidate()
                     } else if (graceScheduled.compareAndSet(false, true)) {
-                        mainHandler.postDelayed({ finalizeBestCandidate() }, 1_300L)
+                        HandlerCompat.postDelayed(mainHandler, { finalizeBestCandidate() }, handlerToken, 1_300L)
                     }
                 }
 
@@ -483,11 +485,11 @@ class WebViewStreamExtractor(private val context: Context) {
                         if (resolved.get()) return
                         runCatching { view?.evaluateJavascript(hookAndProbeJs, null) }
                         listOf(600L, 1_600L, 3_000L, 5_000L, 7_500L).forEach { delayMs ->
-                            mainHandler.postDelayed({
+                            HandlerCompat.postDelayed(mainHandler, {
                                 if (!resolved.get() && continuation.isActive) {
                                     runCatching { view?.evaluateJavascript(hookAndProbeJs, null) }
                                 }
-                            }, delayMs)
+                            }, handlerToken, delayMs)
                         }
                     }
 
