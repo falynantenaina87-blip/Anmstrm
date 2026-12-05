@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">CineFlow</string>
-    <string name="download_channel_name">Téléchargements CineFlow</string>
+    <string name="app_name">Animstream</string>
+    <string name="download_channel_name">Téléchargements Animstream</string>
     <string name="download_channel_description">Progression des téléchargements vidéo hors-ligne</string>
 </resources>

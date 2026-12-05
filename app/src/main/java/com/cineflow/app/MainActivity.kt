@@ -13,8 +13,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -25,29 +33,43 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.cineflow.app.data.SupabaseManager
 import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.local.DownloadStatus
-import com.cineflow.app.data.model.ConnectionHealth
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.GroupedWork
 import com.cineflow.app.data.model.ResolvedLecteur
-import com.cineflow.app.data.model.ServiceCheckResult
-import com.cineflow.app.data.model.ServiceStatus
 import com.cineflow.app.data.model.StatutLecteur
+import com.cineflow.app.data.repository.DiscoverySpotlight
 import com.cineflow.app.data.repository.SupabaseCatalogRepository
 import com.cineflow.app.extractor.WebViewStreamExtractor
 import com.cineflow.app.player.ExoPlayerActivity
@@ -58,11 +80,19 @@ import com.cineflow.app.ui.screens.ServerSelectionScreen
 import com.cineflow.app.worker.CineFlowDownloadService
 import com.cineflow.app.worker.DownloadQueueManager
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+private val ObsidianBg = Color(0xFF08090C)
+private val ObsidianSurface = Color(0xFF11131B)
+private val ObsidianSurfaceMuted = Color(0xFF171A24)
+private val ObsidianBorder = Color(0xFF242938)
+private val CrimsonAccent = Color(0xFFE11D48)
+private val CrimsonBright = Color(0xFFF43F5E)
+private val TextMuted = Color(0xFF94A3B8)
+private val TextSubtle = Color(0xFF64748B)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -70,13 +100,13 @@ class MainActivity : ComponentActivity() {
         CineFlowDownloadService.ensureNotificationChannel(this)
         enableEdgeToEdge()
         setContent {
-            CineFlowApp()
+            AnimstreamApp()
         }
     }
 }
 
 @Composable
-private fun CineFlowApp() {
+private fun AnimstreamApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = remember { SupabaseCatalogRepository() }
@@ -96,15 +126,20 @@ private fun CineFlowApp() {
         prefs.edit().putBoolean("list_view", isListView).apply()
     }
 
+    var showIntro by remember { mutableStateOf(true) }
     var activeTab by remember { mutableStateOf("catalog") }
+    var sectionTab by remember { mutableStateOf("discover") }
+    var selectedLetter by remember { mutableStateOf("Tous") }
+
     var catalog by remember { mutableStateOf<List<GroupedWork>>(emptyList()) }
+    var spotlight by remember { mutableStateOf(DiscoverySpotlight(emptyList(), emptyList())) }
+    var isLoadingSpotlight by remember { mutableStateOf(false) }
+
     var isLoading by remember { mutableStateOf(false) }
     var syncStatusMessage by remember { mutableStateOf<String?>(null) }
     var catalogError by remember { mutableStateOf<String?>(null) }
-    var connectionHealth by remember { mutableStateOf(ConnectionHealth()) }
 
     var searchQuery by remember { mutableStateOf("") }
-    var selectedTypeFilter by remember { mutableStateOf("tout") }
     var searchResults by remember { mutableStateOf<List<GroupedWork>?>(null) }
     var isSearchingRemote by remember { mutableStateOf(false) }
 
@@ -219,7 +254,6 @@ private fun CineFlowApp() {
                 activeServerId = lecteur.id
             )
         } else {
-            // Exécuter directement l'iframe dans le lecteur WebView verrouillé (zéro extraction en arrière-plan)
             openPlayerIntent(
                 work = work,
                 episode = episode,
@@ -235,49 +269,61 @@ private fun CineFlowApp() {
         }
     }
 
+    fun loadSpotlight(worksList: List<GroupedWork>) {
+        if (worksList.isEmpty()) return
+        scope.launch {
+            isLoadingSpotlight = true
+            runCatching {
+                repository.fetchDiscoverySpotlight(context, worksList)
+            }.onSuccess { result ->
+                spotlight = result
+            }
+            isLoadingSpotlight = false
+        }
+    }
+
     fun loadCatalog(forceResync: Boolean = false) {
         scope.launch {
             isLoading = true
             catalogError = null
             syncStatusMessage = null
-            connectionHealth = ConnectionHealth()
-            val healthDeferred = async { repository.checkConnections() }
 
             val alreadySynced = prefs.getBoolean("catalog_synced_v1", false)
             val cached = repository.loadAllFromRoomAtoZ(context, "tout")
             if (cached.isNotEmpty() && !forceResync) {
-                catalog = cached.distinctBy { it.id }
+                val distinctCached = cached.distinctBy { it.id }
+                catalog = distinctCached
                 isLoading = false
+                loadSpotlight(distinctCached)
                 if (alreadySynced) {
-                    connectionHealth = healthDeferred.await()
                     return@launch
                 }
             }
 
             if (!SupabaseManager.isConfigured) {
-                connectionHealth = healthDeferred.await()
                 if (catalog.isEmpty()) {
-                    catalogError = "Connexion Supabase non configurée (SUPABASE_URL / SUPABASE_ANON_KEY)."
+                    catalogError = "Catalogue momentanément indisponible. Vérifiez votre connexion internet."
                 }
                 isLoading = false
                 return@launch
             }
 
-            syncStatusMessage = "Synchronisation A–Z de tous les titres…"
+            syncStatusMessage = "Préparation du catalogue d'animés…"
             runCatching {
                 repository.syncAllTitlesAtoZ(context) { count ->
-                    syncStatusMessage = "Synchronisation A–Z… ($count titres)"
+                    syncStatusMessage = "Chargement des animés… ($count titres)"
                 }
             }.onSuccess { synced ->
                 prefs.edit().putBoolean("catalog_synced_v1", true).apply()
-                catalog = synced.distinctBy { it.id }
-            }.onFailure { err ->
+                val distinctSynced = synced.distinctBy { it.id }
+                catalog = distinctSynced
+                loadSpotlight(distinctSynced)
+            }.onFailure {
                 if (catalog.isEmpty()) {
-                    catalogError = err.localizedMessage ?: "Impossible de charger le catalogue."
+                    catalogError = "Impossible de charger le catalogue pour le moment. Réessayez dans un instant."
                 }
             }
             syncStatusMessage = null
-            connectionHealth = healthDeferred.await()
             isLoading = false
         }
     }
@@ -306,6 +352,33 @@ private fun CineFlowApp() {
         }
     }
 
+    fun openWorkDetail(work: GroupedWork) {
+        selectedWork = work
+        scope.launch {
+            val hydrated = repository.hydrateWorkEpisodes(work, context)
+            catalog = catalog.map { item ->
+                if (item.id == hydrated.id) {
+                    hydrated.copy(
+                        posterUrl = "",
+                        backdropUrl = "",
+                        episodes = emptyList(),
+                        episodesCached = hydrated.episodesCached,
+                        cachedEpisodesCount = hydrated.cachedEpisodesCount
+                    )
+                } else {
+                    item
+                }
+            }
+            if (selectedWork?.id == hydrated.id) {
+                selectedWork = hydrated
+                val withPoster = repository.fetchSingleWorkTmdbDetail(hydrated)
+                if (selectedWork?.id == withPoster.id) {
+                    selectedWork = withPoster
+                }
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         loadCatalog()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -313,8 +386,7 @@ private fun CineFlowApp() {
         }
     }
 
-    // Recherche instantanée dans SQLite local + enrichissement distant avec Supabase
-    LaunchedEffect(searchQuery, selectedTypeFilter) {
+    LaunchedEffect(searchQuery) {
         val q = searchQuery.trim()
         if (q.isBlank()) {
             searchResults = null
@@ -322,11 +394,9 @@ private fun CineFlowApp() {
             return@LaunchedEffect
         }
 
-        // 1. Recherche instantanée dans SQLite local (Room) -> 0 ms, trouve les animés en N immédiatement
-        val localMatch = repository.searchRoom(context, q, selectedTypeFilter)
+        val localMatch = repository.searchRoom(context, q, "tout")
         searchResults = localMatch
 
-        // 2. Recherche distante en tâche de fond sur Supabase pour enrichir avec les résultats distants
         if (SupabaseManager.isConfigured) {
             delay(300)
             isSearchingRemote = true
@@ -335,7 +405,7 @@ private fun CineFlowApp() {
             }.onSuccess { remoteWorks ->
                 if (remoteWorks.isNotEmpty()) {
                     repository.syncBatchToRoom(context, remoteWorks)
-                    val updatedLocal = repository.searchRoom(context, q, selectedTypeFilter)
+                    val updatedLocal = repository.searchRoom(context, q, "tout")
                     searchResults = if (updatedLocal.isNotEmpty()) updatedLocal else remoteWorks
                 }
             }
@@ -343,7 +413,7 @@ private fun CineFlowApp() {
         }
     }
 
-    BackHandler(enabled = isExtracting || selectedEpisode != null || selectedWork != null) {
+    BackHandler(enabled = isExtracting || selectedEpisode != null || selectedWork != null || searchQuery.isNotBlank()) {
         when {
             isExtracting -> {
                 extractionJob?.cancel()
@@ -352,20 +422,21 @@ private fun CineFlowApp() {
             }
             selectedEpisode != null -> selectedEpisode = null
             selectedWork != null -> selectedWork = null
+            searchQuery.isNotBlank() -> searchQuery = ""
         }
     }
 
     val darkColors = darkColorScheme(
-        primary = Color(0xFFDC2626),
-        background = Color(0xFF09090B),
-        surface = Color(0xFF18181B),
+        primary = CrimsonAccent,
+        background = ObsidianBg,
+        surface = ObsidianSurface,
         onPrimary = Color.White,
         onBackground = Color.White,
         onSurface = Color.White
     )
 
     MaterialTheme(colorScheme = darkColors) {
-        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF09090B))) {
+        Box(modifier = Modifier.fillMaxSize().background(ObsidianBg)) {
             val activeWork = selectedWork
             val activeEpisode = selectedEpisode
 
@@ -420,18 +491,20 @@ private fun CineFlowApp() {
 
                 else -> {
                     Scaffold(
-                        containerColor = Color(0xFF09090B),
+                        containerColor = ObsidianBg,
                         bottomBar = {
-                            NavigationBar(containerColor = Color(0xFF121215)) {
+                            NavigationBar(containerColor = Color(0xFF0D0F16)) {
                                 NavigationBarItem(
                                     selected = activeTab == "catalog",
                                     onClick = { activeTab = "catalog" },
                                     icon = { Icon(CineFlowIcons.Movie, contentDescription = null) },
-                                    label = { Text("Catalogue") },
+                                    label = { Text("Animés") },
                                     colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = Color(0xFFEF4444),
+                                        selectedIconColor = CrimsonBright,
                                         selectedTextColor = Color.White,
-                                        indicatorColor = Color(0xFF27272A)
+                                        indicatorColor = ObsidianSurfaceMuted,
+                                        unselectedIconColor = TextSubtle,
+                                        unselectedTextColor = TextMuted
                                     )
                                 )
                                 NavigationBarItem(
@@ -446,18 +519,20 @@ private fun CineFlowApp() {
                                                         it.status == DownloadStatus.QUEUED.name
                                                 }
                                                 if (activeDl > 0) {
-                                                    Badge { Text("$activeDl") }
+                                                    Badge(containerColor = CrimsonAccent) { Text("$activeDl", color = Color.White) }
                                                 }
                                             }
                                         ) {
                                             Icon(CineFlowIcons.Download, contentDescription = null)
                                         }
                                     },
-                                    label = { Text("Téléchargements") },
+                                    label = { Text("Hors-ligne") },
                                     colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = Color(0xFFEF4444),
+                                        selectedIconColor = CrimsonBright,
                                         selectedTextColor = Color.White,
-                                        indicatorColor = Color(0xFF27272A)
+                                        indicatorColor = ObsidianSurfaceMuted,
+                                        unselectedIconColor = TextSubtle,
+                                        unselectedTextColor = TextMuted
                                     )
                                 )
                             }
@@ -474,7 +549,7 @@ private fun CineFlowApp() {
                                             putExtra("EXTRA_VIDEO_URL", item.streamUrl.ifBlank { item.localFilePath })
                                             putExtra("EXTRA_IFRAME_URL", item.iframeUrl)
                                             putExtra("EXTRA_REFERER", item.referer)
-                                            putExtra("EXTRA_USER_AGENT", item.userAgent.ifBlank { "CineFlow-Android/1.0" })
+                                            putExtra("EXTRA_USER_AGENT", item.userAgent.ifBlank { "Animstream-Android/1.0" })
                                             putExtra("EXTRA_ORIGIN", item.origin)
                                             putExtra("EXTRA_COOKIE", item.cookie)
                                             putExtra("EXTRA_HAS_NEXT", false)
@@ -495,57 +570,25 @@ private fun CineFlowApp() {
                                     onDelete = { downloadQueueManager.deleteDownload(it) }
                                 )
                             } else {
-                                val displayedWorks = remember(catalog, searchResults, searchQuery, selectedTypeFilter) {
-                                    if (searchQuery.isNotBlank()) {
-                                        searchResults ?: emptyList()
-                                    } else {
-                                        if (selectedTypeFilter == "tout") catalog
-                                        else catalog.filter { it.type.equals(selectedTypeFilter, ignoreCase = true) }
-                                    }
-                                }
-
                                 CatalogHomeContent(
-                                    works = displayedWorks,
+                                    allWorks = catalog,
+                                    searchResults = searchResults,
+                                    spotlight = spotlight,
+                                    isLoadingSpotlight = isLoadingSpotlight,
+                                    sectionTab = sectionTab,
+                                    onSectionSelect = { sectionTab = it },
+                                    selectedLetter = selectedLetter,
+                                    onLetterSelect = { selectedLetter = it },
                                     isListView = isListView,
                                     onToggleListView = { isListView = !isListView },
                                     isLoading = isLoading,
                                     syncStatusMessage = syncStatusMessage,
                                     isSearchingRemote = isSearchingRemote,
-                                    connectionHealth = connectionHealth,
                                     error = catalogError,
                                     searchQuery = searchQuery,
                                     onSearchChange = { searchQuery = it },
-                                    selectedType = selectedTypeFilter,
-                                    onTypeSelect = { newType ->
-                                        selectedTypeFilter = newType
-                                    },
                                     onRetry = { loadCatalog(forceResync = true) },
-                                    onWorkClick = { work ->
-                                        selectedWork = work.copy(posterUrl = "", backdropUrl = "")
-                                        scope.launch {
-                                            val hydrated = repository.hydrateWorkEpisodes(work, context)
-                                            catalog = catalog.map { item ->
-                                                if (item.id == hydrated.id) {
-                                                    hydrated.copy(
-                                                        posterUrl = "",
-                                                        backdropUrl = "",
-                                                        episodes = emptyList(),
-                                                        episodesCached = hydrated.episodesCached,
-                                                        cachedEpisodesCount = hydrated.cachedEpisodesCount
-                                                    )
-                                                } else {
-                                                    item
-                                                }
-                                            }
-                                            if (selectedWork?.id == hydrated.id) {
-                                                selectedWork = hydrated
-                                                val withPoster = repository.fetchSingleWorkTmdbDetail(hydrated)
-                                                if (selectedWork?.id == withPoster.id) {
-                                                    selectedWork = withPoster
-                                                }
-                                            }
-                                        }
-                                    }
+                                    onWorkClick = { openWorkDetail(it) }
                                 )
                             }
                         }
@@ -561,17 +604,17 @@ private fun CineFlowApp() {
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
-                        color = Color(0xFF18181B),
-                        shape = RoundedCornerShape(16.dp),
+                        color = ObsidianSurface,
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(24.dp)
-                            .border(1.dp, Color(0xFF27272A), RoundedCornerShape(16.dp))
+                            .border(1.dp, ObsidianBorder, RoundedCornerShape(18.dp))
                     ) {
                         Column(
                             modifier = Modifier.padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            CircularProgressIndicator(color = Color(0xFFDC2626))
+                            CircularProgressIndicator(color = CrimsonAccent)
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
                                 text = "Préparation de la lecture…",
@@ -595,13 +638,13 @@ private fun CineFlowApp() {
                                                     streamUrl = "",
                                                     iframeUrl = directIframe,
                                                     referer = directIframe,
-                                                    userAgent = "CineFlow-Android/1.0",
+                                                    userAgent = "Animstream-Android/1.0",
                                                     origin = "",
                                                     cookie = "",
                                                     useWebPlayer = true
                                                 )
                                             },
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                                            colors = ButtonDefaults.buttonColors(containerColor = CrimsonAccent)
                                         ) {
                                             Text("Lecteur Web", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         }
@@ -621,74 +664,204 @@ private fun CineFlowApp() {
                     }
                 }
             }
+
+            AnimatedVisibility(
+                visible = showIntro,
+                exit = fadeOut(animationSpec = tween(durationMillis = 360))
+            ) {
+                AnimstreamIntroOverlay(onFinished = { showIntro = false })
+            }
         }
     }
 }
 
 @Composable
-private fun ConnectionChip(
-    label: String,
-    check: ServiceCheckResult,
-    onClick: () -> Unit
-) {
-    val dotColor = when (check.status) {
-        ServiceStatus.CONNECTED -> Color(0xFF10B981)
-        ServiceStatus.CHECKING -> Color(0xFFF59E0B)
-        ServiceStatus.NOT_CONFIGURED -> Color(0xFFF59E0B)
-        ServiceStatus.ERROR -> Color(0xFFEF4444)
-    }
-    val borderColor = when (check.status) {
-        ServiceStatus.CONNECTED -> Color(0x4D10B981)
-        ServiceStatus.ERROR -> Color(0x66EF4444)
-        else -> Color(0xFF27272A)
-    }
+private fun AnimstreamLogoMark(size: Dp, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val radius = w * 0.25f
 
-    Surface(
-        onClick = onClick,
-        color = Color(0xFF18181B),
-        shape = RoundedCornerShape(10.dp),
-        modifier = Modifier.border(1.dp, borderColor, RoundedCornerShape(10.dp))
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
+        drawRoundRect(
+            brush = Brush.linearGradient(
+                colors = listOf(Color(0xFF171A24), Color(0xFF0A0B10)),
+                start = Offset.Zero,
+                end = Offset(w, h)
+            ),
+            cornerRadius = CornerRadius(radius, radius)
+        )
+        drawRoundRect(
+            color = Color(0x55F43F5E),
+            cornerRadius = CornerRadius(radius, radius),
+            style = Stroke(width = w * 0.032f)
+        )
+
+        val aPath = Path().apply {
+            moveTo(w * 0.24f, h * 0.78f)
+            lineTo(w * 0.50f, h * 0.20f)
+            lineTo(w * 0.76f, h * 0.78f)
+        }
+        drawPath(
+            path = aPath,
+            brush = Brush.linearGradient(
+                colors = listOf(CrimsonBright, Color(0xFFBE123C)),
+                start = Offset(w * 0.24f, h * 0.20f),
+                end = Offset(w * 0.76f, h * 0.78f)
+            ),
+            style = Stroke(
+                width = w * 0.115f,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
             )
-            Text(
-                text = "$label : ${check.detail}",
-                color = Color(0xFFE4E4E7),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1
+        )
+
+        val barPath = Path().apply {
+            moveTo(w * 0.36f, h * 0.58f)
+            lineTo(w * 0.64f, h * 0.58f)
+        }
+        drawPath(
+            path = barPath,
+            color = Color.White,
+            style = Stroke(width = w * 0.09f, cap = StrokeCap.Round)
+        )
+    }
+}
+
+@Composable
+private fun AnimstreamIntroOverlay(onFinished: () -> Unit) {
+    val scale = remember { Animatable(0.84f) }
+    val alpha = remember { Animatable(0f) }
+    val progress = remember { Animatable(0f) }
+
+    LaunchedEffect(Unit) {
+        launch {
+            scale.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
             )
         }
+        launch {
+            alpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 420)
+            )
+        }
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 1220, easing = FastOutSlowInEasing)
+        )
+        onFinished()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF200C16), ObsidianBg),
+                    radius = 900f
+                )
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onFinished
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+                this.alpha = alpha.value
+            }
+        ) {
+            AnimstreamLogoMark(size = 96.dp)
+            Spacer(modifier = Modifier.height(20.dp))
+            Text(
+                text = "ANIMSTREAM",
+                color = Color.White,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 2.5.sp
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "ANIMÉS · STREAMING & HORS-LIGNE",
+                color = TextMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.6.sp
+            )
+            Spacer(modifier = Modifier.height(28.dp))
+            Box(
+                modifier = Modifier
+                    .width(148.dp)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(ObsidianBorder)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress.value)
+                        .fillMaxHeight()
+                        .background(
+                            Brush.horizontalGradient(listOf(CrimsonAccent, CrimsonBright))
+                        )
+                )
+            }
+        }
+
+        Text(
+            text = "Toucher pour passer",
+            color = TextSubtle,
+            fontSize = 11.sp,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 28.dp)
+        )
     }
 }
 
 @Composable
 private fun CatalogHomeContent(
-    works: List<GroupedWork>,
+    allWorks: List<GroupedWork>,
+    searchResults: List<GroupedWork>?,
+    spotlight: DiscoverySpotlight,
+    isLoadingSpotlight: Boolean,
+    sectionTab: String,
+    onSectionSelect: (String) -> Unit,
+    selectedLetter: String,
+    onLetterSelect: (String) -> Unit,
     isListView: Boolean,
     onToggleListView: () -> Unit,
     isLoading: Boolean,
     syncStatusMessage: String?,
     isSearchingRemote: Boolean,
-    connectionHealth: ConnectionHealth,
     error: String?,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
-    selectedType: String,
-    onTypeSelect: (String) -> Unit,
     onRetry: () -> Unit,
     onWorkClick: (GroupedWork) -> Unit
 ) {
-    val uniqueWorks = remember(works) { works.distinctBy { it.id } }
+    val isSearchActive = searchQuery.isNotBlank()
+    val filteredAtoZ = remember(allWorks, selectedLetter) {
+        val distinct = allWorks.distinctBy { it.id }
+        if (selectedLetter == "Tous") {
+            distinct
+        } else if (selectedLetter == "#") {
+            distinct.filter { w ->
+                val ch = w.titreSerie.trim().firstOrNull()?.uppercaseChar()
+                ch == null || ch !in 'A'..'Z'
+            }
+        } else {
+            distinct.filter { w ->
+                w.titreSerie.trim().startsWith(selectedLetter, ignoreCase = true)
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -700,45 +873,56 @@ private fun CatalogHomeContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "CineFlow",
-                color = Color.White,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Black
-            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                FilterChip(
-                    selected = isListView,
-                    onClick = onToggleListView,
-                    label = {
-                        Text(
-                            text = if (isListView) "Liste" else "Grille",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = Color(0xFFDC2626),
-                        selectedLabelColor = Color.White,
-                        containerColor = Color(0xFF18181B),
-                        labelColor = Color(0xFFA1A1AA)
+                AnimstreamLogoMark(size = 34.dp)
+                Column {
+                    Text(
+                        text = "Animstream",
+                        color = Color.White,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = (-0.4).sp
                     )
-                )
-                IconButton(onClick = onRetry) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Synchroniser A–Z", tint = Color(0xFFA1A1AA))
+                    if (allWorks.isNotEmpty()) {
+                        Text(
+                            text = "${allWorks.size} animés disponibles",
+                            color = TextSubtle,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
-        }
 
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            item {
-                ConnectionChip(label = "Supabase", check = connectionHealth.supabase, onClick = onRetry)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (isSearchActive || sectionTab == "catalog") {
+                    FilterChip(
+                        selected = isListView,
+                        onClick = onToggleListView,
+                        label = {
+                            Text(
+                                text = if (isListView) "Liste" else "Grille",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = CrimsonAccent,
+                            selectedLabelColor = Color.White,
+                            containerColor = ObsidianSurface,
+                            labelColor = TextMuted
+                        )
+                    )
+                }
+                IconButton(onClick = onRetry) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Actualiser", tint = TextMuted)
+                }
             }
         }
 
@@ -747,44 +931,67 @@ private fun CatalogHomeContent(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchChange,
-            placeholder = { Text("Rechercher un film, une série, un animé…") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            placeholder = { Text("Rechercher un animé…", color = TextSubtle, fontSize = 14.sp) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextMuted) },
             trailingIcon = {
-                if (isSearchingRemote) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = Color(0xFFDC2626)
-                    )
+                when {
+                    isSearchingRemote -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = CrimsonAccent
+                        )
+                    }
+                    searchQuery.isNotBlank() -> {
+                        IconButton(onClick = { onSearchChange("") }) {
+                            Icon(Icons.Default.Close, contentDescription = "Effacer", tint = TextMuted)
+                        }
+                    }
                 }
             },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Color(0xFFDC2626),
-                unfocusedBorderColor = Color(0xFF27272A),
-                focusedContainerColor = Color(0xFF18181B),
-                unfocusedContainerColor = Color(0xFF18181B)
+                focusedBorderColor = CrimsonAccent,
+                unfocusedBorderColor = ObsidianBorder,
+                focusedContainerColor = ObsidianSurface,
+                unfocusedContainerColor = ObsidianSurface,
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White
             ),
             modifier = Modifier.fillMaxWidth()
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        val filters = listOf("tout" to "Tout", "film" to "Films", "serie" to "Séries", "anime" to "Animés")
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(filters) { (key, label) ->
-                FilterChip(
-                    selected = selectedType == key,
-                    onClick = { onTypeSelect(key) },
-                    label = { Text(label, fontWeight = FontWeight.SemiBold) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = Color(0xFFDC2626),
-                        selectedLabelColor = Color.White,
-                        containerColor = Color(0xFF18181B),
-                        labelColor = Color(0xFFA1A1AA)
-                    )
-                )
+        if (!isSearchActive) {
+            Spacer(modifier = Modifier.height(10.dp))
+            val tabs = listOf(
+                "discover" to "Découvrir",
+                "popular" to "Populaires",
+                "newest" to "Nouveautés",
+                "catalog" to "Catalogue A–Z"
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(tabs) { (key, label) ->
+                    val selected = sectionTab == key
+                    Surface(
+                        onClick = { onSectionSelect(key) },
+                        color = if (selected) CrimsonAccent else ObsidianSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.border(
+                            1.dp,
+                            if (selected) CrimsonAccent else ObsidianBorder,
+                            RoundedCornerShape(10.dp)
+                        )
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) Color.White else TextMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -794,12 +1001,12 @@ private fun CatalogHomeContent(
             isLoading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = Color(0xFFDC2626))
+                        CircularProgressIndicator(color = CrimsonAccent)
                         if (!syncStatusMessage.isNullOrBlank()) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
                                 text = syncStatusMessage,
-                                color = Color(0xFFA1A1AA),
+                                color = TextMuted,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             )
@@ -822,51 +1029,527 @@ private fun CatalogHomeContent(
                         Spacer(modifier = Modifier.height(12.dp))
                         Button(
                             onClick = onRetry,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                            colors = ButtonDefaults.buttonColors(containerColor = CrimsonAccent)
                         ) {
-                            Text("Réessayer")
+                            Text("Réessayer", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
 
-            uniqueWorks.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (isSearchingRemote) "Recherche dans le catalogue…" else "Aucun titre trouvé.",
-                        color = Color(0xFFA1A1AA),
-                        fontSize = 14.sp
-                    )
+            isSearchActive -> {
+                val results = remember(searchResults) { (searchResults ?: emptyList()).distinctBy { it.id } }
+                if (results.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (isSearchingRemote) "Recherche dans le catalogue…" else "Aucun animé trouvé.",
+                            color = TextMuted,
+                            fontSize = 14.sp
+                        )
+                    }
+                } else if (isListView) {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    ) {
+                        items(results, key = { it.id }) { work ->
+                            WorkCompactRow(work = work, onClick = { onWorkClick(work) })
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 148.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    ) {
+                        items(results, key = { it.id }) { work ->
+                            WorkCatalogCard(work = work, onClick = { onWorkClick(work) })
+                        }
+                    }
                 }
             }
 
-            isListView -> {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp)
-                ) {
-                    items(uniqueWorks, key = { it.id }) { work ->
-                        WorkCompactRow(
-                            work = work,
-                            onClick = { onWorkClick(work) }
-                        )
+            sectionTab == "discover" -> {
+                DiscoverOverviewContent(
+                    spotlight = spotlight,
+                    isLoadingSpotlight = isLoadingSpotlight,
+                    totalCatalogCount = allWorks.size,
+                    onOpenPopular = { onSectionSelect("popular") },
+                    onOpenNewest = { onSectionSelect("newest") },
+                    onOpenCatalog = { onSectionSelect("catalog") },
+                    onWorkClick = onWorkClick
+                )
+            }
+
+            sectionTab == "popular" || sectionTab == "newest" -> {
+                val list = if (sectionTab == "popular") spotlight.popular else spotlight.newest
+                if (list.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (isLoadingSpotlight) {
+                            CircularProgressIndicator(color = CrimsonAccent)
+                        } else {
+                            Text(
+                                text = "Sélection indisponible pour le moment.",
+                                color = TextMuted,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    ) {
+                        items(list, key = { it.id }) { work ->
+                            SpotlightPosterCard(
+                                work = work,
+                                badgeLabel = if (sectionTab == "popular") "Populaire" else "Nouveau",
+                                onClick = { onWorkClick(work) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
             }
 
             else -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 148.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp)
+                val alphabet = remember {
+                    listOf("Tous", "#") + ('A'..'Z').map { it.toString() }
+                }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(bottom = 10.dp)
                 ) {
-                    items(uniqueWorks, key = { it.id }) { work ->
-                        WorkCatalogCard(
-                            work = work,
-                            onClick = { onWorkClick(work) }
+                    items(alphabet) { letter ->
+                        val active = selectedLetter == letter
+                        Surface(
+                            onClick = { onLetterSelect(letter) },
+                            color = if (active) CrimsonAccent else ObsidianSurface,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.border(
+                                1.dp,
+                                if (active) CrimsonAccent else ObsidianBorder,
+                                RoundedCornerShape(8.dp)
+                            )
+                        ) {
+                            Text(
+                                text = letter,
+                                color = if (active) Color.White else TextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (filteredAtoZ.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Aucun animé pour cette lettre.",
+                            color = TextMuted,
+                            fontSize = 14.sp
                         )
                     }
+                } else if (isListView) {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    ) {
+                        items(filteredAtoZ, key = { it.id }) { work ->
+                            WorkCompactRow(work = work, onClick = { onWorkClick(work) })
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 148.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    ) {
+                        items(filteredAtoZ, key = { it.id }) { work ->
+                            WorkCatalogCard(work = work, onClick = { onWorkClick(work) })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoverOverviewContent(
+    spotlight: DiscoverySpotlight,
+    isLoadingSpotlight: Boolean,
+    totalCatalogCount: Int,
+    onOpenPopular: () -> Unit,
+    onOpenNewest: () -> Unit,
+    onOpenCatalog: () -> Unit,
+    onWorkClick: (GroupedWork) -> Unit
+) {
+    val featured = spotlight.popular.firstOrNull() ?: spotlight.newest.firstOrNull()
+
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+        contentPadding = PaddingValues(bottom = 28.dp)
+    ) {
+        if (featured != null) {
+            item {
+                FeaturedSpotlightHero(work = featured, onClick = { onWorkClick(featured) })
+            }
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionHeaderRow(
+                    title = "Populaires du moment",
+                    onSeeAll = onOpenPopular
+                )
+                when {
+                    spotlight.popular.isNotEmpty() -> {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(spotlight.popular, key = { it.id }) { work ->
+                                SpotlightPosterCard(
+                                    work = work,
+                                    badgeLabel = null,
+                                    onClick = { onWorkClick(work) },
+                                    modifier = Modifier.width(134.dp)
+                                )
+                            }
+                        }
+                    }
+                    isLoadingSpotlight -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = CrimsonAccent, modifier = Modifier.size(24.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionHeaderRow(
+                    title = "Nouveautés",
+                    onSeeAll = onOpenNewest
+                )
+                if (spotlight.newest.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(spotlight.newest, key = { it.id }) { work ->
+                            SpotlightPosterCard(
+                                work = work,
+                                badgeLabel = "Récent",
+                                onClick = { onWorkClick(work) },
+                                modifier = Modifier.width(134.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (totalCatalogCount > 0) {
+            item {
+                Surface(
+                    onClick = onOpenCatalog,
+                    color = ObsidianSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Catalogue complet A–Z",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = "$totalCatalogCount animés classés de A à Z",
+                                color = TextMuted,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Surface(
+                            color = CrimsonAccent,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = "Parcourir",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeaderRow(title: String, onSeeAll: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold
+        )
+        TextButton(onClick = onSeeAll, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+            Text(
+                text = "Tout voir",
+                color = CrimsonBright,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+private fun FeaturedSpotlightHero(
+    work: GroupedWork,
+    onClick: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val heroImg = work.backdropUrl.ifBlank { work.posterUrl }
+
+    Surface(
+        onClick = onClick,
+        color = ObsidianSurface,
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(210.dp)
+            .border(1.dp, ObsidianBorder, RoundedCornerShape(20.dp))
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (heroImg.isNotBlank()) {
+                AsyncImage(
+                    model = remember(heroImg) {
+                        ImageRequest.Builder(ctx)
+                            .data(heroImg)
+                            .size(720, 420)
+                            .crossfade(true)
+                            .build()
+                    },
+                    contentDescription = work.titreSerie,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(Color(0xFF28101C), ObsidianSurface)
+                            )
+                        )
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0x2208090C),
+                                Color(0xBB08090C),
+                                Color(0xF508090C)
+                            )
+                        )
+                    )
+            )
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(16.dp)
+            ) {
+                Text(
+                    text = "À LA UNE · TENDANCE",
+                    color = CrimsonBright,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 1.4.sp
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = work.titreSerie,
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val meta = buildString {
+                        if (work.rating > 0.0) append("★ ${work.rating} · ")
+                        append("${work.releaseYear}")
+                        append(" · ${work.seasons.size} saison(s)")
+                    }
+                    Text(
+                        text = meta,
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Surface(
+                        color = CrimsonAccent,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Regarder",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpotlightPosterCard(
+    work: GroupedWork,
+    badgeLabel: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ctx = LocalContext.current
+    Surface(
+        onClick = onClick,
+        color = ObsidianSurface,
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier.border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(0.70f)
+                    .background(ObsidianSurfaceMuted),
+                contentAlignment = Alignment.Center
+            ) {
+                if (work.posterUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = remember(work.posterUrl) {
+                            ImageRequest.Builder(ctx)
+                                .data(work.posterUrl)
+                                .size(320, 450)
+                                .crossfade(true)
+                                .build()
+                        },
+                        contentDescription = work.titreSerie,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        text = work.titreSerie.take(2).uppercase(),
+                        color = TextSubtle,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+
+                if (!badgeLabel.isNullOrBlank()) {
+                    Surface(
+                        color = Color(0xCC08090C),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                            .border(1.dp, Color(0x44F43F5E), RoundedCornerShape(6.dp))
+                    ) {
+                        Text(
+                            text = badgeLabel,
+                            color = CrimsonBright,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.padding(10.dp)) {
+                Text(
+                    text = work.titreSerie,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (work.rating > 0.0) {
+                        Icon(
+                            Icons.Default.Star,
+                            contentDescription = null,
+                            tint = Color(0xFFFBBF24),
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "${work.rating}",
+                            color = Color(0xFFFBBF24),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(text = "·", color = TextSubtle, fontSize = 11.sp)
+                    }
+                    Text(
+                        text = "${work.releaseYear}",
+                        color = TextMuted,
+                        fontSize = 11.sp
+                    )
                 }
             }
         }
@@ -883,63 +1566,67 @@ private fun WorkCompactRow(
     } else 0
     val subtitle = buildString {
         append(work.releaseYear)
-        append(" • ${work.seasons.size} saison(s)")
+        append(" · ${work.seasons.size} saison(s)")
         if (cachedCount > 0) {
-            append(" • $cachedCount ép. (cache)")
+            append(" · $cachedCount ép.")
         }
     }
 
     Surface(
         onClick = onClick,
-        color = Color(0xFF18181B),
-        shape = RoundedCornerShape(12.dp),
+        color = ObsidianSurface,
+        shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, Color(0xFF27272A), RoundedCornerShape(12.dp))
+            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(ObsidianSurfaceMuted)
+                    .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = work.titreSerie.take(2).uppercase(),
+                    color = CrimsonBright,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        color = Color(0xFFDC2626),
-                        shape = RoundedCornerShape(5.dp)
-                    ) {
-                        Text(
-                            text = when (work.type) {
-                                "anime" -> "ANIMÉ"
-                                "serie" -> "SÉRIE"
-                                else -> "FILM"
-                            },
-                            color = Color.White,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                    Text(
-                        text = work.titreSerie,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = work.titreSerie,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = subtitle,
-                    color = Color(0xFF71717A),
+                    color = TextSubtle,
                     fontSize = 11.sp,
                     maxLines = 1
                 )
             }
+
+            Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = null,
+                tint = TextMuted,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
@@ -955,30 +1642,29 @@ private fun WorkCatalogCard(
 
     Surface(
         onClick = onClick,
-        color = Color(0xFF18181B),
+        color = ObsidianSurface,
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, Color(0xFF27272A), RoundedCornerShape(14.dp))
+            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
-                color = Color(0xFFDC2626),
-                shape = RoundedCornerShape(5.dp)
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(ObsidianSurfaceMuted)
+                    .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = when (work.type) {
-                        "anime" -> "ANIMÉ"
-                        "serie" -> "SÉRIE"
-                        else -> "FILM"
-                    },
-                    color = Color.White,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    text = work.titreSerie.take(2).uppercase(),
+                    color = CrimsonBright,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Black
                 )
             }
 
@@ -993,11 +1679,11 @@ private fun WorkCatalogCard(
 
             Text(
                 text = if (cachedCount > 0) {
-                    "${work.releaseYear} • $cachedCount ép. (cache)"
+                    "${work.releaseYear} · $cachedCount ép."
                 } else {
-                    "${work.releaseYear} • ${work.seasons.size} saison(s)"
+                    "${work.releaseYear} · ${work.seasons.size} saison(s)"
                 },
-                color = Color(0xFF71717A),
+                color = TextSubtle,
                 fontSize = 11.sp,
                 maxLines = 1
             )

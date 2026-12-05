@@ -79,7 +79,7 @@ fun SeriesDetailScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF09090B))
+            .background(Color(0xFF08090C))
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -110,7 +110,7 @@ fun SeriesDetailScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color(0xFF18181B))
+                                .background(Color(0xFF11131B))
                         )
                     }
 
@@ -121,8 +121,8 @@ fun SeriesDetailScreen(
                                 Brush.verticalGradient(
                                     colors = listOf(
                                         Color.Transparent,
-                                        Color(0xCC09090B),
-                                        Color(0xFF09090B)
+                                        Color(0xCC08090C),
+                                        Color(0xFF08090C)
                                     )
                                 )
                             )
@@ -134,7 +134,7 @@ fun SeriesDetailScreen(
                             .statusBarsPadding()
                             .padding(16.dp)
                             .clip(CircleShape)
-                            .background(Color(0xAA09090B))
+                            .background(Color(0xAA08090C))
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -166,7 +166,7 @@ fun SeriesDetailScreen(
                                     .width(100.dp)
                                     .height(150.dp)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .border(1.dp, Color(0xFF27272A), RoundedCornerShape(14.dp))
+                                    .border(1.dp, Color(0xFF242938), RoundedCornerShape(14.dp))
                             )
                         } else {
                             Box(
@@ -174,13 +174,13 @@ fun SeriesDetailScreen(
                                     .width(100.dp)
                                     .height(150.dp)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF18181B))
-                                    .border(1.dp, Color(0xFF27272A), RoundedCornerShape(14.dp)),
+                                    .background(Color(0xFF11131B))
+                                    .border(1.dp, Color(0xFF242938), RoundedCornerShape(14.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = work.titreSerie.take(2).uppercase(),
-                                    color = Color(0xFF71717A),
+                                    color = Color(0xFF64748B),
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 22.sp
                                 )
@@ -195,11 +195,11 @@ fun SeriesDetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Surface(
-                                    color = Color(0xFFDC2626),
+                                    color = Color(0xFFE11D48),
                                     shape = RoundedCornerShape(6.dp)
                                 ) {
                                     Text(
-                                        text = work.type.uppercase(),
+                                        text = "ANIMÉ",
                                         color = Color.White,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
@@ -225,7 +225,7 @@ fun SeriesDetailScreen(
 
                                 Text(
                                     text = "${work.releaseYear}",
-                                    color = Color(0xFFA1A1AA),
+                                    color = Color(0xFF94A3B8),
                                     fontSize = 12.sp
                                 )
                             }
@@ -244,8 +244,8 @@ fun SeriesDetailScreen(
                             if (work.genres.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = work.genres.joinToString(" • "),
-                                    color = Color(0xFFA1A1AA),
+                                    text = work.genres.joinToString(" · "),
+                                    color = Color(0xFF94A3B8),
                                     fontSize = 12.sp
                                 )
                             }
@@ -296,7 +296,7 @@ fun SeriesDetailScreen(
                             Icon(
                                 imageVector = CineFlowIcons.Download,
                                 contentDescription = null,
-                                tint = Color(0xFFEF4444),
+                                tint = Color(0xFFF43F5E),
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
@@ -327,10 +327,10 @@ fun SeriesDetailScreen(
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = Color(0xFFDC2626),
+                                        selectedContainerColor = Color(0xFFE11D48),
                                         selectedLabelColor = Color.White,
-                                        containerColor = Color(0xFF18181B),
-                                        labelColor = Color(0xFFA1A1AA)
+                                        containerColor = Color(0xFF11131B),
+                                        labelColor = Color(0xFF94A3B8)
                                     )
                                 )
                             }
@@ -353,10 +353,10 @@ fun SeriesDetailScreen(
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = Color(0xFFDC2626),
+                                        selectedContainerColor = Color(0xFFE11D48),
                                         selectedLabelColor = Color.White,
-                                        containerColor = Color(0xFF18181B),
-                                        labelColor = Color(0xFFA1A1AA)
+                                        containerColor = Color(0xFF11131B),
+                                        labelColor = Color(0xFF94A3B8)
                                     )
                                 )
                             }
@@ -384,12 +384,12 @@ private fun EpisodeRowCard(
 ) {
     Surface(
         onClick = onClick,
-        color = Color(0xFF18181B),
+        color = Color(0xFF11131B),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 6.dp)
-            .border(1.dp, Color(0xFF27272A), RoundedCornerShape(16.dp))
+            .border(1.dp, Color(0xFF242938), RoundedCornerShape(16.dp))
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -402,7 +402,7 @@ private fun EpisodeRowCard(
                 ) {
                     Text(
                         text = episode.codeEpisode ?: "Ép. ${episode.episode}",
-                        color = Color(0xFFEF4444),
+                        color = Color(0xFFF43F5E),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -421,7 +421,7 @@ private fun EpisodeRowCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     episode.availableLanguages.forEach { lang ->
                         Surface(
-                            color = Color(0xFF27272A),
+                            color = Color(0xFF171A24),
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Text(
@@ -435,8 +435,8 @@ private fun EpisodeRowCard(
                     }
 
                     Text(
-                        text = "• ${episode.duration}",
-                        color = Color(0xFF71717A),
+                        text = "· ${episode.duration}",
+                        color = Color(0xFF64748B),
                         fontSize = 11.sp
                     )
                 }
@@ -460,7 +460,7 @@ private fun EpisodeRowCard(
                 }
             } else {
                 Surface(
-                    color = Color(0xFFDC2626),
+                    color = Color(0xFFE11D48),
                     shape = CircleShape
                 ) {
                     Icon(

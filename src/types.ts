@@ -106,6 +106,9 @@ export interface GroupedWork {
   episodes: GroupedEpisode[];
   availableLanguages: LanguageCode[];
   episodesCached?: boolean;
+  isPopular?: boolean;
+  isNew?: boolean;
+  popularRank?: number;
 }
 
 export type ServiceStatus = 'checking' | 'connected' | 'not_configured' | 'error';

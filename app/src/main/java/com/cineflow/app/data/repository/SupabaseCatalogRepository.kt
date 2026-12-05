@@ -46,6 +46,19 @@ data class BalancedCatalogResult(
     val totalEstimate: Long? = null
 )
 
+data class DiscoverySpotlight(
+    val popular: List<GroupedWork>,
+    val newest: List<GroupedWork>
+)
+
+private data class AniListDiscoveryEntry(
+    val titles: List<String>,
+    val posterUrl: String,
+    val backdropUrl: String,
+    val rating: Double?,
+    val year: Int?
+)
+
 class SupabaseCatalogRepository {
 
     private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
@@ -144,7 +157,13 @@ class SupabaseCatalogRepository {
 
     companion object {
         private const val FILM_SELECT_FIELDS = "id,media_type,titre,titre_serie,saison,episode,code_episode,annee,cle_tri,tmdb_id,slug"
+        private const val LECTEUR_SELECT_FIELDS = "id,film_id,nom_serveur,fournisseur,url_iframe,langue,statut,qualite"
+        private const val DISCOVERY_PREFS = "animstream_discovery_cache"
+        private const val DISCOVERY_TTL_MS = 6L * 60L * 60L * 1000L
+        private const val LECTEURS_TTL_MS = 30L * 60L * 1000L
     }
+
+    private val lecteurMemoryCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<LecteurRowDto>>>()
 
     /**
      * Charge une tranche par `media_type` triée par `cle_tri ASC` sans télécharger `lecteurs` ni affiches TMDB.
@@ -196,7 +215,7 @@ class SupabaseCatalogRepository {
         onProgress: (Int) -> Unit = {}
     ): List<GroupedWork> = withContext(Dispatchers.IO) {
         require(SupabaseManager.isConfigured) {
-            "SUPABASE_URL et SUPABASE_ANON_KEY doivent être configurés."
+            "Catalogue momentanément indisponible. Vérifiez votre connexion internet."
         }
 
         val db = AppDatabase.getDatabase(context)
@@ -254,8 +273,7 @@ class SupabaseCatalogRepository {
                 val res = supabaseGet(url, preferCount = false)
                 if (res.statusCode !in 200..299) {
                     if (page == 0 && aggregated.isEmpty()) {
-                        val detail = res.body.take(180).ifBlank { "HTTP ${res.statusCode}" }
-                        throw IllegalStateException("Supabase (${res.statusCode}) : $detail")
+                        throw IllegalStateException("Impossible de charger le catalogue pour le moment. Réessayez dans un instant.")
                     }
                     break
                 }
@@ -416,64 +434,26 @@ class SupabaseCatalogRepository {
         }
 
         val rows = mutableListOf<FilmRowDto>()
-        if (work.type == "film") {
-            val ids = work.episodes.flatMap { it.sourceFilmIds }.distinct()
-            if (ids.isNotEmpty()) {
-                val inExpr = ids.joinToString(",") { id ->
-                    if (id.all(Char::isDigit)) id else "\"${id.replace("\"", "")}\""
-                }
-                val encodedIn = URLEncoder.encode("($inExpr)", "UTF-8")
-                val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&id=in.$encodedIn&limit=50"
-                val res = supabaseGet(url, preferCount = false)
-                if (res.statusCode in 200..299 && res.body.isNotBlank()) {
-                    runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }
-                        .getOrNull()?.let { rows.addAll(it) }
-                }
-            }
-            if (rows.isEmpty()) {
-                val encodedTitle = URLEncoder.encode(work.titreSerie, "UTF-8")
-                val orExpr = URLEncoder.encode("(titre_serie.eq.$encodedTitle,titre.eq.$encodedTitle)", "UTF-8")
-                val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&media_type=eq.film&or=$orExpr&limit=50"
-                val res = supabaseGet(url, preferCount = false)
-                if (res.statusCode in 200..299 && res.body.isNotBlank()) {
-                    runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }
-                        .getOrNull()?.let { rows.addAll(it) }
-                }
-            }
-            if (rows.isEmpty()) {
-                val cleanTitle = work.titreSerie.replace("(", " ").replace(")", " ").replace(",", " ").replace("*", " ").trim()
-                if (cleanTitle.isNotBlank()) {
-                    val orExpr = URLEncoder.encode("(titre_serie.ilike.*$cleanTitle*,titre.ilike.*$cleanTitle*)", "UTF-8")
-                    val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&media_type=eq.film&or=$orExpr&limit=50"
-                    val res = supabaseGet(url, preferCount = false)
-                    if (res.statusCode in 200..299 && res.body.isNotBlank()) {
-                        runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }
-                            .getOrNull()?.let { rows.addAll(it) }
-                    }
-                }
-            }
-        } else {
-            val encodedTitle = URLEncoder.encode(work.titreSerie, "UTF-8")
-            for (page in 0 until 5) {
-                val offset = page * 1000
-                val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&titre_serie=eq.$encodedTitle&media_type=eq.${work.type}&order=cle_tri.asc&offset=$offset&limit=1000"
-                val res = supabaseGet(url, preferCount = false)
-                if (res.statusCode !in 200..299 || res.body.isBlank()) break
-                val batch = runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }.getOrNull() ?: break
-                rows.addAll(batch)
-                if (batch.size < 1000) break
-            }
+        val encodedTitle = URLEncoder.encode(work.titreSerie, "UTF-8")
+        for (page in 0 until 5) {
+            val offset = page * 1000
+            val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&titre_serie=eq.$encodedTitle&order=cle_tri.asc&offset=$offset&limit=1000"
+            val res = supabaseGet(url, preferCount = false)
+            if (res.statusCode !in 200..299 || res.body.isBlank()) break
+            val batch = runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }.getOrNull() ?: break
+            rows.addAll(batch)
+            if (batch.size < 1000) break
+        }
 
-            if (rows.isEmpty()) {
-                val cleanTitle = work.titreSerie.replace("(", " ").replace(")", " ").replace(",", " ").replace("*", " ").trim()
-                if (cleanTitle.isNotBlank()) {
-                    val orExpr = URLEncoder.encode("(titre_serie.ilike.*$cleanTitle*,titre.ilike.*$cleanTitle*)", "UTF-8")
-                    val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&media_type=eq.${work.type}&or=$orExpr&order=cle_tri.asc&limit=1000"
-                    val res = supabaseGet(url, preferCount = false)
-                    if (res.statusCode in 200..299 && res.body.isNotBlank()) {
-                        runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }
-                            .getOrNull()?.let { rows.addAll(it) }
-                    }
+        if (rows.isEmpty()) {
+            val cleanTitle = work.titreSerie.replace("(", " ").replace(")", " ").replace(",", " ").replace("*", " ").trim()
+            if (cleanTitle.isNotBlank()) {
+                val orExpr = URLEncoder.encode("(titre_serie.ilike.*$cleanTitle*,titre.ilike.*$cleanTitle*)", "UTF-8")
+                val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&or=$orExpr&order=cle_tri.asc&limit=1000"
+                val res = supabaseGet(url, preferCount = false)
+                if (res.statusCode in 200..299 && res.body.isNotBlank()) {
+                    runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }
+                        .getOrNull()?.let { rows.addAll(it) }
                 }
             }
         }
@@ -565,20 +545,29 @@ class SupabaseCatalogRepository {
             val cleanIds = filmIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             if (cleanIds.isEmpty() || !SupabaseManager.isConfigured) return@withContext emptyList()
 
+            val cacheKey = cleanIds.sorted().joinToString(",")
+            val cached = lecteurMemoryCache[cacheKey]
+            if (cached != null && System.currentTimeMillis() - cached.first < LECTEURS_TTL_MS) {
+                return@withContext cached.second
+            }
+
             val results = mutableListOf<LecteurRowDto>()
-            // Traiter par paquets de 60 IDs pour éviter une URL trop longue lors des téléchargements de saison
+            // Traiter par paquets de 60 IDs avec colonnes minimales pour économiser la bande passante
             cleanIds.chunked(60).forEach { chunk ->
                 val inExpr = chunk.joinToString(",") { id ->
                     if (id.all(Char::isDigit)) id else "\"${id.replace("\"", "")}\""
                 }
                 val encodedIn = URLEncoder.encode("($inExpr)", "UTF-8")
-                val url = "${SupabaseManager.supabaseUrl}/rest/v1/lecteurs?select=*&film_id=in.$encodedIn&limit=1000"
+                val url = "${SupabaseManager.supabaseUrl}/rest/v1/lecteurs?select=$LECTEUR_SELECT_FIELDS&film_id=in.$encodedIn&limit=1000"
                 val res = supabaseGet(url, preferCount = false)
                 if (res.statusCode in 200..299 && res.body.isNotBlank()) {
                     runCatching { jsonParser.decodeFromString<List<LecteurRowDto>>(res.body) }
                         .getOrNull()
                         ?.let { results.addAll(it) }
                 }
+            }
+            if (results.isNotEmpty()) {
+                lecteurMemoryCache[cacheKey] = System.currentTimeMillis() to results
             }
             results
         }
@@ -1153,6 +1142,203 @@ class SupabaseCatalogRepository {
                 releaseYear = year
             )
         }.getOrNull()
+    }
+
+    private fun normalizeMatchKey(raw: String): String {
+        val cleaned = cleanTitleForSearch(raw).lowercase()
+        val decomposed = java.text.Normalizer.normalize(cleaned, java.text.Normalizer.Form.NFD)
+        return decomposed
+            .replace(Regex("[\\p{InCombiningDiacriticalMarks}]"), "")
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+    }
+
+    private fun parseAniListDiscoveryPage(pageObj: JsonObject?): List<AniListDiscoveryEntry> {
+        val mediaArr = pageObj?.get("media")?.jsonArray ?: return emptyList()
+        return mediaArr.mapNotNull { elem ->
+            val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
+            val titleObj = obj["title"]?.jsonObject
+            val titleList = buildList {
+                titleObj?.get("english")?.jsonPrimitive?.contentOrNull?.let(::add)
+                titleObj?.get("romaji")?.jsonPrimitive?.contentOrNull?.let(::add)
+                obj["synonyms"]?.jsonArray?.forEach { syn ->
+                    syn.jsonPrimitive.contentOrNull?.let(::add)
+                }
+            }.filter { it.isNotBlank() }
+            val coverObj = obj["coverImage"]?.jsonObject
+            val poster = coverObj?.get("extraLarge")?.jsonPrimitive?.contentOrNull
+                ?: coverObj?.get("large")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val banner = obj["bannerImage"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val score = obj["averageScore"]?.jsonPrimitive?.intOrNull
+                ?.let { kotlin.math.round((it / 10.0) * 10.0) / 10.0 }
+            val year = obj["seasonYear"]?.jsonPrimitive?.intOrNull
+            if (titleList.isEmpty()) null
+            else AniListDiscoveryEntry(titleList, poster, banner.ifBlank { poster }, score, year)
+        }
+    }
+
+    private fun matchSpotlight(
+        feed: List<AniListDiscoveryEntry>,
+        works: List<GroupedWork>,
+        limit: Int
+    ): List<GroupedWork> {
+        if (feed.isEmpty() || works.isEmpty()) return emptyList()
+        val exactMap = LinkedHashMap<String, GroupedWork>()
+        val indexed = works.map { w ->
+            val keys = listOfNotNull(w.titreSerie, w.originalTitle)
+                .map(::normalizeMatchKey)
+                .filter { it.isNotEmpty() }
+            keys.forEach { k -> if (!exactMap.containsKey(k)) exactMap[k] = w }
+            w to keys
+        }
+
+        val usedIds = HashSet<String>()
+        val matched = ArrayList<GroupedWork>(limit)
+
+        for (entry in feed) {
+            if (matched.size >= limit) break
+            val candidates = entry.titles.map(::normalizeMatchKey).filter { it.length >= 3 }
+            var found: GroupedWork? = null
+
+            for (cand in candidates) {
+                val exact = exactMap[cand]
+                if (exact != null && !usedIds.contains(exact.id)) {
+                    found = exact
+                    break
+                }
+            }
+
+            if (found == null) {
+                for (cand in candidates) {
+                    if (cand.length < 5) continue
+                    val partial = indexed.firstOrNull { (w, keys) ->
+                        !usedIds.contains(w.id) &&
+                            keys.any { k -> k.length >= 5 && (k.contains(cand) || cand.contains(k)) }
+                    }?.first
+                    if (partial != null) {
+                        found = partial
+                        break
+                    }
+                }
+            }
+
+            if (found != null) {
+                usedIds.add(found.id)
+                matched.add(
+                    found.copy(
+                        posterUrl = entry.posterUrl,
+                        backdropUrl = entry.backdropUrl,
+                        rating = entry.rating ?: found.rating,
+                        releaseYear = entry.year ?: found.releaseYear
+                    )
+                )
+            }
+        }
+        return matched
+    }
+
+    /**
+     * Charge les sections « Populaires » et « Nouveautés » en 1 seule requête AniList (0 octet Supabase),
+     * mise en cache 6h localement et croisée avec le catalogue local A–Z.
+     */
+    suspend fun fetchDiscoverySpotlight(
+        context: Context,
+        works: List<GroupedWork>
+    ): DiscoverySpotlight = withContext(Dispatchers.IO) {
+        if (works.isEmpty()) return@withContext DiscoverySpotlight(emptyList(), emptyList())
+
+        val prefs = context.getSharedPreferences(DISCOVERY_PREFS, Context.MODE_PRIVATE)
+        val cachedAt = prefs.getLong("saved_at", 0L)
+        val cachedJson = prefs.getString("payload", null)
+
+        var rawBody: String? = if (
+            !cachedJson.isNullOrBlank() &&
+            System.currentTimeMillis() - cachedAt < DISCOVERY_TTL_MS
+        ) cachedJson else null
+
+        if (rawBody == null) {
+            val gql = """
+                query {
+                  popular: Page(page: 1, perPage: 30) {
+                    media(type: ANIME, sort: TRENDING_DESC) {
+                      title { romaji english native }
+                      synonyms
+                      coverImage { extraLarge large }
+                      bannerImage
+                      averageScore
+                      seasonYear
+                    }
+                  }
+                  newest: Page(page: 1, perPage: 30) {
+                    media(type: ANIME, status: RELEASING, sort: POPULARITY_DESC) {
+                      title { romaji english native }
+                      synonyms
+                      coverImage { extraLarge large }
+                      bannerImage
+                      averageScore
+                      seasonYear
+                    }
+                  }
+                }
+            """.trimIndent()
+            val payload = buildJsonObject { put("query", gql) }.toString()
+            rawBody = runCatching {
+                val conn = (URL("https://graphql.anilist.co").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 5000
+                    readTimeout = 6000
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                }
+                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode in 200..299) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    conn.disconnect()
+                    if (body.isNotBlank()) {
+                        prefs.edit()
+                            .putLong("saved_at", System.currentTimeMillis())
+                            .putString("payload", body)
+                            .apply()
+                    }
+                    body
+                } else {
+                    conn.disconnect()
+                    null
+                }
+            }.getOrNull()
+        }
+
+        val dataObj = rawBody?.let {
+            runCatching { jsonParser.parseToJsonElement(it).jsonObject["data"]?.jsonObject }.getOrNull()
+        }
+        val popularEntries = parseAniListDiscoveryPage(dataObj?.get("popular")?.jsonObject)
+        val newestEntries = parseAniListDiscoveryPage(dataObj?.get("newest")?.jsonObject)
+
+        var popular = matchSpotlight(popularEntries, works, 16)
+        var newest = matchSpotlight(newestEntries, works, 16)
+
+        if (popular.size < 8) {
+            val used = popular.map { it.id }.toSet()
+            val fallback = works
+                .filterNot { used.contains(it.id) }
+                .sortedWith(compareByDescending<GroupedWork> { it.seasons.size }.thenByDescending { it.rating })
+                .take(16 - popular.size)
+                .map { it.copy(posterUrl = "", backdropUrl = "") }
+            popular = popular + fallback
+        }
+
+        if (newest.size < 8) {
+            val used = newest.map { it.id }.toSet()
+            val fallback = works
+                .filterNot { used.contains(it.id) }
+                .sortedByDescending { it.releaseYear }
+                .take(16 - newest.size)
+                .map { it.copy(posterUrl = "", backdropUrl = "") }
+            newest = newest + fallback
+        }
+
+        DiscoverySpotlight(popular = popular, newest = newest)
     }
 
     fun smartSearch(works: List<GroupedWork>, rawQuery: String): List<GroupedWork> {

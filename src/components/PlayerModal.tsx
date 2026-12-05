@@ -351,10 +351,10 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
               </button>
             )}
             <div>
-              <span className="text-xs text-red-500 font-bold uppercase tracking-wider">
-                {work.titre_serie} {work.type !== 'film' ? `• Saison ${episode.saison} Ép. ${episode.episode}` : ''}
+              <span className="text-xs text-rose-400 font-semibold tracking-wide">
+                {work.titre_serie} · Saison {episode.saison} Ép. {episode.episode}
               </span>
-              <h3 className="text-white font-bold text-base md:text-lg line-clamp-1">
+              <h3 className="font-display text-white font-bold text-base md:text-lg line-clamp-1">
                 {episode.episode_title}
               </h3>
             </div>
@@ -377,9 +377,9 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             {savedProgress &&
               savedProgress.episodeKey === episode.key &&
               shouldOfferResume(savedProgress.positionSec, savedProgress.durationSec) && (
-                <div className="bg-zinc-950 border border-red-500/40 rounded-2xl p-3.5 flex items-center justify-between gap-3">
+                <div className="bg-[#08090C] border border-rose-500/40 rounded-2xl p-3.5 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 text-sm text-zinc-200">
-                    <RotateCcw className="w-4 h-4 text-red-500 shrink-0" />
+                    <RotateCcw className="w-4 h-4 text-rose-500 shrink-0" />
                     <span>
                       Reprise disponible à <strong>{formatPlaybackTime(savedProgress.positionSec)}</strong>
                     </span>
@@ -387,7 +387,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsPlaying(true)}
-                    className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold"
+                    className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
                   >
                     Reprendre
                   </button>
@@ -405,8 +405,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                   onClick={() => setSelectedLang(null)}
                   className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
                     selectedLang === null
-                      ? 'bg-red-600 text-white shadow'
-                      : 'bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-white'
+                      ? 'bg-rose-600 text-white shadow'
+                      : 'bg-[#08090C] border border-white/10 text-zinc-400 hover:text-white'
                   }`}
                 >
                   Toutes ({episode.lecteurs.length})
@@ -418,8 +418,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                     onClick={() => setSelectedLang(lang)}
                     className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
                       selectedLang === lang
-                        ? 'bg-red-600 text-white shadow'
-                        : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:text-white'
+                        ? 'bg-rose-600 text-white shadow'
+                        : 'bg-[#08090C] border border-white/10 text-zinc-300 hover:text-white'
                     }`}
                   >
                     {lang}
@@ -435,7 +435,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
               </span>
 
               {filteredLecteurs.length === 0 ? (
-                <div className="p-6 rounded-2xl bg-zinc-950/60 border border-zinc-800 text-center text-sm text-zinc-400">
+                <div className="p-6 rounded-2xl bg-[#08090C]/60 border border-white/10 text-center text-sm text-zinc-400">
                   Aucune source disponible pour ce filtre.
                 </div>
               ) : (
@@ -452,26 +452,26 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                         onClick={() => setSelectedLecteurId(lecteur.id)}
                         className={`text-left p-4 rounded-2xl border transition-all flex items-center justify-between gap-3 ${
                           !isActif
-                            ? 'bg-zinc-950/40 border-zinc-800/60 opacity-50 cursor-not-allowed'
+                            ? 'bg-[#08090C]/40 border-white/5 opacity-50 cursor-not-allowed'
                             : isSelected
-                            ? 'bg-zinc-800/90 border-red-500 shadow-lg shadow-red-600/10'
-                            : 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-700'
+                            ? 'bg-white/[0.06] border-rose-500 shadow-lg shadow-rose-600/10'
+                            : 'bg-[#08090C]/70 border-white/10 hover:border-white/20'
                         }`}
                       >
                         <div className="space-y-1">
                           <div className="flex items-center gap-2">
-                            <Tv className={`w-4 h-4 ${isActif ? 'text-red-500' : 'text-zinc-600'}`} />
+                            <Tv className={`w-4 h-4 ${isActif ? 'text-rose-500' : 'text-zinc-600'}`} />
                             <span className="font-bold text-white text-sm">
                               {lecteur.nom_serveur}
                             </span>
-                            <span className="text-[11px] font-bold bg-zinc-900 border border-zinc-700 text-zinc-200 px-2 py-0.5 rounded-md">
+                            <span className="text-[11px] font-bold bg-[#11131B] border border-white/10 text-zinc-200 px-2 py-0.5 rounded-md">
                               {lecteur.langue}
                             </span>
                           </div>
                           <div className="flex items-center gap-2 text-xs">
                             {isActif ? (
                               <span className="text-emerald-400 font-medium">
-                                Disponible • {lecteur.qualite}
+                                Disponible · {lecteur.qualite}
                               </span>
                             ) : (
                               <span className="text-rose-400 flex items-center gap-1">
@@ -484,7 +484,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                         <div
                           className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
                             isSelected && isActif
-                              ? 'border-red-500 bg-red-600'
+                              ? 'border-rose-500 bg-rose-600'
                               : 'border-zinc-700'
                           }`}
                         >
@@ -500,13 +500,13 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             </div>
 
             {/* Primary Actions */}
-            <div className="pt-2 space-y-3 border-t border-zinc-800">
+            <div className="pt-2 space-y-3 border-t border-white/10">
               <div className="flex flex-col sm:flex-row gap-3">
                 <button
                   type="button"
                   disabled={!selectedLecteur || selectedLecteur.statut !== 'actif'}
                   onClick={() => setIsPlaying(true)}
-                  className="flex-1 bg-red-600 hover:bg-red-500 disabled:bg-zinc-800 disabled:text-zinc-500 text-white py-3.5 px-6 rounded-2xl font-bold flex items-center justify-center gap-2 shadow-lg shadow-red-600/30 transition-all"
+                  className="flex-1 bg-rose-600 hover:bg-rose-500 disabled:bg-zinc-800 disabled:text-zinc-500 text-white py-3.5 px-6 rounded-2xl font-bold flex items-center justify-center gap-2 shadow-lg shadow-rose-600/25 transition-all"
                 >
                   <Play className="w-5 h-5 fill-current" />
                   <span>Lire en streaming</span>

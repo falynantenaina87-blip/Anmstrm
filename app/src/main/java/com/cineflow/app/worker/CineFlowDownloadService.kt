@@ -150,6 +150,12 @@ class CineFlowDownloadService : DownloadService(
             }
         }
 
+        fun clearHeadersForDownload(episodeKey: String) {
+            if (episodeKey.isNotBlank()) {
+                headersByDownloadId.remove(episodeKey)
+            }
+        }
+
         private fun resolveHeadersForHost(context: Context, host: String): Map<String, String> {
             if (host.isNotBlank()) {
                 headersByHost[host]?.let { return it }
@@ -288,7 +294,7 @@ class CineFlowDownloadService : DownloadService(
                     dbProvider,
                     getDownloadCache(appContext),
                     dynamicHeaderFactory,
-                    Executors.newFixedThreadPool(2)
+                    Executors.newFixedThreadPool(4)
                 ).apply {
                     maxParallelDownloads = 2
                     minRetryCount = 2
@@ -319,6 +325,7 @@ class CineFlowDownloadService : DownloadService(
 
                                     when (download.state) {
                                         Download.STATE_COMPLETED -> {
+                                            clearHeadersForDownload(episodeKey)
                                             dao.updateProgressAndSize(
                                                 id = episodeKey,
                                                 status = DownloadStatus.COMPLETED.name,

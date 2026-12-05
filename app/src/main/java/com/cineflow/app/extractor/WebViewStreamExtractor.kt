@@ -26,6 +26,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -58,12 +60,27 @@ class WebViewStreamExtractor(private val context: Context) {
         "propellerads.com", "juicyads.com", "adnxs.com", "trafficjunky.net",
         "mc.yandex.ru", "onclickalgo.com", "acscdn.com", "histats.com",
         "tsyndicate.com", "highperformanceformat.com", "realsrv.com",
-        "clickadu.com", "hilltopads.net", "admaven.com", "monetag.com"
+        "clickadu.com", "hilltopads.net", "admaven.com", "monetag.com",
+        "googletagmanager.com", "google-analytics.com", "facebook.net"
     )
 
     private val decoyKeywords = listOf(
         "vast", "preroll", "doubleclick", "googlesyndication", "blank.mp4",
-        "empty.mp4", "/ads/", "adserver", "adservice", "popads", "favicon"
+        "empty.mp4", "/ads/", "adserver", "adservice", "popads", "favicon",
+        "trailer", "teaser", "sample.mp4"
+    )
+
+    private val blockedAssetExtensions = listOf(
+        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg",
+        ".woff", ".woff2", ".ttf", ".otf", ".ico", ".css"
+    )
+
+    private val defaultMobileUserAgent =
+        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+    private val htmlStreamRegex = Regex(
+        """(https?:\\?/\\?/[^"'\s<>\\]+\.(?:m3u8|mpd|mp4|webm|m4v)(?:[^"'\s<>\\]*)?)""",
+        RegexOption.IGNORE_CASE
     )
 
     fun normalizeUrl(raw: String): String {
@@ -133,16 +150,22 @@ class WebViewStreamExtractor(private val context: Context) {
             lower.contains("master.txt") || lower.contains("playlist.txt")
     }
 
+    private fun isMasterPlaylist(url: String): Boolean {
+        val lower = url.lowercase()
+        return isAdaptivePlaylist(lower) &&
+            !lower.contains("index-") &&
+            !lower.contains("chunklist") &&
+            !lower.contains("seg-")
+    }
+
     private fun chooseBestCandidate(
         candidates: List<DiscoveredCandidate>,
         targetQuality: DownloadQuality
     ): DiscoveredCandidate? {
         if (candidates.isEmpty()) return null
 
-        // Si l'utilisateur veut une qualité spécifique (ex: 360p, 480p),
-        // préférer un flux adaptatif HLS/DASH (Media3 DownloadHelper extraira exactement cette piste),
-        // sinon choisir le flux direct le plus proche <= maxHeight.
-        val adaptive = candidates.firstOrNull { isAdaptivePlaylist(it.url) }
+        val masterAdaptive = candidates.firstOrNull { isMasterPlaylist(it.url) }
+        val adaptive = masterAdaptive ?: candidates.firstOrNull { isAdaptivePlaylist(it.url) }
         if (targetQuality != DownloadQuality.AUTO && adaptive != null) {
             return adaptive
         }
@@ -173,17 +196,139 @@ class WebViewStreamExtractor(private val context: Context) {
         return lowestKnown ?: adaptive ?: candidates.first()
     }
 
+    private suspend fun probeStreamReachable(
+        streamUrl: String,
+        referer: String,
+        userAgent: String,
+        origin: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4_000
+                readTimeout = 4_000
+                instanceFollowRedirects = true
+                setRequestProperty("Range", "bytes=0-1")
+                setRequestProperty("User-Agent", userAgent)
+                if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                if (origin.isNotBlank()) setRequestProperty("Origin", origin)
+            }
+            val code = conn.responseCode
+            val ct = conn.contentType?.lowercase().orEmpty()
+            conn.disconnect()
+            code in 200..299 && !ct.contains("text/html")
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Pré-détection HTTP ultra-rapide (< 400 ms) sans démarrer de WebView :
+     * détecte les redirections directes vers un flux vidéo/playlist ou les sources visibles dans le HTML.
+     */
+    private suspend fun tryFastHttpSniff(
+        iframeUrl: String,
+        lecteur: ResolvedLecteur,
+        targetQuality: DownloadQuality
+    ): StreamResult? = withContext(Dispatchers.IO) {
+        val uri = runCatching { Uri.parse(iframeUrl) }.getOrNull() ?: return@withContext null
+        val baseOrigin = if (uri.host != null) "${uri.scheme ?: "https"}://${uri.host}" else ""
+
+        val response = runCatching {
+            val conn = (URL(iframeUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4_000
+                readTimeout = 4_500
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", defaultMobileUserAgent)
+                setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                if (baseOrigin.isNotBlank()) setRequestProperty("Referer", baseOrigin)
+            }
+            val code = conn.responseCode
+            val finalUrl = conn.url?.toString()?.trim().orEmpty().ifBlank { iframeUrl }
+            val ct = conn.contentType?.lowercase().orEmpty()
+
+            if (code !in 200..299) {
+                conn.disconnect()
+                return@runCatching null
+            }
+
+            if (ct.startsWith("video/") || ct.contains("mpegurl") || ct.contains("dash+xml") || ct.contains("octet-stream")) {
+                conn.disconnect()
+                val finalUri = runCatching { Uri.parse(finalUrl) }.getOrNull()
+                val finalOrigin = if (finalUri?.host != null) "${finalUri.scheme ?: "https"}://${finalUri.host}" else baseOrigin
+                return@runCatching StreamResult(
+                    streamUrl = finalUrl,
+                    referer = finalUrl,
+                    userAgent = defaultMobileUserAgent,
+                    origin = finalOrigin,
+                    cookie = "",
+                    usedLecteur = lecteur
+                )
+            }
+
+            if (!ct.contains("html") && !ct.contains("text/") && !ct.contains("json")) {
+                conn.disconnect()
+                return@runCatching null
+            }
+
+            val limitedText = conn.inputStream?.bufferedReader()?.use { reader ->
+                val buf = CharArray(262_144)
+                val read = reader.read(buf)
+                if (read > 0) String(buf, 0, read) else ""
+            }.orEmpty()
+            conn.disconnect()
+
+            val discovered = htmlStreamRegex.findAll(limitedText)
+                .map { it.groupValues[1].replace("\\/", "/") }
+                .map { normalizeUrl(it) }
+                .filter { isLikelyStreamUrl(it) }
+                .distinct()
+                .take(8)
+                .map { url ->
+                    DiscoveredCandidate(
+                        url = url,
+                        qualityHeight = parseQualityHeight(url),
+                        pageUrl = finalUrl
+                    )
+                }
+                .toList()
+
+            val best = chooseBestCandidate(discovered, targetQuality) ?: return@runCatching null
+            val finalUri = runCatching { Uri.parse(finalUrl) }.getOrNull()
+            val finalOrigin = if (finalUri?.host != null) "${finalUri.scheme ?: "https"}://${finalUri.host}" else baseOrigin
+            StreamResult(
+                streamUrl = best.url,
+                referer = finalUrl,
+                userAgent = defaultMobileUserAgent,
+                origin = finalOrigin,
+                cookie = "",
+                usedLecteur = lecteur
+            )
+        }.getOrNull() ?: return@withContext null
+
+        if (probeStreamReachable(response.streamUrl, response.referer, response.userAgent, response.origin)) {
+            response
+        } else {
+            null
+        }
+    }
+
     suspend fun extractWithFallback(
         episode: GroupedEpisode,
         primaryLecteur: ResolvedLecteur,
         targetQuality: DownloadQuality = DownloadQuality.AUTO,
-        timeoutPerServerMs: Long = 10_000L,
-        maxCandidates: Int = 4
+        timeoutPerServerMs: Long = 8_000L,
+        maxCandidates: Int = 4,
+        excludeLecteurIds: Set<String> = emptySet(),
+        onAttempt: ((index: Int, total: Int, serverName: String) -> Unit)? = null
     ): StreamResult? {
         val primaryNormalized = primaryLecteur.copy(urlIframe = normalizeUrl(primaryLecteur.urlIframe))
 
         val activeOthers = episode.lecteurs
-            .filter { it.id != primaryNormalized.id && it.urlIframe.isNotBlank() }
+            .filter {
+                it.id != primaryNormalized.id &&
+                    !excludeLecteurIds.contains(it.id) &&
+                    it.urlIframe.isNotBlank()
+            }
             .filter { it.statut == StatutLecteur.ACTIF }
 
         val sameLanguage = activeOthers.filter { it.langue == primaryNormalized.langue }
@@ -194,24 +339,34 @@ class WebViewStreamExtractor(private val context: Context) {
         val otherLanguages = activeOthers.filter { it.langue != primaryNormalized.langue }
 
         val orderedCandidates = buildList {
-            if (primaryNormalized.urlIframe.isNotBlank()) add(primaryNormalized)
+            if (primaryNormalized.urlIframe.isNotBlank() && !excludeLecteurIds.contains(primaryNormalized.id)) {
+                add(primaryNormalized)
+            }
             addAll(sameLanguage)
             addAll(otherLanguages)
         }.take(maxCandidates)
 
-        for (candidate in orderedCandidates) {
+        for ((idx, candidate) in orderedCandidates.withIndex()) {
+            onAttempt?.invoke(idx + 1, orderedCandidates.size, candidate.nomServeur)
             val cleanUrl = normalizeUrl(candidate.urlIframe)
             if (isDirectMediaUrl(cleanUrl) && !cleanUrl.contains(".html", ignoreCase = true)) {
                 val uri = runCatching { Uri.parse(cleanUrl) }.getOrNull()
                 val origin = if (uri?.host != null) "${uri.scheme ?: "https"}://${uri.host}" else ""
-                return StreamResult(
-                    streamUrl = cleanUrl,
-                    referer = cleanUrl,
-                    userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
-                    origin = origin,
-                    cookie = "",
-                    usedLecteur = candidate
-                )
+                if (probeStreamReachable(cleanUrl, cleanUrl, defaultMobileUserAgent, origin)) {
+                    return StreamResult(
+                        streamUrl = cleanUrl,
+                        referer = cleanUrl,
+                        userAgent = defaultMobileUserAgent,
+                        origin = origin,
+                        cookie = "",
+                        usedLecteur = candidate
+                    )
+                }
+            }
+
+            val fastSniff = tryFastHttpSniff(cleanUrl, candidate, targetQuality)
+            if (fastSniff != null) {
+                return fastSniff
             }
 
             val captured = withTimeoutOrNull(timeoutPerServerMs) {
@@ -249,6 +404,8 @@ class WebViewStreamExtractor(private val context: Context) {
                             javaScriptEnabled = true
                             domStorageEnabled = true
                             mediaPlaybackRequiresUserGesture = false
+                            loadsImagesAutomatically = false
+                            blockNetworkImage = true
                             setSupportMultipleWindows(false)
                             javaScriptCanOpenWindowsAutomatically = false
                             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -506,7 +663,14 @@ class WebViewStreamExtractor(private val context: Context) {
 
                         if (!resolved.get() && isLikelyStreamUrl(url)) {
                             recordCandidate(url, null, request.requestHeaders ?: emptyMap())
+                            return super.shouldInterceptRequest(view, request)
                         }
+
+                        val cleanPath = url.lowercase().substringBefore('?').substringBefore('#')
+                        if (blockedAssetExtensions.any { cleanPath.endsWith(it) }) {
+                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                        }
+
                         return super.shouldInterceptRequest(view, request)
                     }
                 }

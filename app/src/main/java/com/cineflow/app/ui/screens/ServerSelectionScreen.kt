@@ -39,7 +39,7 @@ fun DownloadQualityDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF18181B),
+        containerColor = Color(0xFF11131B),
         titleContentColor = Color.White,
         textContentColor = Color(0xFFE4E4E7),
         title = {
@@ -53,7 +53,7 @@ fun DownloadQualityDialog(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = subtitle,
-                        color = Color(0xFFA1A1AA),
+                        color = Color(0xFF94A3B8),
                         fontSize = 12.sp
                     )
                 }
@@ -64,13 +64,13 @@ fun DownloadQualityDialog(
                 DownloadQuality.entries.forEach { quality ->
                     val selected = pickedQuality == quality
                     Surface(
-                        color = if (selected) Color(0xFF27272A) else Color(0xFF09090B),
+                        color = if (selected) Color(0xFF171A24) else Color(0xFF08090C),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(
                                 width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) Color(0xFFDC2626) else Color(0xFF27272A),
+                                color = if (selected) Color(0xFFE11D48) else Color(0xFF242938),
                                 shape = RoundedCornerShape(12.dp)
                             )
                             .clickable { pickedQuality = quality }
@@ -89,14 +89,14 @@ fun DownloadQualityDialog(
                                 )
                                 Text(
                                     text = quality.hint,
-                                    color = Color(0xFFA1A1AA),
+                                    color = Color(0xFF94A3B8),
                                     fontSize = 11.sp
                                 )
                             }
                             RadioButton(
                                 selected = selected,
                                 onClick = { pickedQuality = quality },
-                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFFDC2626))
+                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFFE11D48))
                             )
                         }
                     }
@@ -106,7 +106,7 @@ fun DownloadQualityDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(pickedQuality) },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
                 shape = RoundedCornerShape(10.dp)
             ) {
                 Text("Télécharger (${pickedQuality.label})", fontWeight = FontWeight.Bold)
@@ -114,7 +114,7 @@ fun DownloadQualityDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Annuler", color = Color(0xFFA1A1AA))
+                Text("Annuler", color = Color(0xFF94A3B8))
             }
         }
     )
@@ -175,10 +175,10 @@ fun ServerSelectionScreen(
     }
 
     Scaffold(
-        containerColor = Color(0xFF09090B),
+        containerColor = Color(0xFF08090C),
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF09090B)),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF08090C)),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
@@ -192,7 +192,7 @@ fun ServerSelectionScreen(
                     Column {
                         Text(
                             text = "${episode.titreSerie} • S${episode.saison} Ép.${episode.episode}",
-                            color = Color(0xFFEF4444),
+                            color = Color(0xFFF43F5E),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -215,7 +215,7 @@ fun ServerSelectionScreen(
         ) {
             Text(
                 text = "Choisir la langue",
-                color = Color(0xFFA1A1AA),
+                color = Color(0xFF94A3B8),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -228,8 +228,10 @@ fun ServerSelectionScreen(
                         onClick = { selectedLanguage = null },
                         label = { Text("Toutes") },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Color(0xFFDC2626),
-                            selectedLabelColor = Color.White
+                            selectedContainerColor = Color(0xFFE11D48),
+                            selectedLabelColor = Color.White,
+                            containerColor = Color(0xFF11131B),
+                            labelColor = Color(0xFF94A3B8)
                         )
                     )
                 }
@@ -239,8 +241,10 @@ fun ServerSelectionScreen(
                         onClick = { selectedLanguage = lang },
                         label = { Text(lang.label, fontWeight = FontWeight.Bold) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Color(0xFFDC2626),
-                            selectedLabelColor = Color.White
+                            selectedContainerColor = Color(0xFFE11D48),
+                            selectedLabelColor = Color.White,
+                            containerColor = Color(0xFF11131B),
+                            labelColor = Color(0xFF94A3B8)
                         )
                     )
                 }
@@ -319,15 +323,15 @@ fun ServerSelectionScreen(
                         val isSelected = selectedLecteur?.id == lecteur.id
                         val isActif = lecteur.statut == StatutLecteur.ACTIF
 
-                        Surface(
+                Surface(
                             onClick = { if (isActif) selectedLecteur = lecteur },
-                            color = if (isSelected) Color(0xFF27272A) else Color(0xFF18181B),
+                            color = if (isSelected) Color(0xFF171A24) else Color(0xFF11131B),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
                                     width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) Color(0xFFDC2626) else Color(0xFF27272A),
+                                    color = if (isSelected) Color(0xFFE11D48) else Color(0xFF242938),
                                     shape = RoundedCornerShape(14.dp)
                                 )
                         ) {
@@ -343,12 +347,12 @@ fun ServerSelectionScreen(
                                     ) {
                                         Text(
                                             text = lecteur.nomServeur,
-                                            color = if (isActif) Color.White else Color(0xFF71717A),
+                                            color = if (isActif) Color.White else Color(0xFF64748B),
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 15.sp
                                         )
                                         Surface(
-                                            color = Color(0xFF3F3F46),
+                                            color = Color(0xFF242938),
                                             shape = RoundedCornerShape(6.dp)
                                         ) {
                                             Text(
@@ -362,7 +366,7 @@ fun ServerSelectionScreen(
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = if (isActif) "Disponible • ${lecteur.qualite}" else "Indisponible actuellement",
+                                        text = if (isActif) "Disponible · ${lecteur.qualite}" else "Indisponible actuellement",
                                         color = if (isActif) Color(0xFF34D399) else Color(0xFFF87171),
                                         fontSize = 12.sp
                                     )
@@ -371,7 +375,8 @@ fun ServerSelectionScreen(
                                 RadioButton(
                                     selected = isSelected,
                                     enabled = isActif,
-                                    onClick = { if (isActif) selectedLecteur = lecteur }
+                                    onClick = { if (isActif) selectedLecteur = lecteur },
+                                    colors = RadioButtonDefaults.colors(selectedColor = Color(0xFFE11D48))
                                 )
                             }
                         }
@@ -388,7 +393,7 @@ fun ServerSelectionScreen(
                 Button(
                     onClick = { selectedLecteur?.let(onPlayStream) },
                     enabled = selectedLecteur != null,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -422,7 +427,7 @@ fun ServerSelectionScreen(
                     Icon(
                         imageVector = CineFlowIcons.Download,
                         contentDescription = null,
-                        tint = Color(0xFFEF4444),
+                        tint = Color(0xFFF43F5E),
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(6.dp))

@@ -18,6 +18,14 @@ const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p';
 const LIGHTWEIGHT_FILM_FIELDS =
   'id,media_type,titre,titre_serie,saison,episode,code_episode,annee,cle_tri,tmdb_id,slug';
 
+const LIGHTWEIGHT_LECTEUR_FIELDS =
+  'id,film_id,nom_serveur,fournisseur,url_iframe,langue,statut,qualite';
+
+const DISCOVERY_CACHE_KEY = 'animstream_discovery_cache_v1';
+const DISCOVERY_TTL_MS = 6 * 60 * 60 * 1000;
+const LECTEURS_MEM_CACHE = new Map<string, { fetchedAt: number; rows: RawLecteurRow[] }>();
+const LECTEURS_TTL_MS = 30 * 60 * 1000;
+
 function normalizeSupabaseUrl(rawUrl: string): string {
   return rawUrl.trim().replace(/\/+$/, '');
 }
@@ -46,6 +54,15 @@ function formatInFilterList(ids: string[]): string {
     .filter(Boolean)
     .map(id => (/^\d+$/.test(id) ? id : `"${id.replace(/"/g, '')}"`))
     .join(',');
+}
+
+function normalizeMatchKey(raw: string): string {
+  return cleanTitleForSearch(raw)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
 }
 
 async function tmdbFetchJson(
@@ -95,7 +112,7 @@ export async function checkConnectionStatus(
       const total = parseContentRangeTotal(res.headers.get('content-range'));
       return {
         status: 'connected',
-        detail: total ? `Connecté (${total.toLocaleString('fr-FR')} fiches)` : 'Connecté'
+        detail: total ? `${total.toLocaleString('fr-FR')} fiches` : 'Connecté'
       };
     } catch {
       return { status: 'error', detail: 'Injoignable' };
@@ -104,19 +121,13 @@ export async function checkConnectionStatus(
 
   const tmdbPromise: Promise<ServiceCheckResult> = (async () => {
     if (!cleanTmdbKey) {
-      return { status: 'not_configured', detail: 'Clé absente (repli AniList)' };
+      return { status: 'not_configured', detail: 'AniList actif' };
     }
     const check = await tmdbFetchJson('/configuration', cleanTmdbKey);
     if (check.status >= 200 && check.status < 300) {
       return { status: 'connected', detail: 'Connecté' };
     }
-    if (check.status === 401 || check.status === 403) {
-      return { status: 'error', detail: `Clé invalide (${check.status})` };
-    }
-    return {
-      status: 'error',
-      detail: check.status > 0 ? `Erreur HTTP ${check.status}` : 'Injoignable'
-    };
+    return { status: 'error', detail: 'Indisponible' };
   })();
 
   const [supabase, tmdb] = await Promise.all([supabasePromise, tmdbPromise]);
@@ -127,8 +138,8 @@ async function fetchTmdbMetadata(
   work: GroupedWork,
   apiKey: string
 ): Promise<{ poster_url: string; backdrop_url: string; synopsis: string; tmdb_id?: number } | null> {
-  const preferredType = work.type === 'film' ? 'movie' : 'tv';
-  const fallbackType = preferredType === 'movie' ? 'tv' : 'movie';
+  const preferredType = 'tv';
+  const fallbackType = 'movie';
 
   const extract = (data: Record<string, unknown>) => {
     const posterPath = typeof data.poster_path === 'string' ? data.poster_path : '';
@@ -154,9 +165,7 @@ async function fetchTmdbMetadata(
   const candidates = buildTitleSearchCandidates(work.titre_serie, work.original_title);
   const yearParam =
     work.has_explicit_year && work.release_year > 1900
-      ? preferredType === 'movie'
-        ? `&year=${work.release_year}`
-        : `&first_air_date_year=${work.release_year}`
+      ? `&first_air_date_year=${work.release_year}`
       : '';
 
   for (const title of candidates) {
@@ -187,7 +196,7 @@ async function fetchTmdbMetadata(
 
 async function fetchAniListMetadata(
   work: GroupedWork
-): Promise<{ poster_url: string; backdrop_url: string; synopsis: string } | null> {
+): Promise<{ poster_url: string; backdrop_url: string; synopsis: string; rating?: number } | null> {
   const queryTitle = cleanTitleForSearch(work.original_title || work.titre_serie);
   if (!queryTitle) return null;
 
@@ -197,6 +206,7 @@ async function fetchAniListMetadata(
         coverImage { extraLarge large }
         bannerImage
         description(asHtml: false)
+        averageScore
       }
     }
   `;
@@ -214,6 +224,7 @@ async function fetchAniListMetadata(
           coverImage?: { extraLarge?: string; large?: string };
           bannerImage?: string;
           description?: string;
+          averageScore?: number;
         };
       };
     };
@@ -221,10 +232,15 @@ async function fetchAniListMetadata(
     if (!media) return null;
     const poster = media.coverImage?.extraLarge || media.coverImage?.large || '';
     if (!poster) return null;
+    const score =
+      typeof media.averageScore === 'number' && media.averageScore > 0
+        ? Math.round((media.averageScore / 10) * 10) / 10
+        : undefined;
     return {
       poster_url: poster,
       backdrop_url: media.bannerImage || poster,
-      synopsis: (media.description || '').replace(/<[^>]*>/g, '').trim()
+      synopsis: (media.description || '').replace(/<[^>]*>/g, '').trim(),
+      rating: score
     };
   } catch {
     return null;
@@ -232,8 +248,7 @@ async function fetchAniListMetadata(
 }
 
 /**
- * Récupère l'affiche TMDB (ou repli AniList) uniquement pour la série actuellement ouverte en détail.
- * Ne met rien en cache global et ne touche pas au catalogue d'accueil.
+ * Récupère l'affiche uniquement pour l'animé actuellement ouvert en détail (éphémère).
  */
 export async function fetchSingleWorkTmdbPoster(
   work: GroupedWork,
@@ -244,6 +259,7 @@ export async function fetchSingleWorkTmdbPoster(
   let backdrop = work.backdrop_url;
   let synopsis = work.synopsis;
   let tmdbId = work.tmdb_id;
+  let rating = work.rating;
 
   if (cleanTmdbKey) {
     const tmdb = await fetchTmdbMetadata(work, cleanTmdbKey);
@@ -261,6 +277,7 @@ export async function fetchSingleWorkTmdbPoster(
       poster = poster || aniList.poster_url;
       backdrop = backdrop || aniList.backdrop_url;
       synopsis = synopsis || aniList.synopsis;
+      if (!rating && aniList.rating) rating = aniList.rating;
     }
   }
 
@@ -270,8 +287,216 @@ export async function fetchSingleWorkTmdbPoster(
     poster_url: poster,
     backdrop_url: backdrop || poster,
     synopsis,
-    tmdb_id: tmdbId
+    tmdb_id: tmdbId,
+    rating
   };
+}
+
+interface AniListDiscoveryMedia {
+  title?: { romaji?: string; english?: string; native?: string };
+  synonyms?: string[];
+  coverImage?: { extraLarge?: string; large?: string };
+  bannerImage?: string;
+  averageScore?: number;
+  seasonYear?: number;
+}
+
+export interface DiscoverySpotlight {
+  popular: GroupedWork[];
+  newest: GroupedWork[];
+}
+
+function matchDiscoveryItems(
+  mediaList: AniListDiscoveryMedia[],
+  works: GroupedWork[],
+  limit: number,
+  tag: 'popular' | 'new'
+): GroupedWork[] {
+  if (works.length === 0 || mediaList.length === 0) return [];
+
+  const exactLookup = new Map<string, GroupedWork>();
+  const indexedWorks = works.map(w => {
+    const keys = [w.titre_serie, w.original_title || '']
+      .map(normalizeMatchKey)
+      .filter(Boolean);
+    for (const k of keys) {
+      if (!exactLookup.has(k)) exactLookup.set(k, w);
+    }
+    return { work: w, keys };
+  });
+
+  const matchedIds = new Set<string>();
+  const results: GroupedWork[] = [];
+
+  for (let i = 0; i < mediaList.length && results.length < limit; i++) {
+    const item = mediaList[i];
+    const candidates = [
+      item.title?.english,
+      item.title?.romaji,
+      ...(item.synonyms || [])
+    ]
+      .filter((s): s is string => Boolean(s && s.trim()))
+      .map(normalizeMatchKey)
+      .filter(k => k.length >= 3);
+
+    let found: GroupedWork | undefined;
+    for (const cand of candidates) {
+      const exact = exactLookup.get(cand);
+      if (exact && !matchedIds.has(exact.id)) {
+        found = exact;
+        break;
+      }
+    }
+
+    if (!found) {
+      for (const cand of candidates) {
+        if (cand.length < 5) continue;
+        const partial = indexedWorks.find(
+          entry =>
+            !matchedIds.has(entry.work.id) &&
+            entry.keys.some(k => k.length >= 5 && (k.includes(cand) || cand.includes(k)))
+        );
+        if (partial) {
+          found = partial.work;
+          break;
+        }
+      }
+    }
+
+    if (found) {
+      matchedIds.add(found.id);
+      const poster = item.coverImage?.extraLarge || item.coverImage?.large || '';
+      const score =
+        typeof item.averageScore === 'number' && item.averageScore > 0
+          ? Math.round((item.averageScore / 10) * 10) / 10
+          : found.rating;
+      results.push({
+        ...found,
+        poster_url: poster,
+        backdrop_url: item.bannerImage || poster,
+        rating: score,
+        release_year: item.seasonYear || found.release_year,
+        isPopular: tag === 'popular',
+        isNew: tag === 'new',
+        popularRank: results.length + 1
+      });
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Récupère les sections « Populaires » et « Nouveautés » en 1 seule requête AniList (0 octet Supabase)
+ * avec mise en cache de 6h, puis croise avec le catalogue local A–Z.
+ */
+export async function fetchAnimeDiscoverySpotlight(
+  works: GroupedWork[]
+): Promise<DiscoverySpotlight> {
+  if (works.length === 0) return { popular: [], newest: [] };
+
+  let popularFeed: AniListDiscoveryMedia[] = [];
+  let newestFeed: AniListDiscoveryMedia[] = [];
+
+  try {
+    const rawCache = localStorage.getItem(DISCOVERY_CACHE_KEY);
+    if (rawCache) {
+      const parsed = JSON.parse(rawCache) as {
+        savedAt: number;
+        popular: AniListDiscoveryMedia[];
+        newest: AniListDiscoveryMedia[];
+      };
+      if (
+        Date.now() - parsed.savedAt < DISCOVERY_TTL_MS &&
+        Array.isArray(parsed.popular) &&
+        Array.isArray(parsed.newest)
+      ) {
+        popularFeed = parsed.popular;
+        newestFeed = parsed.newest;
+      }
+    }
+  } catch {
+    // Ignorer cache invalide
+  }
+
+  if (popularFeed.length === 0 && newestFeed.length === 0) {
+    const query = `
+      query {
+        popular: Page(page: 1, perPage: 30) {
+          media(type: ANIME, sort: TRENDING_DESC) {
+            title { romaji english native }
+            synonyms
+            coverImage { extraLarge large }
+            bannerImage
+            averageScore
+            seasonYear
+          }
+        }
+        newest: Page(page: 1, perPage: 30) {
+          media(type: ANIME, status: RELEASING, sort: POPULARITY_DESC) {
+            title { romaji english native }
+            synonyms
+            coverImage { extraLarge large }
+            bannerImage
+            averageScore
+            seasonYear
+          }
+        }
+      }
+    `;
+    try {
+      const res = await fetch('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ query })
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          data?: {
+            popular?: { media?: AniListDiscoveryMedia[] };
+            newest?: { media?: AniListDiscoveryMedia[] };
+          };
+        };
+        popularFeed = json.data?.popular?.media || [];
+        newestFeed = json.data?.newest?.media || [];
+        try {
+          localStorage.setItem(
+            DISCOVERY_CACHE_KEY,
+            JSON.stringify({ savedAt: Date.now(), popular: popularFeed, newest: newestFeed })
+          );
+        } catch {
+          // Ignorer quota storage
+        }
+      }
+    } catch {
+      // Hors-ligne ou AniList bloqué : repli local
+    }
+  }
+
+  let popular = matchDiscoveryItems(popularFeed, works, 16, 'popular');
+  let newest = matchDiscoveryItems(newestFeed, works, 16, 'new');
+
+  if (popular.length < 8) {
+    const used = new Set(popular.map(w => w.id));
+    const fallbackPop = [...works]
+      .filter(w => !used.has(w.id))
+      .sort((a, b) => b.seasons.length - a.seasons.length || b.rating - a.rating)
+      .slice(0, 16 - popular.length)
+      .map((w, idx) => ({ ...stripVisualAssetsForHome(w), isPopular: true, popularRank: popular.length + idx + 1 }));
+    popular = [...popular, ...fallbackPop];
+  }
+
+  if (newest.length < 8) {
+    const used = new Set(newest.map(w => w.id));
+    const fallbackNew = [...works]
+      .filter(w => !used.has(w.id))
+      .sort((a, b) => b.release_year - a.release_year)
+      .slice(0, 16 - newest.length)
+      .map(w => ({ ...stripVisualAssetsForHome(w), isNew: true }));
+    newest = [...newest, ...fallbackNew];
+  }
+
+  return { popular, newest };
 }
 
 export interface CatalogPageResult {
@@ -281,15 +506,8 @@ export interface CatalogPageResult {
   totalEstimate?: number;
 }
 
-export interface BalancedCatalogResult {
-  works: GroupedWork[];
-  offsetsByType: Record<'film' | 'serie' | 'anime', number>;
-  hasMoreByType: Record<'film' | 'serie' | 'anime', boolean>;
-}
-
 /**
- * Synchronise tous les titres disponibles de A jusqu'à Z depuis Supabase (zéro affiche TMDB).
- * Utilise en priorité la vue `catalogue_series` (1 ligne par titre), sinon `films` paginé.
+ * Synchronise tous les animés disponibles de A à Z depuis Supabase (zéro affiche sur l'accueil).
  */
 export async function fetchFullCatalogAtoZ(
   supabaseUrl: string,
@@ -299,14 +517,13 @@ export async function fetchFullCatalogAtoZ(
   const baseUrl = normalizeSupabaseUrl(supabaseUrl);
   const anonKey = supabaseAnonKey.trim();
   if (!baseUrl || !anonKey) {
-    throw new Error('Veuillez configurer l’URL Supabase et la clé publique anon.');
+    throw new Error('Catalogue momentanément indisponible.');
   }
 
   let accumulated: GroupedWork[] = [];
   const pageSize = 1000;
   let usedView = false;
 
-  // 1. Tenter d'abord la vue optimisée `catalogue_series` (1 ligne par œuvre)
   for (let page = 0; page < 50; page++) {
     const offset = page * pageSize;
     const viewRes = await fetch(
@@ -317,13 +534,14 @@ export async function fetchFullCatalogAtoZ(
     const rows = (await viewRes.json()) as RawFilmRow[];
     if (page === 0 && rows.length === 0) break;
     usedView = true;
-    const grouped = groupSupabaseCatalog(rows, []).map(stripVisualAssetsForHome);
+    const grouped = groupSupabaseCatalog(rows, []).map(w =>
+      stripVisualAssetsForHome({ ...w, type: 'anime' })
+    );
     accumulated = mergeGroupedWorks(accumulated, grouped);
     onProgress?.(accumulated.length);
     if (rows.length < pageSize) break;
   }
 
-  // 2. Repli sur `films` (colonnes légères uniquement, trié A–Z) si `catalogue_series` n'existe pas
   if (!usedView) {
     for (let page = 0; page < 60; page++) {
       const offset = page * pageSize;
@@ -333,13 +551,15 @@ export async function fetchFullCatalogAtoZ(
       );
       if (!res.ok) {
         if (page === 0) {
-          throw new Error(`Erreur Supabase (films) : HTTP ${res.status}`);
+          throw new Error('Impossible de synchroniser le catalogue pour le moment.');
         }
         break;
       }
       const rows = (await res.json()) as RawFilmRow[];
       if (rows.length === 0) break;
-      const grouped = groupSupabaseCatalog(rows, []).map(stripVisualAssetsForHome);
+      const grouped = groupSupabaseCatalog(rows, []).map(w =>
+        stripVisualAssetsForHome({ ...w, type: 'anime' })
+      );
       accumulated = mergeGroupedWorks(accumulated, grouped);
       onProgress?.(accumulated.length);
       if (rows.length < pageSize) break;
@@ -347,47 +567,6 @@ export async function fetchFullCatalogAtoZ(
   }
 
   return sortWorksAtoZ(accumulated.map(stripVisualAssetsForHome));
-}
-
-/**
- * Charge une tranche par media_type sans affiches TMDB.
- */
-export async function fetchSupabaseCatalogByType(
-  supabaseUrl: string,
-  supabaseAnonKey: string,
-  mediaType: 'film' | 'serie' | 'anime',
-  _tmdbApiKey?: string,
-  offset = 0,
-  pageSize = 400
-): Promise<CatalogPageResult> {
-  const baseUrl = normalizeSupabaseUrl(supabaseUrl);
-  const anonKey = supabaseAnonKey.trim();
-
-  if (!baseUrl || !anonKey) {
-    throw new Error('Veuillez configurer l’URL Supabase et la clé publique anon.');
-  }
-
-  const res = await fetch(
-    `${baseUrl}/rest/v1/films?select=${LIGHTWEIGHT_FILM_FIELDS}&media_type=eq.${mediaType}&order=titre_serie.asc.nullslast,titre.asc&offset=${offset}&limit=${pageSize}`,
-    {
-      headers: buildSupabaseHeaders(anonKey, { Prefer: 'count=estimated' })
-    }
-  );
-
-  if (!res.ok) {
-    throw new Error(`Erreur Supabase (films) : HTTP ${res.status}`);
-  }
-
-  const totalEstimate = parseContentRangeTotal(res.headers.get('content-range'));
-  const filmRows = (await res.json()) as RawFilmRow[];
-  const grouped = groupSupabaseCatalog(filmRows, []).map(stripVisualAssetsForHome);
-
-  return {
-    works: sortWorksAtoZ(grouped),
-    hasMore: filmRows.length >= pageSize,
-    nextOffset: offset + filmRows.length,
-    totalEstimate
-  };
 }
 
 export async function searchRemoteCatalog(
@@ -412,13 +591,11 @@ export async function searchRemoteCatalog(
   if (!res.ok) return [];
 
   const rows = (await res.json()) as RawFilmRow[];
-  return sortWorksAtoZ(groupSupabaseCatalog(rows, []).map(stripVisualAssetsForHome));
+  return sortWorksAtoZ(
+    groupSupabaseCatalog(rows, []).map(w => stripVisualAssetsForHome({ ...w, type: 'anime' }))
+  );
 }
 
-/**
- * Charge les épisodes + les 30 premiers lecteurs d'une série depuis Supabase (sans affiches TMDB)
- * pour mise en cache locale définitive des épisodes et de leur nombre.
- */
 export async function hydrateWorkEpisodesOnly(
   supabaseUrl: string,
   supabaseAnonKey: string,
@@ -429,49 +606,35 @@ export async function hydrateWorkEpisodesOnly(
   if (!baseUrl || !anonKey) return work;
 
   let rows: RawFilmRow[] = [];
+  const encodedTitle = encodeURIComponent(work.titre_serie);
 
-  if (work.type === 'film') {
-    const filmIds = work.episodes.flatMap(ep => ep.sourceFilmIds);
-    const inList = formatInFilterList(filmIds);
-    if (inList) {
-      const res = await fetch(
-        `${baseUrl}/rest/v1/films?select=*&id=in.(${encodeURIComponent(inList)})&limit=50`,
-        { headers: buildSupabaseHeaders(anonKey) }
-      );
-      if (res.ok) {
-        rows = (await res.json()) as RawFilmRow[];
-      }
-    }
-  } else {
-    const encodedTitle = encodeURIComponent(work.titre_serie);
-    for (let page = 0; page < 5; page++) {
-      const offset = page * 1000;
-      const res = await fetch(
-        `${baseUrl}/rest/v1/films?select=*&titre_serie=eq.${encodedTitle}&media_type=eq.${work.type}&order=cle_tri.asc&offset=${offset}&limit=1000`,
-        { headers: buildSupabaseHeaders(anonKey) }
-      );
-      if (!res.ok) break;
-      const batch = (await res.json()) as RawFilmRow[];
-      rows.push(...batch);
-      if (batch.length < 1000) break;
-    }
+  for (let page = 0; page < 5; page++) {
+    const offset = page * 1000;
+    const res = await fetch(
+      `${baseUrl}/rest/v1/films?select=${LIGHTWEIGHT_FILM_FIELDS}&titre_serie=eq.${encodedTitle}&order=cle_tri.asc&offset=${offset}&limit=1000`,
+      { headers: buildSupabaseHeaders(anonKey) }
+    );
+    if (!res.ok) break;
+    const batch = (await res.json()) as RawFilmRow[];
+    rows.push(...batch);
+    if (batch.length < 1000) break;
+  }
 
-    if (rows.length === 0) {
-      const cleanTitle = work.titre_serie.replace(/[(),*]/g, ' ').trim();
-      const orExpr = encodeURIComponent(
-        `(titre_serie.ilike.*${cleanTitle}*,titre.ilike.*${cleanTitle}*)`
-      );
-      const res = await fetch(
-        `${baseUrl}/rest/v1/films?select=*&media_type=eq.${work.type}&or=${orExpr}&order=cle_tri.asc&limit=1000`,
-        { headers: buildSupabaseHeaders(anonKey) }
-      );
-      if (res.ok) {
-        rows = (await res.json()) as RawFilmRow[];
-      }
+  if (rows.length === 0) {
+    const cleanTitle = work.titre_serie.replace(/[(),*]/g, ' ').trim();
+    const orExpr = encodeURIComponent(
+      `(titre_serie.ilike.*${cleanTitle}*,titre.ilike.*${cleanTitle}*)`
+    );
+    const res = await fetch(
+      `${baseUrl}/rest/v1/films?select=${LIGHTWEIGHT_FILM_FIELDS}&or=${orExpr}&order=cle_tri.asc&limit=1000`,
+      { headers: buildSupabaseHeaders(anonKey) }
+    );
+    if (res.ok) {
+      rows = (await res.json()) as RawFilmRow[];
     }
   }
 
-  let baseWork: GroupedWork = stripVisualAssetsForHome(work);
+  let baseWork: GroupedWork = stripVisualAssetsForHome({ ...work, type: 'anime' });
   if (rows.length > 0) {
     const matching = groupSupabaseCatalog(rows, []).find(
       w => w.id === work.id || w.titre_serie.toLowerCase() === work.titre_serie.toLowerCase()
@@ -479,6 +642,7 @@ export async function hydrateWorkEpisodesOnly(
     if (matching) {
       baseWork = stripVisualAssetsForHome({
         ...matching,
+        type: 'anime',
         synopsis: matching.synopsis || work.synopsis,
         tmdb_id: matching.tmdb_id ?? work.tmdb_id,
         episodesCached: true
@@ -507,6 +671,7 @@ export async function hydrateWorkEpisodesOnly(
     if (regrouped) {
       baseWork = stripVisualAssetsForHome({
         ...regrouped,
+        type: 'anime',
         synopsis: regrouped.synopsis || baseWork.synopsis,
         tmdb_id: regrouped.tmdb_id ?? baseWork.tmdb_id,
         episodesCached: true,
@@ -521,6 +686,7 @@ export async function hydrateWorkEpisodesOnly(
 
   return {
     ...baseWork,
+    type: 'anime',
     episodesCached: true
   };
 }
@@ -535,20 +701,28 @@ export async function fetchLecteursForFilmIds(
   const cleanIds = Array.from(new Set(filmIds.map(id => id.trim()).filter(Boolean)));
   if (!baseUrl || !anonKey || cleanIds.length === 0) return [];
 
+  const cacheKey = [...cleanIds].sort().join(',');
+  const cached = LECTEURS_MEM_CACHE.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < LECTEURS_TTL_MS) {
+    return cached.rows;
+  }
+
   const allLecteurs: RawLecteurRow[] = [];
-  // Découper par paquets de 50 film_id pour éviter une URL trop longue et le plafond 1000 lignes PostgREST
   for (let i = 0; i < cleanIds.length; i += 50) {
     const chunk = cleanIds.slice(i, i + 50);
     const inList = formatInFilterList(chunk);
     if (!inList) continue;
     const res = await fetch(
-      `${baseUrl}/rest/v1/lecteurs?select=*&film_id=in.(${encodeURIComponent(inList)})&limit=1000`,
+      `${baseUrl}/rest/v1/lecteurs?select=${LIGHTWEIGHT_LECTEUR_FIELDS}&film_id=in.(${encodeURIComponent(inList)})&limit=1000`,
       { headers: buildSupabaseHeaders(anonKey) }
     );
     if (res.ok) {
       const batch = (await res.json()) as RawLecteurRow[];
       allLecteurs.push(...batch);
     }
+  }
+  if (allLecteurs.length > 0) {
+    LECTEURS_MEM_CACHE.set(cacheKey, { fetchedAt: Date.now(), rows: allLecteurs });
   }
   return allLecteurs;
 }

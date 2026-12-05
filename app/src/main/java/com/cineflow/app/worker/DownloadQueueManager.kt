@@ -162,6 +162,7 @@ class DownloadQueueManager(private val context: Context) {
     fun deleteDownload(episodeKey: String) {
         scope.launch {
             runCatching { workManager.cancelUniqueWork("dl_$episodeKey") }
+            CineFlowDownloadService.clearHeadersForDownload(episodeKey)
             runCatching {
                 DownloadService.sendRemoveDownload(
                     context, CineFlowDownloadService::class.java, episodeKey, false

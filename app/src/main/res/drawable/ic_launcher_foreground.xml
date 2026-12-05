@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Stylized geometric A with dynamic play-chevron stroke centered inside adaptive safe zone -->
+    <path android:pathData="M54,24 L30,80 L39.5,80 L45,66.5 L53,66.5 L53,58.5 L48.2,58.5 L54,43.2 L61.8,56.5 L70.2,56.5 L54,24 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="76"
+                android:endY="80"
+                android:startX="30"
+                android:startY="24"
+                android:type="linear">
+                <item android:color="#FFFB7185" android:offset="0" />
+                <item android:color="#FFE11D48" android:offset="0.55" />
+                <item android:color="#FFBE123C" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Right play-chevron accent & right leg of A -->
+    <path android:pathData="M55,58.5 L78,58.5 L55,73.5 L55,66.8 L65.5,60.8 L55,60.8 Z M66.5,67.5 L72.5,80 L63,80 L59.4,71.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="78"
+                android:endY="80"
+                android:startX="55"
+                android:startY="58"
+                android:type="linear">
+                <item android:color="#FFFB7185" android:offset="0" />
+                <item android:color="#FFE11D48" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

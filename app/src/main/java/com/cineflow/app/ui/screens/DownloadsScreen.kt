@@ -34,7 +34,7 @@ fun DownloadsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF09090B))
+            .background(Color(0xFF08090C))
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         Text(
@@ -115,11 +115,11 @@ private fun DownloadItemCard(
     val isWaitingBytes = isDetecting || (isDownloading && item.progress <= 0)
 
     Surface(
-        color = Color(0xFF18181B),
+        color = Color(0xFF11131B),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, Color(0xFF27272A), RoundedCornerShape(16.dp))
+            .border(1.dp, Color(0xFF242938), RoundedCornerShape(16.dp))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -128,13 +128,14 @@ private fun DownloadItemCard(
                         .width(56.dp)
                         .height(80.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF27272A)),
+                        .background(Color(0xFF171A24))
+                        .border(1.dp, Color(0xFF242938), RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = item.title.take(2).uppercase(),
-                        color = Color(0xFFA1A1AA),
-                        fontWeight = FontWeight.Bold
+                        color = Color(0xFFF43F5E),
+                        fontWeight = FontWeight.Black
                     )
                 }
 
@@ -204,8 +205,8 @@ private fun DownloadItemCard(
                             .fillMaxWidth()
                             .height(6.dp)
                             .clip(RoundedCornerShape(3.dp)),
-                        color = Color(0xFFDC2626),
-                        trackColor = Color(0xFF27272A)
+                        color = Color(0xFFE11D48),
+                        trackColor = Color(0xFF242938)
                     )
                 } else {
                     LinearProgressIndicator(
@@ -214,8 +215,8 @@ private fun DownloadItemCard(
                             .fillMaxWidth()
                             .height(6.dp)
                             .clip(RoundedCornerShape(3.dp)),
-                        color = if (isError) Color(0xFFEF4444) else Color(0xFFDC2626),
-                        trackColor = Color(0xFF27272A)
+                        color = if (isError) Color(0xFFF43F5E) else Color(0xFFE11D48),
+                        trackColor = Color(0xFF242938)
                     )
                 }
             }
@@ -230,7 +231,7 @@ private fun DownloadItemCard(
                 if (isCompleted) {
                     Button(
                         onClick = onPlayOffline,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))

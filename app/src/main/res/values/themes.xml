@@ -1,7 +1,7 @@
 <resources>
     <style name="Theme.CineFlow" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">#09090B</item>
-        <item name="android:navigationBarColor">#09090B</item>
-        <item name="android:windowBackground">#09090B</item>
+        <item name="android:statusBarColor">#08090C</item>
+        <item name="android:navigationBarColor">#08090C</item>
+        <item name="android:windowBackground">#08090C</item>
     </style>
 </resources>
