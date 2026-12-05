@@ -50,7 +50,7 @@ class SupabaseCatalogRepository {
         filmRows: List<FilmRowDto>,
         lecteurRows: List<LecteurRowDto>
     ): List<GroupedWork> {
-        val lecteursByFilmId = lecteurRows.groupBy { it.filmId }
+        val lecteursByFilmId = lecteurRows.groupBy { it.filmId.trim() }
         val currentYear = Calendar.getInstance().get(Calendar.YEAR)
 
         val filmsBySeries = filmRows.groupBy { row ->
@@ -84,7 +84,7 @@ class SupabaseCatalogRepository {
                         languagesSet.add(rowLang)
                     }
 
-                    val rowLecteurs = lecteursByFilmId[row.id].orEmpty()
+                    val rowLecteurs = lecteursByFilmId[row.id.trim()].orEmpty()
                     for (lec in rowLecteurs) {
                         val resolvedLang = LangueCode.fromRaw(lec.langue ?: row.langue)
                         if (resolvedLang != LangueCode.INCONNUE) {

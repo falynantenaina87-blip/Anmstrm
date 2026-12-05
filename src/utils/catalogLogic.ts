@@ -101,10 +101,11 @@ export function groupSupabaseCatalog(
 ): GroupedWork[] {
   const lecteursByFilmId = new Map<string, RawLecteurRow[]>();
   for (const row of lecteurRows) {
-    if (!row.film_id || !row.url_iframe) continue;
-    const existing = lecteursByFilmId.get(row.film_id) || [];
+    const rawFilmId = String(row.film_id ?? '').trim();
+    if (!rawFilmId || !row.url_iframe) continue;
+    const existing = lecteursByFilmId.get(rawFilmId) || [];
     existing.push(row);
-    lecteursByFilmId.set(row.film_id, existing);
+    lecteursByFilmId.set(rawFilmId, existing);
   }
 
   const worksMap = new Map<string, {
@@ -139,16 +140,21 @@ export function groupSupabaseCatalog(
     const rawSeriesTitle = (film.titre_serie || film.titre || 'Œuvre sans titre').trim();
     const seriesKey = rawSeriesTitle.toLowerCase();
     const workType = normalizeWorkType(film.type);
-    const saisonNum = typeof film.saison === 'number' && film.saison > 0 ? film.saison : 1;
-    const episodeNum = typeof film.episode === 'number' && film.episode > 0 ? film.episode : 1;
-    const ratingVal = typeof film.rating === 'number' && Number.isFinite(film.rating) ? film.rating : 0;
-    const yearVal = typeof film.release_year === 'number' && film.release_year > 0
-      ? film.release_year
-      : new Date().getFullYear();
+    const parsedSaison = typeof film.saison === 'number' ? film.saison : parseInt(String(film.saison ?? '1'), 10);
+    const saisonNum = Number.isFinite(parsedSaison) && parsedSaison > 0 ? parsedSaison : 1;
+    const parsedEpisode = typeof film.episode === 'number' ? film.episode : parseInt(String(film.episode ?? '1'), 10);
+    const episodeNum = Number.isFinite(parsedEpisode) && parsedEpisode > 0 ? parsedEpisode : 1;
+    const parsedRating = typeof film.rating === 'number' ? film.rating : parseFloat(String(film.rating ?? '0'));
+    const ratingVal = Number.isFinite(parsedRating) ? parsedRating : 0;
+    const parsedYear = typeof film.release_year === 'number' ? film.release_year : parseInt(String(film.release_year ?? ''), 10);
+    const yearVal = Number.isFinite(parsedYear) && parsedYear > 0 ? parsedYear : new Date().getFullYear();
     const genresList = normalizeGenres(film.genres);
     const posterUrl = (film.poster_url || '').trim();
     const backdropUrl = (film.backdrop_url || film.poster_url || '').trim();
     const synopsisText = (film.synopsis || '').trim();
+    const filmIdStr = String(film.id ?? '').trim();
+    const parsedTmdbId = typeof film.tmdb_id === 'number' ? film.tmdb_id : parseInt(String(film.tmdb_id ?? ''), 10);
+    const validTmdbId = Number.isFinite(parsedTmdbId) && parsedTmdbId > 0 ? parsedTmdbId : undefined;
 
     if (!worksMap.has(seriesKey)) {
       worksMap.set(seriesKey, {
@@ -163,7 +169,7 @@ export function groupSupabaseCatalog(
           rating: ratingVal,
           genres: genresList,
           duration: film.duration || undefined,
-          tmdb_id: film.tmdb_id ?? undefined
+          tmdb_id: validTmdbId
         },
         episodesMap: new Map()
       });
@@ -178,17 +184,21 @@ export function groupSupabaseCatalog(
         poster_url: posterUrl || workEntry.meta.poster_url,
         synopsis: workEntry.meta.synopsis || synopsisText,
         genres: workEntry.meta.genres.length > 0 ? workEntry.meta.genres : genresList,
-        tmdb_id: workEntry.meta.tmdb_id ?? (film.tmdb_id ?? undefined)
+        tmdb_id: workEntry.meta.tmdb_id ?? validTmdbId
       };
     }
 
     const epKey = `${seriesKey}::S${saisonNum}E${episodeNum}`;
+    const parsedCleTri = typeof film.cle_tri === 'number' ? film.cle_tri : parseInt(String(film.cle_tri ?? ''), 10);
+    const defaultCleTri = saisonNum * 10000 + episodeNum;
+    const cleTriVal = Number.isFinite(parsedCleTri) ? parsedCleTri : defaultCleTri;
+
     if (!workEntry.episodesMap.has(epKey)) {
       workEntry.episodesMap.set(epKey, {
         titre_serie: rawSeriesTitle,
         saison: saisonNum,
         episode: episodeNum,
-        cle_tri: film.cle_tri ?? (saisonNum * 10000 + episodeNum),
+        cle_tri: cleTriVal,
         episode_title: (film.titre || '').trim() || (workType === 'film' ? 'Film Complet' : `Épisode ${episodeNum}`),
         synopsis: synopsisText,
         duration: (film.duration || '').trim() || (workType === 'film' ? 'Film' : '24 min'),
@@ -199,24 +209,26 @@ export function groupSupabaseCatalog(
     }
 
     const epEntry = workEntry.episodesMap.get(epKey)!;
-    epEntry.sourceFilmIds.add(film.id);
+    if (filmIdStr) {
+      epEntry.sourceFilmIds.add(filmIdStr);
+    }
 
     const rowLang = normalizeLanguage(film.langue);
     if (rowLang !== 'Inconnue') {
       epEntry.languages.add(rowLang);
     }
 
-    const attachedLecteurs = lecteursByFilmId.get(film.id) || [];
+    const attachedLecteurs = filmIdStr ? (lecteursByFilmId.get(filmIdStr) || []) : [];
     for (const l of attachedLecteurs) {
       const resolvedLang = normalizeLanguage(l.langue || film.langue);
       if (resolvedLang !== 'Inconnue') {
         epEntry.languages.add(resolvedLang);
       }
       epEntry.lecteurs.push({
-        id: l.id,
-        film_id: l.film_id,
+        id: String(l.id ?? '').trim(),
+        film_id: String(l.film_id ?? '').trim(),
         nom_serveur: (l.nom_serveur || 'Serveur').trim(),
-        url_iframe: l.url_iframe.trim(),
+        url_iframe: (l.url_iframe || '').trim(),
         langue: resolvedLang,
         statut: normalizeServerStatus(l.statut),
         qualite: (l.qualite || 'HD').trim()

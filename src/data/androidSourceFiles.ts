@@ -8,43 +8,174 @@ export const ANDROID_SOURCE_FILES: AndroidFile[] = [
     language: 'kotlin',
     content: `package com.cineflow.app.data.model
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+
+/**
+ * Serializer flexible pour convertir n'importe quel ID (Int, Long, String, etc.) en String.
+ * Évite le crash "Expected quotation mark '\\"', but had '1' instead at path: $[0].id".
+ */
+object FlexibleStringSerializer : KSerializer<String> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("FlexibleString", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: String) {
+        encoder.encodeString(value)
+    }
+
+    override fun deserialize(decoder: Decoder): String {
+        return if (decoder is JsonDecoder) {
+            val element = decoder.decodeJsonElement()
+            when {
+                element is JsonNull -> ""
+                element is JsonPrimitive -> element.content
+                else -> element.toString()
+            }
+        } else {
+            runCatching { decoder.decodeString() }.getOrDefault("")
+        }
+    }
+}
+
+object FlexibleIntSerializer : KSerializer<Int?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("FlexibleInt", PrimitiveKind.INT)
+
+    override fun serialize(encoder: Encoder, value: Int?) {
+        if (value != null) encoder.encodeInt(value) else encoder.encodeNull()
+    }
+
+    override fun deserialize(decoder: Decoder): Int? {
+        return if (decoder is JsonDecoder) {
+            val element = decoder.decodeJsonElement()
+            when {
+                element is JsonNull -> null
+                element is JsonPrimitive -> element.intOrNull ?: element.content.toDoubleOrNull()?.toInt() ?: element.content.toIntOrNull()
+                else -> null
+            }
+        } else {
+            runCatching { decoder.decodeInt() }.getOrNull()
+        }
+    }
+}
+
+object FlexibleDoubleSerializer : KSerializer<Double?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("FlexibleDouble", PrimitiveKind.DOUBLE)
+
+    override fun serialize(encoder: Encoder, value: Double?) {
+        if (value != null) encoder.encodeDouble(value) else encoder.encodeNull()
+    }
+
+    override fun deserialize(decoder: Decoder): Double? {
+        return if (decoder is JsonDecoder) {
+            val element = decoder.decodeJsonElement()
+            when {
+                element is JsonNull -> null
+                element is JsonPrimitive -> element.doubleOrNull ?: element.content.toDoubleOrNull()
+                else -> null
+            }
+        } else {
+            runCatching { decoder.decodeDouble() }.getOrNull()
+        }
+    }
+}
+
+object FlexibleStringListSerializer : KSerializer<List<String>?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("FlexibleStringList", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: List<String>?) {
+        if (value != null) {
+            encoder.encodeString(value.joinToString(","))
+        } else {
+            encoder.encodeNull()
+        }
+    }
+
+    override fun deserialize(decoder: Decoder): List<String>? {
+        if (decoder is JsonDecoder) {
+            val element = decoder.decodeJsonElement()
+            return when (element) {
+                is JsonNull -> null
+                is JsonArray -> element.mapNotNull {
+                    if (it is JsonPrimitive) it.content.trim().takeIf { s -> s.isNotEmpty() } else null
+                }
+                is JsonPrimitive -> {
+                    val raw = element.content.trim()
+                    when {
+                        raw.startsWith("[") && raw.endsWith("]") -> {
+                            raw.removeSurrounding("[", "]")
+                                .split(",")
+                                .map { it.trim().removeSurrounding("\\"").removeSurrounding("'") }
+                                .filter { it.isNotEmpty() }
+                        }
+                        raw.startsWith("{") && raw.endsWith("}") -> {
+                            raw.removeSurrounding("{", "}")
+                                .split(",")
+                                .map { it.trim().removeSurrounding("\\"").removeSurrounding("'") }
+                                .filter { it.isNotEmpty() }
+                        }
+                        raw.isNotEmpty() -> {
+                            raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                        }
+                        else -> emptyList()
+                    }
+                }
+                else -> null
+            }
+        }
+        return null
+    }
+}
 
 /**
  * Représente une ligne brute de la table \`public.films\`.
- * Plusieurs lignes peuvent exister pour un même épisode (ex: VF et VOSTFR).
+ * Tolère des IDs numériques (1, 2...) ou textuels ("1", UUID), des saisons/épisodes textuels ou numériques.
  */
 @Serializable
 data class FilmRowDto(
-    val id: String,
+    @Serializable(with = FlexibleStringSerializer::class) val id: String = "",
     @SerialName("titre_serie") val titreSerie: String? = null,
     @SerialName("titre") val titre: String? = null,
     @SerialName("original_title") val originalTitle: String? = null,
     val type: String? = "serie",
-    val saison: Int? = 1,
-    val episode: Int? = 1,
-    @SerialName("cle_tri") val cleTri: Int? = null,
+    @Serializable(with = FlexibleIntSerializer::class) val saison: Int? = 1,
+    @Serializable(with = FlexibleIntSerializer::class) val episode: Int? = 1,
+    @SerialName("cle_tri") @Serializable(with = FlexibleIntSerializer::class) val cleTri: Int? = null,
     val langue: String? = null,
     @SerialName("poster_url") val posterUrl: String? = null,
     @SerialName("backdrop_url") val backdropUrl: String? = null,
     val synopsis: String? = null,
-    @SerialName("release_year") val releaseYear: Int? = null,
-    val rating: Double? = null,
-    val genres: List<String>? = null,
+    @SerialName("release_year") @Serializable(with = FlexibleIntSerializer::class) val releaseYear: Int? = null,
+    @Serializable(with = FlexibleDoubleSerializer::class) val rating: Double? = null,
+    @Serializable(with = FlexibleStringListSerializer::class) val genres: List<String>? = null,
     val duration: String? = null,
-    @SerialName("tmdb_id") val tmdbId: Int? = null
+    @SerialName("tmdb_id") @Serializable(with = FlexibleIntSerializer::class) val tmdbId: Int? = null
 )
 
 /**
  * Représente une ligne brute de la table \`public.lecteurs\`.
+ * \`id\` et \`film_id\` peuvent être des entiers (1, 2) ou des chaînes ("1", UUID).
  */
 @Serializable
 data class LecteurRowDto(
-    val id: String,
-    @SerialName("film_id") val filmId: String,
+    @Serializable(with = FlexibleStringSerializer::class) val id: String = "",
+    @SerialName("film_id") @Serializable(with = FlexibleStringSerializer::class) val filmId: String = "",
     @SerialName("nom_serveur") val nomServeur: String? = "Serveur",
-    @SerialName("url_iframe") val urlIframe: String,
+    @SerialName("url_iframe") val urlIframe: String = "",
     val langue: String? = null,
     val statut: String? = "actif",
     val qualite: String? = "HD"
@@ -184,7 +315,7 @@ class SupabaseCatalogRepository {
         filmRows: List<FilmRowDto>,
         lecteurRows: List<LecteurRowDto>
     ): List<GroupedWork> {
-        val lecteursByFilmId = lecteurRows.groupBy { it.filmId }
+        val lecteursByFilmId = lecteurRows.groupBy { it.filmId.trim() }
         val currentYear = Calendar.getInstance().get(Calendar.YEAR)
 
         val filmsBySeries = filmRows.groupBy { row ->
@@ -219,7 +350,7 @@ class SupabaseCatalogRepository {
                         languagesSet.add(rowLang)
                     }
 
-                    val rowLecteurs = lecteursByFilmId[row.id].orEmpty()
+                    val rowLecteurs = lecteursByFilmId[row.id.trim()].orEmpty()
                     for (lec in rowLecteurs) {
                         val resolvedLang = LangueCode.fromRaw(lec.langue ?: row.langue)
                         if (resolvedLang != LangueCode.INCONNUE) {

@@ -9,23 +9,23 @@ export type LanguageCode = 'VF' | 'MULTI' | 'VFF' | 'VFQ' | 'VOSTFR' | 'VO' | 'I
  * Plusieurs lignes peuvent exister pour le même épisode (ex: une ligne VF et une ligne VOSTFR).
  */
 export interface RawFilmRow {
-  id: string;
+  id: string | number;
   titre_serie?: string | null;
   titre?: string | null;
   original_title?: string | null;
   type?: string | null;
-  saison?: number | null;
-  episode?: number | null;
-  cle_tri?: number | null;
+  saison?: number | string | null;
+  episode?: number | string | null;
+  cle_tri?: number | string | null;
   langue?: string | null;
   poster_url?: string | null;
   backdrop_url?: string | null;
   synopsis?: string | null;
-  release_year?: number | null;
-  rating?: number | null;
+  release_year?: number | string | null;
+  rating?: number | string | null;
   genres?: string[] | string | null;
   duration?: string | null;
-  tmdb_id?: number | null;
+  tmdb_id?: number | string | null;
   created_at?: string | null;
 }
 
@@ -33,8 +33,8 @@ export interface RawFilmRow {
  * Représente une ligne brute de la table `public.lecteurs` dans Supabase.
  */
 export interface RawLecteurRow {
-  id: string;
-  film_id: string;
+  id: string | number;
+  film_id: string | number;
   nom_serveur?: string | null;
   url_iframe: string;
   langue?: string | null;
