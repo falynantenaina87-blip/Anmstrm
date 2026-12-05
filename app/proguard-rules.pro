@@ -5,4 +5,5 @@
 }
 -dontwarn kotlinx.serialization.**
 -dontwarn io.ktor.**
+-dontwarn io.github.jan.supabase.**
 -dontwarn io.github.jan.tennert.supabase.**

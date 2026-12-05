@@ -2,7 +2,7 @@ package com.cineflow.app.data.repository
 
 import com.cineflow.app.data.SupabaseManager
 import com.cineflow.app.data.model.*
-import io.github.jan.tennert.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.from
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope

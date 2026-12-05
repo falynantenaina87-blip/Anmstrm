@@ -136,7 +136,7 @@ data class GroupedWork(
 
 import com.cineflow.app.data.SupabaseManager
 import com.cineflow.app.data.model.*
-import io.github.jan.tennert.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.from
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -1093,8 +1093,9 @@ END $$;
     content: `package com.cineflow.app.data
 
 import com.cineflow.app.BuildConfig
-import io.github.jan.tennert.supabase.createSupabaseClient
-import io.github.jan.tennert.supabase.postgrest.Postgrest
+import io.github.jan.supabase.SupabaseClient
+import io.github.jan.supabase.createSupabaseClient
+import io.github.jan.supabase.postgrest.Postgrest
 
 object SupabaseManager {
     val tmdbApiKey: String
@@ -1103,7 +1104,7 @@ object SupabaseManager {
     val isConfigured: Boolean
         get() = BuildConfig.SUPABASE_URL.isNotBlank() && BuildConfig.SUPABASE_ANON_KEY.isNotBlank()
 
-    val client by lazy {
+    val client: SupabaseClient by lazy {
         require(isConfigured) {
             "SUPABASE_URL et SUPABASE_ANON_KEY doivent être définis dans local.properties ou les variables d'environnement."
         }
@@ -2290,6 +2291,7 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
 
     implementation(platform(libs.supabase.bom))
+    implementation(libs.supabase.kt)
     implementation(libs.supabase.postgrest)
     implementation(libs.ktor.client.android)
     implementation(libs.ktor.client.cio)
@@ -2380,6 +2382,7 @@ androidx-material-icons-extended = { group = "androidx.compose.material", name =
 androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationCompose" }
 
 supabase-bom = { group = "io.github.jan-tennert.supabase", name = "bom", version.ref = "supabase" }
+supabase-kt = { group = "io.github.jan-tennert.supabase", name = "supabase-kt" }
 supabase-postgrest = { group = "io.github.jan-tennert.supabase", name = "postgrest-kt" }
 ktor-client-android = { group = "io.ktor", name = "ktor-client-android", version.ref = "ktor" }
 ktor-client-cio = { group = "io.ktor", name = "ktor-client-cio", version.ref = "ktor" }
