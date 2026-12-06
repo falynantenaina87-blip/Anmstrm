@@ -1,5 +1,6 @@
 package com.cineflow.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -7,11 +8,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
-import com.cineflow.app.ui.icons.CineFlowIcons
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,6 +23,47 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cineflow.app.data.local.DownloadStatus
 import com.cineflow.app.data.local.DownloadedEpisodeEntity
+import com.cineflow.app.ui.icons.CineFlowIcons
+
+private data class AndroidAnimePlaylistGroup(
+    val key: String,
+    val title: String,
+    val items: List<DownloadedEpisodeEntity>,
+    val completedCount: Int,
+    val activeCount: Int,
+    val queuedCount: Int,
+    val errorCount: Int,
+    val pausedCount: Int
+)
+
+private fun normalizeAndroidPlaylistKey(title: String): String {
+    return title.trim().replace(Regex("\\s+"), " ").lowercase().ifBlank { "anime" }
+}
+
+private fun buildAnimePlaylists(downloads: List<DownloadedEpisodeEntity>): List<AndroidAnimePlaylistGroup> {
+    val grouped = downloads
+        .distinctBy { it.id }
+        .groupBy { normalizeAndroidPlaylistKey(it.title) }
+
+    return grouped.entries.map { (key, list) ->
+        val sorted = list.sortedWith(
+            compareBy<DownloadedEpisodeEntity>({ it.seasonNumber }, { it.episodeNumber }, { it.episodeTitle })
+        )
+        val displayTitle = sorted.firstOrNull()?.title?.trim()?.ifBlank { "Animé" } ?: "Animé"
+        AndroidAnimePlaylistGroup(
+            key = key,
+            title = displayTitle,
+            items = sorted,
+            completedCount = sorted.count { it.status == DownloadStatus.COMPLETED.name },
+            activeCount = sorted.count {
+                it.status == DownloadStatus.DOWNLOADING.name || it.status == DownloadStatus.DETECTING.name
+            },
+            queuedCount = sorted.count { it.status == DownloadStatus.QUEUED.name },
+            errorCount = sorted.count { it.status == DownloadStatus.ERROR.name },
+            pausedCount = sorted.count { it.status == DownloadStatus.PAUSED.name }
+        )
+    }.sortedBy { it.title.lowercase() }
+}
 
 @Composable
 fun DownloadsScreen(
@@ -30,8 +72,26 @@ fun DownloadsScreen(
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
     onDelete: (String) -> Unit,
-    onResumeAll: () -> Unit = {}
+    onResumeAll: (Set<String>?) -> Unit = {}
 ) {
+    val playlists = remember(downloads) { buildAnimePlaylists(downloads) }
+    var selectedPlaylistKey by remember { mutableStateOf<String?>(null) }
+
+    val activePlaylist = remember(playlists, selectedPlaylistKey) {
+        playlists.firstOrNull { it.key == selectedPlaylistKey }
+    }
+
+    LaunchedEffect(playlists, selectedPlaylistKey) {
+        if (selectedPlaylistKey != null && activePlaylist == null) {
+            selectedPlaylistKey = null
+        }
+    }
+
+    BackHandler(enabled = activePlaylist != null) {
+        selectedPlaylistKey = null
+    }
+
+    val totalCompletedCount = downloads.count { it.status == DownloadStatus.COMPLETED.name }
     val recoverableCount = downloads.count {
         it.status == DownloadStatus.ERROR.name || it.status == DownloadStatus.PAUSED.name
     }
@@ -42,86 +102,373 @@ fun DownloadsScreen(
             .background(Color(0xFF08090C))
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Téléchargements & Hors-ligne",
-                    color = Color.White,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Black
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "${downloads.count { it.status == DownloadStatus.COMPLETED.name }} épisode(s) disponible(s) sans connexion",
-                    color = Color(0xFFA1A1AA),
-                    fontSize = 13.sp
-                )
-            }
-
-            if (recoverableCount > 0) {
-                OutlinedButton(
-                    onClick = onResumeAll,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        tint = Color(0xFFF43F5E),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("Tout reprendre", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        if (downloads.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
+        if (activePlaylist == null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = CineFlowIcons.DownloadDone,
-                        contentDescription = null,
-                        tint = Color(0xFF52525B),
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Aucun téléchargement pour le moment",
-                        color = Color(0xFFA1A1AA),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
+                        text = "Playlists Hors-ligne",
+                        color = Color.White,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Black
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Téléchargez un épisode ou une saison pour les regarder hors-ligne.",
-                        color = Color(0xFF71717A),
+                        text = "${playlists.size} playlist(s) • $totalCompletedCount épisode(s) disponible(s) sans connexion",
+                        color = Color(0xFFA1A1AA),
+                        fontSize = 13.sp
+                    )
+                }
+
+                if (recoverableCount > 0) {
+                    OutlinedButton(
+                        onClick = { onResumeAll(null) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color(0xFFF43F5E),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Tout reprendre", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            if (playlists.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = CineFlowIcons.DownloadDone,
+                            contentDescription = null,
+                            tint = Color(0xFF52525B),
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Aucune playlist hors-ligne pour le moment",
+                            color = Color(0xFFA1A1AA),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Chaque animé téléchargé crée automatiquement sa propre playlist.",
+                            color = Color(0xFF71717A),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    items(playlists, key = { it.key }) { playlist ->
+                        AnimePlaylistCard(
+                            playlist = playlist,
+                            onOpen = { selectedPlaylistKey = playlist.key },
+                            onPlayPlaylist = {
+                                playlist.items.firstOrNull { it.status == DownloadStatus.COMPLETED.name }
+                                    ?.let(onPlayOffline)
+                            },
+                            onResumePlaylist = {
+                                onResumeAll(playlist.items.map { it.id }.toSet())
+                            }
+                        )
+                    }
+                }
+            }
+        } else {
+            val playlistRecoverable = activePlaylist.errorCount + activePlaylist.pausedCount
+            val firstCompleted = activePlaylist.items.firstOrNull {
+                it.status == DownloadStatus.COMPLETED.name
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                IconButton(
+                    onClick = { selectedPlaylistKey = null },
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF11131B))
+                        .border(1.dp, Color(0xFF242938), RoundedCornerShape(10.dp))
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Toutes les playlists",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Playlist Hors-ligne",
+                        color = Color(0xFFF43F5E),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = activePlaylist.title,
+                        color = Color.White,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${activePlaylist.completedCount}/${activePlaylist.items.size} épisode(s) prêt(s)",
+                        color = Color(0xFFA1A1AA),
                         fontSize = 12.sp
                     )
                 }
             }
-        } else {
-            val uniqueDownloads = androidx.compose.runtime.remember(downloads) { downloads.distinctBy { it.id } }
+
+            if (firstCompleted != null || playlistRecoverable > 0) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (firstCompleted != null) {
+                        Button(
+                            onClick = { onPlayOffline(firstCompleted) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Lire la playlist", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (playlistRecoverable > 0) {
+                        OutlinedButton(
+                            onClick = { onResumeAll(activePlaylist.items.map { it.id }.toSet()) },
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color(0xFFF43F5E),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "Tout reprendre ($playlistRecoverable)",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
-                items(uniqueDownloads, key = { it.id }) { item ->
+                items(activePlaylist.items, key = { it.id }) { item ->
                     DownloadItemCard(
                         item = item,
                         onPlayOffline = { onPlayOffline(item) },
                         onPause = { onPause(item.id) },
                         onResume = { onResume(item.id) },
                         onDelete = { onDelete(item.id) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimePlaylistCard(
+    playlist: AndroidAnimePlaylistGroup,
+    onOpen: () -> Unit,
+    onPlayPlaylist: () -> Unit,
+    onResumePlaylist: () -> Unit
+) {
+    val recoverable = playlist.errorCount + playlist.pausedCount
+    val ratio = if (playlist.items.isNotEmpty()) {
+        playlist.completedCount.toFloat() / playlist.items.size.toFloat()
+    } else 0f
+
+    Surface(
+        onClick = onOpen,
+        color = Color(0xFF11131B),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Color(0xFF242938), RoundedCornerShape(16.dp))
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .width(56.dp)
+                        .height(74.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF171A24))
+                        .border(1.dp, Color(0xFF242938), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = playlist.title.take(2).uppercase(),
+                            color = Color(0xFFF43F5E),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "${playlist.items.size} ép.",
+                            color = Color(0xFFA1A1AA),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = CineFlowIcons.PlaylistPlay,
+                            contentDescription = null,
+                            tint = Color(0xFFF43F5E),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Playlist",
+                            color = Color(0xFFF43F5E),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(2.dp))
+
+                    Text(
+                        text = playlist.title,
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    val statusSummary = buildList {
+                        add("${playlist.completedCount}/${playlist.items.size} prêt(s)")
+                        if (playlist.activeCount > 0) add("${playlist.activeCount} en cours")
+                        if (playlist.queuedCount > 0) add("${playlist.queuedCount} en attente")
+                        if (playlist.errorCount > 0) add("${playlist.errorCount} erreur(s)")
+                    }.joinToString(" • ")
+
+                    Text(
+                        text = statusSummary,
+                        color = if (playlist.errorCount > 0) Color(0xFFF87171)
+                        else if (playlist.activeCount > 0) Color(0xFFFBBF24)
+                        else Color(0xFF34D399),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    LinearProgressIndicator(
+                        progress = { ratio.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = Color(0xFFE11D48),
+                        trackColor = Color(0xFF242938)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (recoverable > 0) {
+                    OutlinedButton(
+                        onClick = onResumePlaylist,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "Reprendre ($recoverable)",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+
+                if (playlist.completedCount > 0) {
+                    Button(
+                        onClick = onPlayPlaylist,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Lire", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+
+                OutlinedButton(
+                    onClick = onOpen,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "Ouvrir (${playlist.items.size})",
+                        color = Color(0xFFE4E4E7),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
@@ -177,7 +524,7 @@ private fun DownloadItemCard(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = item.title,
+                        text = "S${item.seasonNumber} • Épisode ${item.episodeNumber}",
                         color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
@@ -185,7 +532,7 @@ private fun DownloadItemCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "S${item.seasonNumber} Ép.${item.episodeNumber} • ${item.episodeTitle}",
+                        text = item.episodeTitle.ifBlank { item.title },
                         color = Color(0xFFA1A1AA),
                         fontSize = 12.sp,
                         maxLines = 1,

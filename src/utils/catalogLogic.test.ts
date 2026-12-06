@@ -15,6 +15,7 @@ import {
 } from './catalogLogic';
 import {
   getNextPreDetectCandidates,
+  groupDownloadsByAnimePlaylists,
   resumeAllFailedOrPaused,
   selectEpisodeRange,
   togglePauseResumeDownload
@@ -610,4 +611,50 @@ test('resumeAllFailedOrPaused requeues errored and paused downloads while cleari
   assert.equal(updated[2].status, 'detecting');
   assert.equal(updated[3].status, 'queued');
   assert.equal(updated[3].preDetectStatus, 'idle');
+});
+
+test('groupDownloadsByAnimePlaylists separates each anime into its own sorted playlist', () => {
+  const makeDl = (
+    id: string,
+    title: string,
+    seasonNumber: number,
+    episodeNumber: number,
+    status: DownloadItem['status']
+  ): DownloadItem => ({
+    id,
+    workId: title,
+    title,
+    seasonNumber,
+    episodeNumber,
+    episodeTitle: `Épisode ${episodeNumber}`,
+    posterUrl: '',
+    progress: status === 'completed' ? 100 : 0,
+    status,
+    fileSize: '',
+    downloadDate: 0
+  });
+
+  const playlists = groupDownloadsByAnimePlaylists([
+    makeDl('spy3-10', 'SPY×FAMILY 3', 1, 10, 'error'),
+    makeDl('solo-2', 'Solo Leveling', 1, 2, 'completed'),
+    makeDl('spy3-2', 'SPY×FAMILY 3', 1, 2, 'completed'),
+    makeDl('solo-1', 'solo leveling', 1, 1, 'downloading'),
+    makeDl('spy2-1', 'SPY×FAMILY 2', 1, 1, 'queued')
+  ]);
+
+  assert.equal(playlists.length, 3);
+  assert.deepEqual(
+    playlists.map(p => p.title),
+    ['Solo Leveling', 'SPY×FAMILY 2', 'SPY×FAMILY 3']
+  );
+
+  // Solo Leveling playlist sorted Ep 1 -> Ep 2
+  assert.deepEqual(playlists[0].items.map(i => i.id), ['solo-1', 'solo-2']);
+  assert.equal(playlists[0].completedCount, 1);
+  assert.equal(playlists[0].activeCount, 1);
+
+  // SPY×FAMILY 3 playlist sorted Ep 2 -> Ep 10
+  assert.deepEqual(playlists[2].items.map(i => i.id), ['spy3-2', 'spy3-10']);
+  assert.equal(playlists[2].completedCount, 1);
+  assert.equal(playlists[2].errorCount, 1);
 });

@@ -65,6 +65,7 @@ import coil.request.ImageRequest
 import com.cineflow.app.data.SupabaseManager
 import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.local.DownloadStatus
+import com.cineflow.app.data.local.DownloadedEpisodeEntity
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.GroupedWork
 import com.cineflow.app.data.model.ResolvedLecteur
@@ -157,13 +158,76 @@ private fun AnimstreamApp() {
 
     var currentPlayingWork by remember { mutableStateOf<GroupedWork?>(null) }
     var currentPlayingEpisode by remember { mutableStateOf<GroupedEpisode?>(null) }
+    var currentOfflineItem by remember { mutableStateOf<DownloadedEpisodeEntity?>(null) }
 
     lateinit var launchEpisodePlayback: (GroupedWork, GroupedEpisode, ResolvedLecteur) -> Unit
+
+    fun launchOfflineItem(item: DownloadedEpisodeEntity) {
+        val normalizedTitle = item.title.trim().replace(Regex("\\s+"), " ").lowercase()
+        val playlistReady = downloads
+            .distinctBy { it.id }
+            .filter {
+                it.status == DownloadStatus.COMPLETED.name &&
+                    it.title.trim().replace(Regex("\\s+"), " ").lowercase() == normalizedTitle
+            }
+            .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }, { it.episodeTitle }))
+
+        val currentIdx = playlistReady.indexOfFirst { it.id == item.id }
+        val hasNextOffline = currentIdx >= 0 && currentIdx + 1 < playlistReady.size
+
+        currentOfflineItem = item
+        currentPlayingWork = null
+        currentPlayingEpisode = null
+
+        val intent = Intent(context, ExoPlayerActivity::class.java).apply {
+            putExtra("EXTRA_EPISODE_KEY", item.id)
+            putExtra("EXTRA_TITLE", "${item.title} • S${item.seasonNumber} Ép.${item.episodeNumber}")
+            putExtra("EXTRA_VIDEO_URL", item.streamUrl.ifBlank { item.localFilePath })
+            putExtra("EXTRA_IFRAME_URL", item.iframeUrl)
+            putExtra("EXTRA_REFERER", item.referer)
+            putExtra("EXTRA_USER_AGENT", item.userAgent.ifBlank { "Animstream-Android/1.0" })
+            putExtra("EXTRA_ORIGIN", item.origin)
+            putExtra("EXTRA_COOKIE", item.cookie)
+            putExtra("EXTRA_HAS_NEXT", hasNextOffline)
+            putExtra("EXTRA_IS_OFFLINE", true)
+        }
+        runCatching {
+            playerLauncher.launch(intent)
+        }.onFailure { err ->
+            runCatching {
+                context.startActivity(intent)
+            }.onFailure { fallbackErr ->
+                Toast.makeText(
+                    context,
+                    fallbackErr.localizedMessage ?: err.localizedMessage ?: "Impossible d'ouvrir le lecteur hors-ligne.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
 
     val playerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
+            val offlineItem = currentOfflineItem
+            if (offlineItem != null) {
+                val normalizedTitle = offlineItem.title.trim().replace(Regex("\\s+"), " ").lowercase()
+                val playlistReady = downloads
+                    .distinctBy { it.id }
+                    .filter {
+                        it.status == DownloadStatus.COMPLETED.name &&
+                            it.title.trim().replace(Regex("\\s+"), " ").lowercase() == normalizedTitle
+                    }
+                    .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }, { it.episodeTitle }))
+                val idx = playlistReady.indexOfFirst { it.id == offlineItem.id }
+                val nextOffline = playlistReady.getOrNull(idx + 1)
+                if (nextOffline != null) {
+                    launchOfflineItem(nextOffline)
+                }
+                return@rememberLauncherForActivityResult
+            }
+
             val work = currentPlayingWork ?: return@rememberLauncherForActivityResult
             val currentEp = currentPlayingEpisode ?: return@rememberLauncherForActivityResult
             val idx = work.episodes.indexOfFirst { it.key == currentEp.key }
@@ -192,6 +256,7 @@ private fun AnimstreamApp() {
         useWebPlayer: Boolean,
         activeServerId: String = ""
     ) {
+        currentOfflineItem = null
         currentPlayingWork = work
         currentPlayingEpisode = episode
         val hasNext = work.episodes.indexOfFirst { it.key == episode.key }
@@ -542,33 +607,11 @@ private fun AnimstreamApp() {
                             if (activeTab == "downloads") {
                                 DownloadsScreen(
                                     downloads = downloads,
-                                    onPlayOffline = { item ->
-                                        val intent = Intent(context, ExoPlayerActivity::class.java).apply {
-                                            putExtra("EXTRA_EPISODE_KEY", item.id)
-                                            putExtra("EXTRA_TITLE", "${item.title} • S${item.seasonNumber} Ép.${item.episodeNumber}")
-                                            putExtra("EXTRA_VIDEO_URL", item.streamUrl.ifBlank { item.localFilePath })
-                                            putExtra("EXTRA_IFRAME_URL", item.iframeUrl)
-                                            putExtra("EXTRA_REFERER", item.referer)
-                                            putExtra("EXTRA_USER_AGENT", item.userAgent.ifBlank { "Animstream-Android/1.0" })
-                                            putExtra("EXTRA_ORIGIN", item.origin)
-                                            putExtra("EXTRA_COOKIE", item.cookie)
-                                            putExtra("EXTRA_HAS_NEXT", false)
-                                            putExtra("EXTRA_IS_OFFLINE", true)
-                                        }
-                                        runCatching {
-                                            context.startActivity(intent)
-                                        }.onFailure { err ->
-                                            Toast.makeText(
-                                                context,
-                                                err.localizedMessage ?: "Impossible d'ouvrir le lecteur hors-ligne.",
-                                                Toast.LENGTH_LONG
-                                            ).show()
-                                        }
-                                    },
+                                    onPlayOffline = { item -> launchOfflineItem(item) },
                                     onPause = { downloadQueueManager.pauseDownload(it) },
                                     onResume = { downloadQueueManager.resumeDownload(it) },
                                     onDelete = { downloadQueueManager.deleteDownload(it) },
-                                    onResumeAll = { downloadQueueManager.resumeAllFailedOrPaused() }
+                                    onResumeAll = { onlyIds -> downloadQueueManager.resumeAllFailedOrPaused(onlyIds) }
                                 )
                             } else {
                                 CatalogHomeContent(

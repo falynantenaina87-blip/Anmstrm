@@ -160,12 +160,13 @@ class DownloadQueueManager(private val context: Context) {
         }
     }
 
-    fun resumeAllFailedOrPaused() {
+    fun resumeAllFailedOrPaused(onlyIds: Set<String>? = null) {
         scope.launch {
             runCatching {
                 val all = dao.getAllDownloadsSync()
-                val recoverable = all.filter {
-                    it.status == DownloadStatus.ERROR.name || it.status == DownloadStatus.PAUSED.name
+                val recoverable = all.filter { entity ->
+                    (onlyIds == null || onlyIds.contains(entity.id)) &&
+                        (entity.status == DownloadStatus.ERROR.name || entity.status == DownloadStatus.PAUSED.name)
                 }
                 recoverable.forEach { entity ->
                     StreamFreshnessStore.clear(context, entity.id)

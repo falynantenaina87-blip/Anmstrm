@@ -1,13 +1,26 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { DownloadItem } from '../types';
-import { Download, Play, Pause, Trash2, CheckCircle2, Clock, Loader2, RotateCcw } from 'lucide-react';
+import { groupDownloadsByAnimePlaylists } from '../utils/streamAndQueueLogic';
+import {
+  Download,
+  Play,
+  Pause,
+  Trash2,
+  CheckCircle2,
+  Clock,
+  Loader2,
+  RotateCcw,
+  ListVideo,
+  ArrowLeft,
+  ChevronRight
+} from 'lucide-react';
 
 interface DownloadsViewProps {
   downloads: DownloadItem[];
   onPlayOffline: (item: DownloadItem) => void;
   onTogglePauseResume: (id: string) => void;
   onDeleteDownload: (id: string) => void;
-  onResumeAll?: () => void;
+  onResumeAll?: (onlyIds?: string[]) => void;
 }
 
 export const DownloadsView: React.FC<DownloadsViewProps> = ({
@@ -17,14 +30,32 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
   onDeleteDownload,
   onResumeAll
 }) => {
-  const completedCount = downloads.filter(d => d.status === 'completed').length;
-  const activeCount = downloads.filter(d => d.status === 'downloading' || d.status === 'detecting').length;
-  const queuedCount = downloads.filter(d => d.status === 'queued').length;
-  const recoverableCount = downloads.filter(d => d.status === 'error' || d.status === 'paused').length;
+  const [selectedPlaylistKey, setSelectedPlaylistKey] = useState<string | null>(null);
 
-  const progressRatio = downloads.length > 0
-    ? Math.round((completedCount / downloads.length) * 100)
-    : 0;
+  const playlists = useMemo(() => groupDownloadsByAnimePlaylists(downloads), [downloads]);
+
+  const activePlaylist = useMemo(
+    () => playlists.find(p => p.key === selectedPlaylistKey) || null,
+    [playlists, selectedPlaylistKey]
+  );
+
+  useEffect(() => {
+    if (selectedPlaylistKey && !activePlaylist) {
+      setSelectedPlaylistKey(null);
+    }
+  }, [selectedPlaylistKey, activePlaylist]);
+
+  const completedCount = downloads.filter(d => d.status === 'completed').length;
+  const activeCount = downloads.filter(
+    d => d.status === 'downloading' || d.status === 'detecting'
+  ).length;
+  const queuedCount = downloads.filter(d => d.status === 'queued').length;
+  const recoverableCount = downloads.filter(
+    d => d.status === 'error' || d.status === 'paused'
+  ).length;
+
+  const progressRatio =
+    downloads.length > 0 ? Math.round((completedCount / downloads.length) * 100) : 0;
 
   return (
     <div className="space-y-8 pb-16">
@@ -34,14 +65,16 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
             Mode Hors-ligne
           </p>
           <h2 className="font-display text-2xl md:text-3xl font-extrabold text-white">
-            Mes Téléchargements
+            Mes Playlists Hors-ligne
           </h2>
           <p className="text-zinc-400 text-sm max-w-xl">
-            Regardez vos animés à tout moment sans connexion internet.
+            Chaque animé est classé dans sa propre playlist pour regarder vos épisodes sans connexion.
           </p>
           <p className="text-xs text-zinc-400 tabular-nums pt-1">
+            {playlists.length} {playlists.length > 1 ? 'playlists' : 'playlist'} ·{' '}
             {completedCount} {completedCount > 1 ? 'épisodes prêts' : 'épisode prêt'}
-            {(activeCount > 0 || queuedCount > 0) && ` · ${activeCount}/2 en cours · ${queuedCount} en attente`}
+            {(activeCount > 0 || queuedCount > 0) &&
+              ` · ${activeCount}/2 en cours · ${queuedCount} en attente`}
           </p>
         </div>
 
@@ -61,36 +94,210 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
         </div>
       </div>
 
-      <div>
-        <div className="flex items-center justify-between gap-4 mb-5 flex-wrap">
-          <h3 className="font-display text-xl font-bold text-white">
-            Épisodes enregistrés
-          </h3>
-          {onResumeAll && recoverableCount > 0 && (
-            <button
-              type="button"
-              onClick={onResumeAll}
-              className="bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Tout reprendre ({recoverableCount})</span>
-            </button>
-          )}
+      {downloads.length === 0 ? (
+        <div className="text-center py-20 bg-[#11131B] rounded-3xl border border-white/[0.06]">
+          <Download className="w-10 h-10 text-zinc-600 mx-auto mb-3" />
+          <p className="font-display text-zinc-200 font-semibold text-lg">
+            Aucune playlist hors-ligne pour le moment
+          </p>
+          <p className="text-zinc-500 text-sm mt-1">
+            Explorez le catalogue et téléchargez un épisode ou une saison entière pour créer sa playlist.
+          </p>
         </div>
-
-        {downloads.length === 0 ? (
-          <div className="text-center py-20 bg-[#11131B] rounded-3xl border border-white/[0.06]">
-            <Download className="w-10 h-10 text-zinc-600 mx-auto mb-3" />
-            <p className="font-display text-zinc-200 font-semibold text-lg">
-              Aucun téléchargement pour le moment
-            </p>
-            <p className="text-zinc-500 text-sm mt-1">
-              Explorez le catalogue et téléchargez un épisode ou une saison entière.
-            </p>
+      ) : !activePlaylist ? (
+        <div>
+          <div className="flex items-center justify-between gap-4 mb-5 flex-wrap">
+            <div className="flex items-center gap-2.5">
+              <ListVideo className="w-5 h-5 text-rose-400" />
+              <h3 className="font-display text-xl font-bold text-white">
+                Playlists par animé ({playlists.length})
+              </h3>
+            </div>
+            {onResumeAll && recoverableCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onResumeAll()}
+                className="bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Tout reprendre ({recoverableCount})</span>
+              </button>
+            )}
           </div>
-        ) : (
+
+          <div
+            data-testid="downloads-playlists"
+            className="grid grid-cols-1 md:grid-cols-2 gap-4"
+          >
+            {playlists.map(playlist => {
+              const firstCompleted = playlist.items.find(i => i.status === 'completed');
+              const playlistRecoverable = playlist.errorCount + playlist.pausedCount;
+              const monogram = playlist.title.trim().slice(0, 2).toUpperCase() || 'AN';
+
+              return (
+                <div
+                  key={playlist.key}
+                  onClick={() => setSelectedPlaylistKey(playlist.key)}
+                  className="bg-[#11131B] hover:border-rose-500/40 border border-white/[0.07] rounded-2xl p-5 flex flex-col justify-between gap-4 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-start gap-4">
+                    <div className="w-16 h-20 rounded-xl border border-white/[0.08] bg-[#181B26] flex flex-col items-center justify-center shrink-0 gap-1">
+                      <span className="font-display font-bold text-base text-rose-400">
+                        {monogram}
+                      </span>
+                      <span className="text-[10px] font-semibold text-zinc-400 tabular-nums">
+                        {playlist.items.length} ép.
+                      </span>
+                    </div>
+
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div className="flex items-center gap-2 text-[11px] font-semibold text-rose-400">
+                        <ListVideo className="w-3.5 h-3.5 shrink-0" />
+                        <span>Playlist</span>
+                      </div>
+                      <h4 className="font-display font-bold text-white text-lg truncate">
+                        {playlist.title}
+                      </h4>
+                      <div className="flex items-center gap-2 flex-wrap text-xs tabular-nums">
+                        <span className="text-emerald-400 font-medium">
+                          {playlist.completedCount}/{playlist.items.length} prêt(s)
+                        </span>
+                        {playlist.activeCount > 0 && (
+                          <span className="text-amber-300 font-medium flex items-center gap-1">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            {playlist.activeCount} en cours
+                          </span>
+                        )}
+                        {playlist.queuedCount > 0 && (
+                          <span className="text-sky-400 font-medium">
+                            {playlist.queuedCount} en attente
+                          </span>
+                        )}
+                        {playlist.errorCount > 0 && (
+                          <span className="text-rose-400 font-medium">
+                            {playlist.errorCount} erreur(s)
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="w-full h-1.5 bg-zinc-900 rounded-full overflow-hidden pt-0">
+                        <div
+                          className="h-full bg-rose-600 rounded-full transition-all duration-300"
+                          style={{
+                            width: `${
+                              playlist.items.length === 0
+                                ? 0
+                                : Math.max(4, playlist.progressRatio)
+                            }%`
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2.5 pt-1">
+                    {onResumeAll && playlistRecoverable > 0 && (
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          onResumeAll(playlist.items.map(i => i.id));
+                        }}
+                        className="bg-[#1A1D29] hover:bg-zinc-800 border border-white/[0.08] text-white px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 text-rose-400" />
+                        <span>Reprendre ({playlistRecoverable})</span>
+                      </button>
+                    )}
+
+                    {firstCompleted && (
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          onPlayOffline(firstCompleted);
+                        }}
+                        className="bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>Lire</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        setSelectedPlaylistKey(playlist.key);
+                      }}
+                      className="bg-[#0C0E14] hover:bg-zinc-900 border border-white/[0.08] text-zinc-200 px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                    >
+                      <span>Ouvrir</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setSelectedPlaylistKey(null)}
+                className="p-2.5 rounded-xl bg-[#11131B] hover:bg-zinc-800 border border-white/[0.08] text-zinc-200 transition-colors cursor-pointer shrink-0"
+                aria-label="Retour aux playlists"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-rose-400">
+                  Playlist Hors-ligne
+                </p>
+                <h3 className="font-display text-xl font-bold text-white truncate">
+                  {activePlaylist.title}
+                </h3>
+                <p className="text-xs text-zinc-400 tabular-nums">
+                  {activePlaylist.completedCount} / {activePlaylist.items.length} épisode(s) prêt(s)
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5 flex-wrap">
+              {onResumeAll && activePlaylist.errorCount + activePlaylist.pausedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onResumeAll(activePlaylist.items.map(i => i.id))}
+                  className="bg-[#1A1D29] hover:bg-zinc-800 border border-white/[0.08] text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-rose-400" />
+                  <span>
+                    Tout reprendre ({activePlaylist.errorCount + activePlaylist.pausedCount})
+                  </span>
+                </button>
+              )}
+              {(() => {
+                const firstReady = activePlaylist.items.find(i => i.status === 'completed');
+                if (!firstReady) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onPlayOffline(firstReady)}
+                    className="bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>Lire la playlist</span>
+                  </button>
+                );
+              })()}
+            </div>
+          </div>
+
           <div data-testid="downloads-list" className="space-y-3">
-            {downloads.map(item => {
+            {activePlaylist.items.map(item => {
               const isCompleted = item.status === 'completed';
               const isDetecting = item.status === 'detecting';
               const isDownloading = item.status === 'downloading';
@@ -143,15 +350,23 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                 >
                   <div className="flex items-center gap-4 w-full md:w-auto flex-1 min-w-0">
                     <div className="w-14 h-20 rounded-xl border border-white/[0.07] bg-[#181B26] flex items-center justify-center shrink-0">
-                      <span className="font-display font-bold text-sm text-rose-400">{monogram}</span>
+                      <span className="font-display font-bold text-sm text-rose-400">
+                        {monogram}
+                      </span>
                     </div>
                     <div className="space-y-1 flex-1 min-w-0">
-                      <div className={`flex items-center gap-2 text-xs font-semibold tabular-nums flex-wrap ${statusColor}`}>
-                        {(isCompleted || isPreReady) && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                      <div
+                        className={`flex items-center gap-2 text-xs font-semibold tabular-nums flex-wrap ${statusColor}`}
+                      >
+                        {(isCompleted || isPreReady) && (
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        )}
                         {(isDetecting || isDownloading || isPreDetecting) && (
                           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                         )}
-                        {isQueued && !isPreDetecting && !isPreReady && <Clock className="w-3.5 h-3.5 shrink-0" />}
+                        {isQueued && !isPreDetecting && !isPreReady && (
+                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                        )}
                         <span>{statusText}</span>
                         {metaParts.length > 0 && (
                           <span className="text-zinc-400 font-normal">
@@ -173,13 +388,12 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                       </div>
 
                       <h4 className="font-display font-bold text-white text-base truncate">
-                        {item.title}
+                        {item.seasonNumber && item.episodeNumber
+                          ? `Saison ${item.seasonNumber} · Épisode ${item.episodeNumber}`
+                          : item.title}
                       </h4>
                       <p className="text-xs text-zinc-400 truncate tabular-nums">
-                        {item.seasonNumber && item.episodeNumber
-                          ? `Saison ${item.seasonNumber} · Ép. ${item.episodeNumber} — `
-                          : ''}
-                        {item.episodeTitle || 'Épisode'}
+                        {item.episodeTitle || item.title}
                       </p>
 
                       {!isCompleted && (
@@ -189,9 +403,17 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                           ) : (
                             <div
                               className={`h-full transition-all duration-300 ${
-                                isPaused ? 'bg-zinc-500' : isPreReady ? 'bg-sky-500/70' : 'bg-rose-600'
+                                isPaused
+                                  ? 'bg-zinc-500'
+                                  : isPreReady
+                                  ? 'bg-sky-500/70'
+                                  : 'bg-rose-600'
                               }`}
-                              style={{ width: `${isPreReady && item.progress === 0 ? 8 : item.progress}%` }}
+                              style={{
+                                width: `${
+                                  isPreReady && item.progress === 0 ? 8 : item.progress
+                                }%`
+                              }}
                             />
                           )}
                         </div>
@@ -214,7 +436,11 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onTogglePauseResume(item.id)}
-                        aria-label={isPaused ? `Reprendre ${item.episodeTitle}` : `Mettre en pause ${item.episodeTitle}`}
+                        aria-label={
+                          isPaused
+                            ? `Reprendre ${item.episodeTitle}`
+                            : `Mettre en pause ${item.episodeTitle}`
+                        }
                         className="flex-1 md:flex-initial bg-[#1A1D29] hover:bg-zinc-800 border border-white/[0.08] text-white px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                       >
                         {isPaused ? (
@@ -244,8 +470,8 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
               );
             })}
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 };

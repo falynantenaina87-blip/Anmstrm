@@ -114,13 +114,17 @@ export function togglePauseResumeDownload(
 
 export function resumeAllFailedOrPaused(
   items: DownloadItem[],
-  maxConcurrent: number = 2
+  maxConcurrent: number = 2,
+  onlyIds?: Set<string>
 ): DownloadItem[] {
   let activeCount = items.filter(
     i => i.status === 'downloading' || i.status === 'detecting'
   ).length;
 
   return items.map(item => {
+    if (onlyIds && !onlyIds.has(item.id)) {
+      return item;
+    }
     if (item.status !== 'error' && item.status !== 'paused') {
       return item;
     }
@@ -137,6 +141,74 @@ export function resumeAllFailedOrPaused(
       resolvedStreamUrl: undefined
     };
   });
+}
+
+export interface AnimePlaylistGroup {
+  key: string;
+  title: string;
+  items: DownloadItem[];
+  completedCount: number;
+  activeCount: number;
+  queuedCount: number;
+  errorCount: number;
+  pausedCount: number;
+  progressRatio: number;
+}
+
+export function normalizePlaylistKey(title?: string | null): string {
+  const cleaned = (title || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return cleaned || 'anime';
+}
+
+export function groupDownloadsByAnimePlaylists(items: DownloadItem[]): AnimePlaylistGroup[] {
+  const buckets = new Map<string, { title: string; items: DownloadItem[] }>();
+
+  for (const item of items) {
+    const displayTitle = item.title.trim() || 'Animé';
+    const key = normalizePlaylistKey(displayTitle);
+    const existing = buckets.get(key);
+    if (existing) {
+      existing.items.push(item);
+    } else {
+      buckets.set(key, { title: displayTitle, items: [item] });
+    }
+  }
+
+  return Array.from(buckets.entries())
+    .map(([key, bucket]) => {
+      const sortedItems = [...bucket.items].sort((a, b) => {
+        const sDiff = (a.seasonNumber ?? 1) - (b.seasonNumber ?? 1);
+        if (sDiff !== 0) return sDiff;
+        const eDiff = (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0);
+        if (eDiff !== 0) return eDiff;
+        return (a.episodeTitle || a.id).localeCompare(b.episodeTitle || b.id, 'fr', {
+          sensitivity: 'base'
+        });
+      });
+
+      const completedCount = sortedItems.filter(i => i.status === 'completed').length;
+      const activeCount = sortedItems.filter(
+        i => i.status === 'downloading' || i.status === 'detecting'
+      ).length;
+      const queuedCount = sortedItems.filter(i => i.status === 'queued').length;
+      const errorCount = sortedItems.filter(i => i.status === 'error').length;
+      const pausedCount = sortedItems.filter(i => i.status === 'paused').length;
+      const progressRatio =
+        sortedItems.length > 0 ? Math.round((completedCount / sortedItems.length) * 100) : 0;
+
+      return {
+        key,
+        title: bucket.title,
+        items: sortedItems,
+        completedCount,
+        activeCount,
+        queuedCount,
+        errorCount,
+        pausedCount,
+        progressRatio
+      };
+    })
+    .sort((a, b) => a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' }));
 }
 
 /**

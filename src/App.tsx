@@ -26,6 +26,7 @@ import {
 } from './utils/catalogCache';
 import {
   getNextPreDetectCandidates,
+  normalizePlaylistKey,
   resumeAllFailedOrPaused,
   togglePauseResumeDownload
 } from './utils/streamAndQueueLogic';
@@ -991,9 +992,10 @@ export default function App() {
     setDownloads(prev => togglePauseResumeDownload(prev, id, 2));
   };
 
-  const handleResumeAllFailedOrPaused = () => {
-    setDownloads(prev => resumeAllFailedOrPaused(prev, 2));
-    showToast('Reprise automatique de tous les téléchargements en cours…');
+  const handleResumeAllFailedOrPaused = (onlyIds?: string[]) => {
+    const idSet = onlyIds && onlyIds.length > 0 ? new Set(onlyIds) : undefined;
+    setDownloads(prev => resumeAllFailedOrPaused(prev, 2, idSet));
+    showToast('Reprise automatique de la playlist en cours…');
   };
 
   const handleDeleteDownload = async (id: string) => {
@@ -1022,72 +1024,99 @@ export default function App() {
     const updatedItem: DownloadItem = { ...item, streamUrl: playableUrl };
     const parentWork = groupedWorks.find(w => w.id === item.workId);
 
-    if (parentWork) {
-      const matchingEpisode =
-        parentWork.episodes.find(e => e.key === item.id) || parentWork.episodes[0];
-      if (matchingEpisode) {
-        const seasonEps = parentWork.episodes.filter(e => e.saison === matchingEpisode.saison);
-        selectedWorkIdRef.current = parentWork.id;
-        setSelectedWork(parentWork);
-        setActiveEpisodeContext({
-          episode: matchingEpisode,
-          seasonEpisodes: seasonEps,
-          startPlaying: true,
-          offlineStreamUrl: playableUrl,
-          offlineIsHls
-        });
-        return;
-      }
-    }
+    const playlistDownloads = downloads
+      .filter(
+        d =>
+          normalizePlaylistKey(d.title) === normalizePlaylistKey(item.title) &&
+          d.status === 'completed'
+      )
+      .sort((a, b) => {
+        const sDiff = (a.seasonNumber ?? 1) - (b.seasonNumber ?? 1);
+        if (sDiff !== 0) return sDiff;
+        return (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0);
+      });
 
-    const sNum = item.seasonNumber || 1;
-    const eNum = item.episodeNumber || 1;
-    const fallbackEp: GroupedEpisode = {
-      key: item.id,
-      titre_serie: item.title,
-      saison: sNum,
-      episode: eNum,
-      cle_tri: `${String(sNum).padStart(3, '0')}|${String(eNum).padStart(4, '0')}`,
-      episode_title: item.episodeTitle || item.title,
-      synopsis: '',
-      duration: 'Hors-ligne',
-      languages: item.language ? [item.language] : ['VF'],
-      lecteurs: updatedItem.streamUrl
-        ? [
-            {
-              id: `offline-${item.id}`,
-              film_id: item.workId,
-              nom_serveur: item.serverName || 'Hors-ligne',
-              url_iframe: updatedItem.streamUrl,
-              langue: item.language || 'VF',
-              statut: 'actif',
-              qualite: 'HD'
-            }
-          ]
-        : [],
-      sourceFilmIds: [item.workId]
-    };
+    const playlistEpisodes: GroupedEpisode[] = playlistDownloads.map(d => {
+      const sNum = d.seasonNumber || 1;
+      const eNum = d.episodeNumber || 1;
+      return {
+        key: d.id,
+        titre_serie: d.title,
+        saison: sNum,
+        episode: eNum,
+        cle_tri: `${String(sNum).padStart(3, '0')}|${String(eNum).padStart(4, '0')}`,
+        episode_title: d.episodeTitle || d.title,
+        synopsis: '',
+        duration: 'Hors-ligne',
+        languages: d.language ? [d.language] : ['VF'],
+        lecteurs:
+          d.id === item.id && updatedItem.streamUrl
+            ? [
+                {
+                  id: `offline-${d.id}`,
+                  film_id: d.workId,
+                  nom_serveur: d.serverName || 'Hors-ligne',
+                  url_iframe: updatedItem.streamUrl,
+                  langue: d.language || 'VF',
+                  statut: 'actif',
+                  qualite: 'HD'
+                }
+              ]
+            : [],
+        sourceFilmIds: [d.workId]
+      };
+    });
 
-    const fallbackWork: GroupedWork = {
-      id: item.workId,
+    const activeOfflineEp =
+      playlistEpisodes.find(e => e.key === item.id) || {
+        key: item.id,
+        titre_serie: item.title,
+        saison: item.seasonNumber || 1,
+        episode: item.episodeNumber || 1,
+        cle_tri: `${String(item.seasonNumber || 1).padStart(3, '0')}|${String(
+          item.episodeNumber || 1
+        ).padStart(4, '0')}`,
+        episode_title: item.episodeTitle || item.title,
+        synopsis: '',
+        duration: 'Hors-ligne',
+        languages: item.language ? [item.language] : ['VF'],
+        lecteurs: updatedItem.streamUrl
+          ? [
+              {
+                id: `offline-${item.id}`,
+                film_id: item.workId,
+                nom_serveur: item.serverName || 'Hors-ligne',
+                url_iframe: updatedItem.streamUrl,
+                langue: item.language || 'VF',
+                statut: 'actif',
+                qualite: 'HD'
+              }
+            ]
+          : [],
+        sourceFilmIds: [item.workId]
+      };
+
+    const allPlaylistEps = playlistEpisodes.length > 0 ? playlistEpisodes : [activeOfflineEp];
+    const offlinePlaylistWork: GroupedWork = {
+      id: parentWork?.id || item.workId,
       titre_serie: item.title,
       type: 'anime',
       poster_url: '',
       backdrop_url: '',
       synopsis: '',
-      release_year: new Date().getFullYear(),
-      rating: 0,
-      genres: [],
-      seasons: [fallbackEp.saison],
-      episodes: [fallbackEp],
-      availableLanguages: fallbackEp.languages
+      release_year: parentWork?.release_year || new Date().getFullYear(),
+      rating: parentWork?.rating || 0,
+      genres: parentWork?.genres || [],
+      seasons: Array.from(new Set(allPlaylistEps.map(e => e.saison))).sort((a, b) => a - b),
+      episodes: allPlaylistEps,
+      availableLanguages: activeOfflineEp.languages
     };
 
-    selectedWorkIdRef.current = fallbackWork.id;
-    setSelectedWork(fallbackWork);
+    selectedWorkIdRef.current = offlinePlaylistWork.id;
+    setSelectedWork(offlinePlaylistWork);
     setActiveEpisodeContext({
-      episode: fallbackEp,
-      seasonEpisodes: [fallbackEp],
+      episode: activeOfflineEp,
+      seasonEpisodes: allPlaylistEps.filter(e => e.saison === activeOfflineEp.saison),
       startPlaying: true,
       offlineStreamUrl: playableUrl,
       offlineIsHls
@@ -1183,6 +1212,15 @@ export default function App() {
           savedProgress={playbackProgressMap[activeEpisodeContext.episode.key]}
           onSaveProgress={handleSavePlaybackProgress}
           onSelectEpisode={(nextEp, startPlaying) => {
+            if (activeEpisodeContext.offlineStreamUrl) {
+              const offlineNext = downloads.find(
+                d => d.id === nextEp.key && d.status === 'completed'
+              );
+              if (offlineNext) {
+                void handlePlayOfflineItem(offlineNext);
+                return;
+              }
+            }
             const seasonEps = selectedWork.episodes.filter(e => e.saison === nextEp.saison);
             setActiveEpisodeContext({
               episode: nextEp,
