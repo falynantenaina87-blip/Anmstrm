@@ -13,30 +13,46 @@ const MOBILE_USER_AGENT =
 
 const DECOY_KEYWORDS = [
   'vast',
+  'vmap',
   'preroll',
+  'postroll',
+  'midroll',
   'doubleclick',
   'googlesyndication',
+  'googleadservices',
+  'imasdk',
   'blank.mp4',
   'empty.mp4',
+  '1x1.',
   '/ads/',
+  '/ad/',
+  'ad_video',
   'adserver',
   'adservice',
   'popads',
+  'popcash',
+  'popunder',
+  'adsterra',
+  'exoclick',
+  'juicyads',
+  'propellerads',
+  'hilltopads',
+  'admaven',
+  'ad-maven',
+  'monetag',
+  'clickadu',
+  'highperformanceformat',
+  'pubfuture',
+  'vidazoo',
   'favicon',
   'trailer',
   'teaser',
   'sample.mp4'
 ];
 
-type CanonicalQuality = '1080p' | '720p' | '480p' | '360p' | '240p';
+const MIN_REAL_VIDEO_BYTES = 150_000;
 
-const QUALITY_BUCKETS: Array<{ label: CanonicalQuality; height: number }> = [
-  { label: '1080p', height: 1080 },
-  { label: '720p', height: 720 },
-  { label: '480p', height: 480 },
-  { label: '360p', height: 360 },
-  { label: '240p', height: 240 }
-];
+type CanonicalQuality = '1080p' | '720p' | '480p' | '360p' | '240p';
 
 interface RobotCandidateInput {
   id: string;
@@ -52,6 +68,7 @@ interface DiscoveredMedia {
   isDirectFile: boolean;
   isAdaptive: boolean;
   contentLength?: number;
+  referer?: string;
 }
 
 interface RobotResult {
@@ -67,7 +84,83 @@ interface RobotResult {
   reachable: boolean;
 }
 
-function isAllowedRemoteUrl(rawUrl: string): boolean {
+interface CookieEntry {
+  cookies: Map<string, string>;
+  updatedAt: number;
+}
+
+// Per-root-domain cookie jar to preserve Cloudflare cf_clearance & CDN session tokens across hops
+const domainCookieJar = new Map<string, CookieEntry>();
+const COOKIE_TTL_MS = 30 * 60 * 1000;
+
+function extractRootDomain(host: string): string {
+  const parts = host.toLowerCase().trim().split('.').filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+  }
+  return host.toLowerCase();
+}
+
+function storeResponseCookies(targetUrl: string, headers: Headers): void {
+  try {
+    const host = new URL(targetUrl).hostname;
+    const root = extractRootDomain(host);
+    if (!root) return;
+
+    const getSetCookie = (headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+    const rawList =
+      typeof getSetCookie === 'function'
+        ? getSetCookie.call(headers)
+        : headers.get('set-cookie')
+        ? [headers.get('set-cookie') as string]
+        : [];
+
+    if (rawList.length === 0) return;
+
+    const existing = domainCookieJar.get(root) || {
+      cookies: new Map<string, string>(),
+      updatedAt: Date.now()
+    };
+    existing.updatedAt = Date.now();
+
+    for (const raw of rawList) {
+      const firstPart = raw.split(';')[0]?.trim();
+      if (!firstPart) continue;
+      const eqIdx = firstPart.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const name = firstPart.slice(0, eqIdx).trim();
+      const val = firstPart.slice(eqIdx + 1).trim();
+      if (name) {
+        existing.cookies.set(name, val);
+      }
+    }
+    domainCookieJar.set(root, existing);
+  } catch {
+    // Ignore cookie parse failure
+  }
+}
+
+function getCookieHeaderForUrl(targetUrl: string): string {
+  try {
+    const host = new URL(targetUrl).hostname;
+    const root = extractRootDomain(host);
+    const entry = domainCookieJar.get(root);
+    if (!entry) return '';
+    if (Date.now() - entry.updatedAt > COOKIE_TTL_MS) {
+      domainCookieJar.delete(root);
+      return '';
+    }
+    const pairs: string[] = [];
+    for (const [k, v] of entry.cookies.entries()) {
+      pairs.push(`${k}=${v}`);
+    }
+    return pairs.join('; ');
+  } catch {
+    return '';
+  }
+}
+
+export function isAllowedRemoteUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -240,7 +333,7 @@ function decodeRadixToken(token: string, radix: number): number | null {
 function unpackDeanEdwardsBlocks(html: string): string[] {
   const unpacked: string[] = [];
   let searchFrom = 0;
-  for (let iter = 0; iter < 6; iter++) {
+  for (let iter = 0; iter < 10; iter++) {
     const evalIdx = html.indexOf('eval(function(p,a,c,k,e,', searchFrom);
     if (evalIdx < 0) break;
     const argsIdx = html.indexOf('}(', evalIdx);
@@ -279,17 +372,82 @@ function unpackDeanEdwardsBlocks(html: string): string[] {
       return token;
     });
     unpacked.push(decoded);
+    // Recursively unpack nested eval blocks if present
+    if (decoded.includes('eval(function(p,a,c,k,e,')) {
+      unpacked.push(...unpackDeanEdwardsBlocks(decoded));
+    }
     searchFrom = afterDict;
   }
   return unpacked;
 }
 
-function extractCandidatesAndIframesFromHtml(html: string, pageOrigin: string): {
+function stripAdvertisingBlocks(html: string): string {
+  return html
+    .replace(/"advertising"\s*:\s*\{[\s\S]*?\}/gi, '"advertising":{}')
+    .replace(/'advertising'\s*:\s*\{[\s\S]*?\}/gi, "'advertising':{}")
+    .replace(/vastUrl\s*[:=]\s*["'][^"']+["']/gi, '')
+    .replace(/preroll\s*[:=]\s*["'][^"']+["']/gi, '');
+}
+
+function isCloudflareChallengePage(status: number, headers: Headers, bodySnippet: string): boolean {
+  if (headers.get('cf-mitigated')?.toLowerCase() === 'challenge') return true;
+  if (status === 403 || status === 503) {
+    const lower = bodySnippet.toLowerCase();
+    return (
+      lower.includes('just a moment...') ||
+      lower.includes('/cdn-cgi/challenge-platform') ||
+      lower.includes('__cf_chl') ||
+      lower.includes('checking your browser before accessing')
+    );
+  }
+  return false;
+}
+
+function extractProviderSpecificUrls(text: string, pageUrl: string): string[] {
+  const found: string[] = [];
+  const lowerPage = pageUrl.toLowerCase();
+
+  // 1. Streamtape / Stape (`robotlink` / `norobotlink`)
+  if (lowerPage.includes('streamtape') || lowerPage.includes('stape') || text.includes('robotlink')) {
+    const tapeRegex =
+      /getElementById\(['"](?:robot|norobot|ideo)link['"]\)\.innerHTML\s*=\s*["']([^"']+)["']\s*\+\s*\(?['"]([^"']+)['"]\)?\.substring\((\d+)\)(?:\.substring\((\d+)\))?/gi;
+    for (const m of text.matchAll(tapeRegex)) {
+      const prefix = m[1] || '';
+      let suffix = (m[2] || '').slice(Number(m[3]) || 0);
+      if (m[4]) suffix = suffix.slice(Number(m[4]) || 0);
+      let combined = `${prefix}${suffix}`;
+      if (combined.startsWith('//')) combined = `https:${combined}`;
+      if (combined.startsWith('/get_video')) combined = `https://streamtape.com${combined}`;
+      if (combined.includes('get_video')) {
+        found.push(combined);
+      }
+    }
+  }
+
+  // 2. Mixdrop (`MDCore.wurl`)
+  const mixMatch = text.match(/MDCore\.wurl\s*=\s*["']([^"']+)["']/i);
+  if (mixMatch?.[1]) {
+    found.push(normalizeUrl(mixMatch[1]));
+  }
+
+  // 3. VOE / Obfuscated base64 JSON / Rot13
+  const voeJsonRegex = /["'](?:file|source|hls|mp4|url)["']\s*:\s*["']((?:https?:|\/\/)[^"']+)["']/gi;
+  for (const m of text.matchAll(voeJsonRegex)) {
+    const candidate = normalizeUrl(m[1]);
+    if (isLikelyStreamUrl(candidate)) found.push(candidate);
+  }
+
+  return found;
+}
+
+function extractCandidatesAndIframesFromHtml(html: string, pageOrigin: string, pageUrl: string): {
   streamUrls: string[];
   nestedIframes: string[];
   labels: CanonicalQuality[];
+  doodPassMd5Path?: { path: string; token: string };
 } {
-  const normalized = html
+  const cleanedHtml = stripAdvertisingBlocks(html);
+  const normalized = cleanedHtml
     .replace(/\\\//g, '/')
     .replace(/\\u002F/gi, '/')
     .replace(/\\x2F/gi, '/')
@@ -298,8 +456,13 @@ function extractCandidatesAndIframesFromHtml(html: string, pageOrigin: string): 
   const streamUrls = new Set<string>();
   const nestedIframes = new Set<string>();
   const labels = new Set<CanonicalQuality>();
+  let doodPassMd5Path: { path: string; token: string } | undefined;
 
   const scanChunk = (chunk: string) => {
+    for (const special of extractProviderSpecificUrls(chunk, pageUrl)) {
+      if (isLikelyStreamUrl(special)) streamUrls.add(special);
+    }
+
     const absRegex = /(https?:\/\/[^"'\s<>\\]+\.(?:m3u8|mpd|mp4|webm|m4v)(?:[^"'\s<>\\]*)?)/gi;
     for (const m of chunk.matchAll(absRegex)) {
       const u = normalizeUrl(m[1]);
@@ -319,6 +482,16 @@ function extractCandidatesAndIframesFromHtml(html: string, pageOrigin: string): 
         const u = `${pageOrigin}${m[1]}`;
         if (isLikelyStreamUrl(u)) streamUrls.add(u);
       }
+    }
+
+    // Doodstream /pass_md5/ endpoint detection
+    const doodMatch = chunk.match(/(\/pass_md5\/[^'"\s]+)/i);
+    if (doodMatch?.[1] && !doodPassMd5Path) {
+      const tokenMatch = chunk.match(/token=([a-zA-Z0-9_-]+)/);
+      doodPassMd5Path = {
+        path: doodMatch[1],
+        token: tokenMatch?.[1] || ''
+      };
     }
 
     const sourceLabelRegex = /(?:label|res|quality|size)\s*[:=]\s*["']([^"']+)["']/gi;
@@ -344,7 +517,7 @@ function extractCandidatesAndIframesFromHtml(html: string, pageOrigin: string): 
   const atobRegex = /atob\(\s*['"]([A-Za-z0-9+/=]{16,})['"]\s*\)/g;
   let atobCount = 0;
   for (const m of normalized.matchAll(atobRegex)) {
-    if (atobCount++ >= 8) break;
+    if (atobCount++ >= 10) break;
     try {
       const decoded = Buffer.from(m[1], 'base64').toString('utf-8');
       if (decoded) scanChunk(decoded);
@@ -354,48 +527,96 @@ function extractCandidatesAndIframesFromHtml(html: string, pageOrigin: string): 
   }
 
   return {
-    streamUrls: Array.from(streamUrls).slice(0, 10),
-    nestedIframes: Array.from(nestedIframes).slice(0, 3),
-    labels: sortQualitiesDesc(Array.from(labels))
+    streamUrls: Array.from(streamUrls).slice(0, 12),
+    nestedIframes: Array.from(nestedIframes).slice(0, 4),
+    labels: sortQualitiesDesc(Array.from(labels)),
+    doodPassMd5Path
   };
 }
 
-async function fetchWithTimeout(
-  url: string,
-  headers: Record<string, string>,
-  timeoutMs = 3200
-): Promise<Response | null> {
-  if (!isAllowedRemoteUrl(url)) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, {
-      headers,
-      redirect: 'follow',
-      signal: controller.signal
-    });
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+function buildBrowserHeaders(targetUrl: string, extraHeaders: Record<string, string> = {}): Record<string, string> {
+  const cookieHeader = getCookieHeaderForUrl(targetUrl);
+  return {
+    'User-Agent': MOBILE_USER_AGENT,
+    'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+    'Cache-Control': 'no-cache',
+    'Sec-CH-UA': '"Not/A)Brand";v="8", "Chromium";v="126", "Google Chrome";v="126"',
+    'Sec-CH-UA-Mobile': '?1',
+    'Sec-CH-UA-Platform': '"Android"',
+    ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+    ...extraHeaders
+  };
+}
+
+async function fetchWithCookieJar(
+  rawUrl: string,
+  extraHeaders: Record<string, string>,
+  timeoutMs = 3800,
+  retries = 1
+): Promise<{ response: Response; finalUrl: string } | null> {
+  if (!isAllowedRemoteUrl(rawUrl)) return null;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    let currentUrl = rawUrl;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      for (let hop = 0; hop < 6; hop++) {
+        if (!isAllowedRemoteUrl(currentUrl)) {
+          clearTimeout(timer);
+          return null;
+        }
+        const headers = buildBrowserHeaders(currentUrl, extraHeaders);
+        const res = await fetch(currentUrl, {
+          headers,
+          redirect: 'manual',
+          signal: controller.signal
+        });
+        storeResponseCookies(currentUrl, res.headers);
+
+        if (res.status >= 300 && res.status < 400) {
+          const location = res.headers.get('location');
+          await res.body?.cancel().catch(() => undefined);
+          if (!location) {
+            return { response: res, finalUrl: currentUrl };
+          }
+          const nextUrl = new URL(location, currentUrl).toString();
+          if (!isAllowedRemoteUrl(nextUrl)) return null;
+          extraHeaders = { ...extraHeaders, Referer: currentUrl };
+          currentUrl = nextUrl;
+          continue;
+        }
+        return { response: res, finalUrl: currentUrl };
+      }
+      return null;
+    } catch {
+      if (attempt < retries) {
+        await new Promise(r => setTimeout(r, 180 + attempt * 200));
+        continue;
+      }
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return null;
 }
 
 async function parseHlsMasterQualities(
   m3u8Url: string,
   referer: string
 ): Promise<CanonicalQuality[]> {
-  const res = await fetchWithTimeout(
+  const fetched = await fetchWithCookieJar(
     m3u8Url,
     {
-      'User-Agent': MOBILE_USER_AGENT,
       Referer: referer || m3u8Url,
       Accept: 'application/vnd.apple.mpegurl, application/x-mpegURL, text/plain, */*'
     },
-    2600
+    3000,
+    1
   );
-  if (!res || !res.ok) return [];
-  const text = (await res.text()).slice(0, 120_000);
+  if (!fetched || !fetched.response.ok) return [];
+  const text = (await fetched.response.text()).slice(0, 120_000);
   if (!text.includes('#EXTM3U')) return [];
 
   const found = new Set<CanonicalQuality>();
@@ -421,16 +642,17 @@ async function probeDirectStream(
   streamUrl: string,
   referer: string
 ): Promise<{ reachable: boolean; contentLength?: number }> {
-  const res = await fetchWithTimeout(
+  const fetched = await fetchWithCookieJar(
     streamUrl,
     {
-      'User-Agent': MOBILE_USER_AGENT,
       Referer: referer || streamUrl,
       Range: 'bytes=0-1023'
     },
-    2600
+    3000,
+    1
   );
-  if (!res) return { reachable: false };
+  if (!fetched) return { reachable: false };
+  const res = fetched.response;
   const ct = (res.headers.get('content-type') || '').toLowerCase();
   const contentRange = res.headers.get('content-range');
   let totalLen = Number(res.headers.get('content-length') || 0) || undefined;
@@ -442,11 +664,39 @@ async function probeDirectStream(
     }
   }
   await res.body?.cancel().catch(() => undefined);
+
   const ok = (res.status >= 200 && res.status < 300) || res.status === 206;
+  const isNotHtml = !ct.includes('text/html');
+  // Filter tiny decoy/blank/ad mp4s (< 150 KB)
+  const isTooSmallDecoy =
+    !isAdaptiveStream(streamUrl) &&
+    totalLen !== undefined &&
+    totalLen > 0 &&
+    totalLen < MIN_REAL_VIDEO_BYTES;
+
   return {
-    reachable: ok && !ct.includes('text/html'),
+    reachable: ok && isNotHtml && !isTooSmallDecoy,
     contentLength: totalLen
   };
+}
+
+async function resolveDoodstreamPassMd5(
+  origin: string,
+  passPath: string,
+  token: string,
+  referer: string
+): Promise<string | null> {
+  const target = `${origin}${passPath}`;
+  const fetched = await fetchWithCookieJar(target, { Referer: referer }, 2800, 1);
+  if (!fetched || !fetched.response.ok) return null;
+  const baseUrl = (await fetched.response.text()).trim();
+  if (!baseUrl.startsWith('http') || !isAllowedRemoteUrl(baseUrl)) return null;
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  let rand = '';
+  for (let i = 0; i < 10; i++) {
+    rand += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `${baseUrl}${rand}?token=${encodeURIComponent(token)}&expiry=${Date.now()}`;
 }
 
 async function inspectUrlWithRobot(
@@ -469,7 +719,8 @@ async function inspectUrlWithRobot(
         url: cleanUrl,
         qualities: qualities.length > 0 ? qualities : ['1080p', '720p', '480p'],
         isDirectFile: false,
-        isAdaptive: true
+        isAdaptive: true,
+        referer: origin
       };
     }
 
@@ -482,34 +733,40 @@ async function inspectUrlWithRobot(
         qualities: qualities.length > 0 ? qualities : ['720p', '480p'],
         isDirectFile: true,
         isAdaptive: false,
-        contentLength: probe.contentLength
+        contentLength: probe.contentLength,
+        referer: origin
       };
     }
     return null;
   }
 
-  // 2. HTML iframe / embed sniffing robot
-  const res = await fetchWithTimeout(
+  // 2. HTML iframe / embed sniffing robot with Cloudflare & WiFi resilience
+  const fetched = await fetchWithCookieJar(
     cleanUrl,
     {
-      'User-Agent': MOBILE_USER_AGENT,
       Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      Referer: origin
+      Referer: origin,
+      'Sec-Fetch-Dest': 'iframe',
+      'Sec-Fetch-Mode': 'navigate',
+      'Sec-Fetch-Site': 'cross-site'
     },
-    3200
+    3800,
+    1
   );
-  if (!res || !res.ok) return null;
+  if (!fetched) return null;
 
-  const finalUrl = res.url || cleanUrl;
+  const { response: res, finalUrl } = fetched;
   const finalOrigin = new URL(finalUrl).origin;
   const ct = (res.headers.get('content-type') || '').toLowerCase();
 
   if (
-    ct.startsWith('video/') ||
-    ct.includes('mpegurl') ||
-    ct.includes('dash+xml') ||
-    ct.includes('octet-stream')
+    res.ok &&
+    (ct.startsWith('video/') ||
+      ct.includes('mpegurl') ||
+      ct.includes('dash+xml') ||
+      ct.includes('octet-stream'))
   ) {
+    await res.body?.cancel().catch(() => undefined);
     const isHls = ct.includes('mpegurl') || finalUrl.toLowerCase().includes('.m3u8');
     const qualities = isHls
       ? await parseHlsMasterQualities(finalUrl, finalOrigin)
@@ -518,17 +775,45 @@ async function inspectUrlWithRobot(
       url: finalUrl,
       qualities: qualities.length > 0 ? qualities : fallbackQualities,
       isDirectFile: !isHls,
-      isAdaptive: isHls
+      isAdaptive: isHls,
+      referer: finalOrigin
     };
   }
 
   if (!ct.includes('html') && !ct.includes('text/') && !ct.includes('json') && !ct.includes('javascript')) {
+    await res.body?.cancel().catch(() => undefined);
     return null;
   }
 
-  const html = (await res.text()).slice(0, 350_000);
-  const extracted = extractCandidatesAndIframesFromHtml(html, finalOrigin);
+  const html = (await res.text()).slice(0, 400_000);
+  if (!res.ok || isCloudflareChallengePage(res.status, res.headers, html.slice(0, 4096))) {
+    return null;
+  }
+
+  const extracted = extractCandidatesAndIframesFromHtml(html, finalOrigin, finalUrl);
   const mergedQualities = sortQualitiesDesc([...extracted.labels, ...fallbackQualities]);
+
+  if (extracted.doodPassMd5Path) {
+    const doodDirect = await resolveDoodstreamPassMd5(
+      finalOrigin,
+      extracted.doodPassMd5Path.path,
+      extracted.doodPassMd5Path.token,
+      finalUrl
+    );
+    if (doodDirect) {
+      const probe = await probeDirectStream(doodDirect, finalUrl);
+      if (probe.reachable) {
+        return {
+          url: doodDirect,
+          qualities: mergedQualities.length > 0 ? mergedQualities : ['720p', '480p'],
+          isDirectFile: true,
+          isAdaptive: false,
+          contentLength: probe.contentLength,
+          referer: finalUrl
+        };
+      }
+    }
+  }
 
   for (const candidateStream of extracted.streamUrls) {
     if (isAdaptiveStream(candidateStream)) {
@@ -538,7 +823,8 @@ async function inspectUrlWithRobot(
         url: candidateStream,
         qualities: finalQ.length > 0 ? finalQ : ['1080p', '720p', '480p'],
         isDirectFile: false,
-        isAdaptive: true
+        isAdaptive: true,
+        referer: finalUrl
       };
     }
     const probe = await probeDirectStream(candidateStream, finalUrl);
@@ -550,13 +836,14 @@ async function inspectUrlWithRobot(
         qualities: finalQ.length > 0 ? finalQ : ['720p', '480p'],
         isDirectFile: true,
         isAdaptive: false,
-        contentLength: probe.contentLength
+        contentLength: probe.contentLength,
+        referer: finalUrl
       };
     }
   }
 
-  // Recursive 1-hop nested iframe robot
-  if (depth < 1 && extracted.nestedIframes.length > 0) {
+  // Recursive 2-hop nested iframe robot
+  if (depth < 2 && extracted.nestedIframes.length > 0) {
     const nestedResults = await Promise.all(
       extracted.nestedIframes.map(nested => inspectUrlWithRobot(nested, mergedQualities, depth + 1))
     );
@@ -588,7 +875,7 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '512kb' }));
 
-  // Multi-Robot Concurrent Iframe & Stream Detector
+  // Multi-Robot Concurrent Iframe & Stream Detector (up to 12 robots, Cloudflare cookie jar + Ad filter)
   app.post('/api/detect-streams', async (req, res) => {
     const body = req.body as {
       candidates?: RobotCandidateInput[];
@@ -597,8 +884,8 @@ async function startServer() {
       preferDirectFile?: boolean;
     };
 
-    const candidates = Array.isArray(body?.candidates) ? body.candidates.slice(0, 12) : [];
-    const maxRobots = Math.max(1, Math.min(10, Number(body?.maxRobots || 8)));
+    const candidates = Array.isArray(body?.candidates) ? body.candidates.slice(0, 16) : [];
+    const maxRobots = Math.max(1, Math.min(12, Number(body?.maxRobots || 12)));
     const preferDirectFile = Boolean(body?.preferDirectFile);
 
     if (candidates.length === 0) {
@@ -629,7 +916,7 @@ async function startServer() {
           lecteurId: cand.id,
           serverName: cand.nom_serveur,
           language: cand.langue,
-          iframeUrl: cleanIframe,
+          iframeUrl: discovered.referer || cleanIframe,
           streamUrl: discovered.url,
           qualities: discovered.qualities,
           isDirectFile: discovered.isDirectFile,
@@ -656,7 +943,7 @@ async function startServer() {
     });
   });
 
-  // Safe CORS-bypass proxy for direct video downloads
+  // Resilient CORS-bypass proxy supporting Range resume, HLS playlists/segments & stored cookies
   app.get('/api/proxy-download', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const referer = typeof req.query.referer === 'string' ? req.query.referer : '';
@@ -666,41 +953,57 @@ async function startServer() {
       return res.status(400).json({ error: 'URL invalide ou non autorisée' });
     }
 
+    const clientRange = typeof req.headers.range === 'string' ? req.headers.range : '';
+
     try {
       const controller = new AbortController();
       req.on('close', () => controller.abort());
 
-      const upstream = await fetch(targetUrl, {
-        headers: {
-          'User-Agent': MOBILE_USER_AGENT,
-          ...(referer && isAllowedRemoteUrl(referer) ? { Referer: referer } : {})
-        },
-        redirect: 'follow',
-        signal: controller.signal
+      const headers = buildBrowserHeaders(targetUrl, {
+        ...(referer && isAllowedRemoteUrl(referer) ? { Referer: referer } : {}),
+        ...(clientRange ? { Range: clientRange } : {})
       });
 
-      if (!upstream.ok) {
+      const fetched = await fetchWithCookieJar(targetUrl, headers, 15_000, 2);
+      if (!fetched) {
+        return res.status(502).json({ error: 'Impossible de joindre le serveur vidéo' });
+      }
+
+      const upstream = fetched.response;
+      if (!upstream.ok && upstream.status !== 206) {
+        await upstream.body?.cancel().catch(() => undefined);
         return res.status(upstream.status).json({ error: `Erreur source (${upstream.status})` });
       }
 
       const ct = upstream.headers.get('content-type') || 'application/octet-stream';
       if (ct.toLowerCase().includes('text/html')) {
-        return res.status(422).json({ error: 'La source a renvoyé une page HTML au lieu d’un flux vidéo' });
+        await upstream.body?.cancel().catch(() => undefined);
+        return res.status(422).json({ error: 'Page HTML / protection Cloudflare détectée à la place du flux vidéo' });
       }
 
       const contentLength = upstream.headers.get('content-length');
-      const MAX_BYTES = 200 * 1024 * 1024;
+      const contentRange = upstream.headers.get('content-range');
+      const acceptRanges = upstream.headers.get('accept-ranges');
+      const MAX_BYTES = 500 * 1024 * 1024;
       if (contentLength && Number(contentLength) > MAX_BYTES) {
-        return res.status(413).json({ error: 'Fichier supérieur à 200 Mo' });
+        await upstream.body?.cancel().catch(() => undefined);
+        return res.status(413).json({ error: 'Fichier supérieur à 500 Mo' });
       }
 
+      res.status(upstream.status);
       res.setHeader('Content-Type', ct);
       if (contentLength) res.setHeader('Content-Length', contentLength);
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
 
       if (!upstream.body) {
         return res.status(502).end();
       }
       const nodeStream = Readable.fromWeb(upstream.body as unknown as import('node:stream/web').ReadableStream);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502).end();
+        else res.end();
+      });
       nodeStream.pipe(res);
     } catch {
       if (!res.headersSent) {

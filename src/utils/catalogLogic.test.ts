@@ -18,6 +18,12 @@ import {
   selectEpisodeRange,
   togglePauseResumeDownload
 } from './streamAndQueueLogic';
+import { isLikelyDecoyUrl, selectBestStreamForQuality } from './streamExtractor';
+import {
+  computeWifiRetryDelayMs,
+  parseHlsMasterBestVariant,
+  parseHlsMediaPlaylist
+} from './heavyOfflineStorage';
 import { DownloadItem, GroupedEpisode, RawFilmRow, RawLecteurRow, MergedLecteur } from '../types';
 
 test('normalizeLanguage maps variants to canonical codes', () => {
@@ -382,4 +388,160 @@ test('togglePauseResumeDownload resumes pre-detected item directly to downloadin
   };
   const resumed = togglePauseResumeDownload([pausedReady], 'ep-ready', 2);
   assert.equal(resumed[0].status, 'downloading');
+});
+
+test('isLikelyDecoyUrl and selectBestStreamForQuality filter ad/VAST/preroll decoys', () => {
+  assert.equal(isLikelyDecoyUrl('https://cdn.doubleclick.net/vast/ad.mp4'), true);
+  assert.equal(isLikelyDecoyUrl('https://ads.exoclick.com/preroll.mp4'), true);
+  assert.equal(isLikelyDecoyUrl('https://cdn.example.com/episodes/ep1_720p.mp4'), false);
+
+  const chosen = selectBestStreamForQuality([
+    {
+      lecteurId: 'ad',
+      serverName: 'Ad',
+      language: 'VF',
+      iframeUrl: 'https://embed.example/1',
+      streamUrl: 'https://popads.net/preroll.mp4',
+      qualities: ['1080p'],
+      isDirectFile: true,
+      isAdaptive: false,
+      reachable: true
+    },
+    {
+      lecteurId: 'real',
+      serverName: 'VOE',
+      language: 'VF',
+      iframeUrl: 'https://voe.sx/e/abc',
+      streamUrl: 'https://cdn.example.com/anime_720p.mp4',
+      qualities: ['720p'],
+      isDirectFile: true,
+      isAdaptive: false,
+      reachable: true
+    }
+  ]);
+  assert.equal(chosen?.lecteurId, 'real');
+});
+
+test('parseHlsMasterBestVariant and parseHlsMediaPlaylist rewrite segments and key for offline cache', () => {
+  const master = [
+    '#EXTM3U',
+    '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480',
+    '480p/index.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1920x1080',
+    '1080p/index.m3u8'
+  ].join('\n');
+
+  assert.equal(
+    parseHlsMasterBestVariant(master, 'https://cdn.example.com/vod/master.m3u8', '480p'),
+    'https://cdn.example.com/vod/480p/index.m3u8'
+  );
+  assert.equal(
+    parseHlsMasterBestVariant(master, 'https://cdn.example.com/vod/master.m3u8', '1080p'),
+    'https://cdn.example.com/vod/1080p/index.m3u8'
+  );
+
+  const media = [
+    '#EXTM3U',
+    '#EXT-X-KEY:METHOD=AES-128,URI="enc.key"',
+    '#EXTINF:6.0,',
+    'seg-0.ts',
+    '#EXTINF:6.0,',
+    'seg-1.ts',
+    '#EXT-X-ENDLIST'
+  ].join('\n');
+
+  const parsed = parseHlsMediaPlaylist(media, 'https://cdn.example.com/vod/1080p/index.m3u8');
+  assert.equal(parsed.keyUrl, 'https://cdn.example.com/vod/1080p/enc.key');
+  assert.deepEqual(parsed.segmentUrls, [
+    'https://cdn.example.com/vod/1080p/seg-0.ts',
+    'https://cdn.example.com/vod/1080p/seg-1.ts'
+  ]);
+  assert.equal(parsed.template.includes('__ANIMSTREAM_KEY_0__'), true);
+  assert.equal(parsed.template.includes('__ANIMSTREAM_SEG_0__'), true);
+  assert.equal(parsed.template.includes('__ANIMSTREAM_SEG_1__'), true);
+});
+
+test('computeWifiRetryDelayMs scales backoff cleanly for transient WiFi drops', () => {
+  assert.equal(computeWifiRetryDelayMs(0), 450);
+  assert.equal(computeWifiRetryDelayMs(1), 900);
+  assert.equal(computeWifiRetryDelayMs(2), 1800);
+  assert.equal(computeWifiRetryDelayMs(5), 8000);
+});
+
+test('isLikelyDecoyUrl and selectBestStreamForQuality filter ad/VAST/preroll decoys', () => {
+  assert.equal(isLikelyDecoyUrl('https://cdn.doubleclick.net/vast/ad.mp4'), true);
+  assert.equal(isLikelyDecoyUrl('https://ads.exoclick.com/preroll.mp4'), true);
+  assert.equal(isLikelyDecoyUrl('https://cdn.example.com/episodes/ep1_720p.mp4'), false);
+
+  const chosen = selectBestStreamForQuality([
+    {
+      lecteurId: 'ad',
+      serverName: 'Ad',
+      language: 'VF',
+      iframeUrl: 'https://embed.example/1',
+      streamUrl: 'https://popads.net/preroll.mp4',
+      qualities: ['1080p'],
+      isDirectFile: true,
+      isAdaptive: false,
+      reachable: true
+    },
+    {
+      lecteurId: 'real',
+      serverName: 'VOE',
+      language: 'VF',
+      iframeUrl: 'https://voe.sx/e/abc',
+      streamUrl: 'https://cdn.example.com/anime_720p.mp4',
+      qualities: ['720p'],
+      isDirectFile: true,
+      isAdaptive: false,
+      reachable: true
+    }
+  ]);
+  assert.equal(chosen?.lecteurId, 'real');
+});
+
+test('parseHlsMasterBestVariant and parseHlsMediaPlaylist rewrite segments and key for offline cache', () => {
+  const master = [
+    '#EXTM3U',
+    '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480',
+    '480p/index.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1920x1080',
+    '1080p/index.m3u8'
+  ].join('\n');
+
+  assert.equal(
+    parseHlsMasterBestVariant(master, 'https://cdn.example.com/vod/master.m3u8', '480p'),
+    'https://cdn.example.com/vod/480p/index.m3u8'
+  );
+  assert.equal(
+    parseHlsMasterBestVariant(master, 'https://cdn.example.com/vod/master.m3u8', '1080p'),
+    'https://cdn.example.com/vod/1080p/index.m3u8'
+  );
+
+  const media = [
+    '#EXTM3U',
+    '#EXT-X-KEY:METHOD=AES-128,URI="enc.key"',
+    '#EXTINF:6.0,',
+    'seg-0.ts',
+    '#EXTINF:6.0,',
+    'seg-1.ts',
+    '#EXT-X-ENDLIST'
+  ].join('\n');
+
+  const parsed = parseHlsMediaPlaylist(media, 'https://cdn.example.com/vod/1080p/index.m3u8');
+  assert.equal(parsed.keyUrl, 'https://cdn.example.com/vod/1080p/enc.key');
+  assert.deepEqual(parsed.segmentUrls, [
+    'https://cdn.example.com/vod/1080p/seg-0.ts',
+    'https://cdn.example.com/vod/1080p/seg-1.ts'
+  ]);
+  assert.equal(parsed.template.includes('__ANIMSTREAM_KEY_0__'), true);
+  assert.equal(parsed.template.includes('__ANIMSTREAM_SEG_0__'), true);
+  assert.equal(parsed.template.includes('__ANIMSTREAM_SEG_1__'), true);
+});
+
+test('computeWifiRetryDelayMs scales backoff cleanly for transient WiFi drops', () => {
+  assert.equal(computeWifiRetryDelayMs(0), 450);
+  assert.equal(computeWifiRetryDelayMs(1), 900);
+  assert.equal(computeWifiRetryDelayMs(2), 1800);
+  assert.equal(computeWifiRetryDelayMs(5), 8000);
 });

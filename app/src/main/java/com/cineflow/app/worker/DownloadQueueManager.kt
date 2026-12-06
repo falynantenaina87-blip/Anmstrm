@@ -198,7 +198,7 @@ class DownloadQueueManager(private val context: Context) {
                 promoted.forEach { entity ->
                     val request = OneTimeWorkRequestBuilder<DownloadWorker>()
                         .setInputData(workDataOf("EPISODE_KEY" to entity.id))
-                        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
                         .setConstraints(
                             Constraints.Builder()
                                 .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -206,11 +206,13 @@ class DownloadQueueManager(private val context: Context) {
                         )
                         .build()
 
-                    wm.enqueueUniqueWork(
-                        "dl_${entity.id}",
-                        if (forceReplace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
-                        request
-                    )
+                    runCatching {
+                        wm.enqueueUniqueWork(
+                            "dl_${entity.id}",
+                            if (forceReplace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+                            request
+                        )
+                    }
                 }
 
                 // Pré-détection simultanée des 2 prochains épisodes en liste d'attente
@@ -228,11 +230,13 @@ class DownloadQueueManager(private val context: Context) {
                             )
                             .build()
 
-                        wm.enqueueUniqueWork(
-                            "predetect_${queuedEntity.id}",
-                            ExistingWorkPolicy.KEEP,
-                            preDetectReq
-                        )
+                        runCatching {
+                            wm.enqueueUniqueWork(
+                                "predetect_${queuedEntity.id}",
+                                ExistingWorkPolicy.KEEP,
+                                preDetectReq
+                            )
+                        }
                     }
             }
         }

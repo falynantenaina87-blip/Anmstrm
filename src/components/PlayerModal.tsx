@@ -57,6 +57,7 @@ interface PlayerModalProps {
   downloadedKeys?: string[];
   onHydrateEpisodeLecteurs?: (workId: string, episode: GroupedEpisode) => Promise<GroupedEpisode>;
   startPlayingImmediately?: boolean;
+  offlineIsHls?: boolean;
 }
 
 const SPEED_OPTIONS = [0.5, 1, 1.25, 1.5, 2] as const;
@@ -76,7 +77,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   onDownloadSeasonBatch,
   downloadedKeys = [],
   onHydrateEpisodeLecteurs,
-  startPlayingImmediately = false
+  startPlayingImmediately = false,
+  offlineIsHls = false
 }) => {
   const [selectedLang, setSelectedLang] = useState<LanguageCode | null>(null);
   const [isPlaying, setIsPlaying] = useState(startPlayingImmediately);
@@ -258,7 +260,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       video.playbackRate = playbackSpeed;
     };
 
-    if (activeStreamUrl.toLowerCase().includes('.m3u8')) {
+    if (activeStreamUrl.toLowerCase().includes('.m3u8') || offlineIsHls) {
       if (Hls.isSupported()) {
         if (hlsRef.current) {
           hlsRef.current.destroy();

@@ -31,9 +31,42 @@ interface CacheEntry {
   result: EpisodeDetectionResult;
 }
 
-const DETECTION_TTL_MS = 10 * 60 * 1000;
+const DETECTION_TTL_MS = 15 * 60 * 1000;
 const detectionCache = new Map<string, CacheEntry>();
 const inFlightDetections = new Map<string, Promise<EpisodeDetectionResult>>();
+
+const AD_DECOY_PATTERNS = [
+  'vast',
+  'vmap',
+  'preroll',
+  'postroll',
+  'doubleclick',
+  'googlesyndication',
+  'googleadservices',
+  'imasdk',
+  'popads',
+  'popcash',
+  'popunder',
+  'adsterra',
+  'exoclick',
+  'juicyads',
+  'propellerads',
+  'hilltopads',
+  'admaven',
+  'monetag',
+  'clickadu',
+  'blank.mp4',
+  'empty.mp4',
+  'sample.mp4',
+  '/ads/',
+  'adserver',
+  'adservice'
+];
+
+export function isLikelyDecoyUrl(url: string): boolean {
+  const lower = url.trim().toLowerCase();
+  return AD_DECOY_PATTERNS.some(p => lower.includes(p));
+}
 
 const QUALITY_ORDER: Record<DownloadQuality, number> = {
   Auto: -1,
@@ -84,12 +117,13 @@ export function selectBestStreamForQuality(
   preferDirectFile = false,
   languageFilter?: LanguageCode | null
 ): RobotDetectedStream | null {
-  if (results.length === 0) return null;
+  const cleanResults = results.filter(r => !isLikelyDecoyUrl(r.streamUrl));
+  if (cleanResults.length === 0) return null;
 
   const langPool =
-    languageFilter && results.some(r => r.language === languageFilter)
-      ? results.filter(r => r.language === languageFilter)
-      : results;
+    languageFilter && cleanResults.some(r => r.language === languageFilter)
+      ? cleanResults.filter(r => r.language === languageFilter)
+      : cleanResults;
 
   const pool =
     preferDirectFile && langPool.some(r => r.isDirectFile)
@@ -97,7 +131,7 @@ export function selectBestStreamForQuality(
       : langPool;
 
   if (targetQuality === 'Auto') {
-    return pool[0] || langPool[0] || results[0];
+    return pool[0] || langPool[0] || cleanResults[0];
   }
 
   const exactMatch = pool.find(r => r.qualities.includes(targetQuality));
@@ -109,7 +143,7 @@ export function selectBestStreamForQuality(
     const bBest = b.qualities.length > 0 ? Math.min(...b.qualities.map(q => Math.abs(QUALITY_ORDER[q] - targetRank))) : 99;
     return aBest - bBest;
   });
-  return scored[0] || results[0];
+  return scored[0] || cleanResults[0];
 }
 
 function buildFallbackFromLecteurs(
@@ -121,23 +155,25 @@ function buildFallbackFromLecteurs(
   const active = lecteurs.filter(l => l.statut === 'actif' && l.url_iframe.trim());
   const candidates = active.length > 0 ? active : lecteurs.filter(l => l.url_iframe.trim());
 
-  const results: RobotDetectedStream[] = candidates.map(l => {
-    const qList = extractQualitiesFromLabel(`${l.qualite} ${l.nom_serveur}`);
-    const url = l.url_iframe.trim();
-    const direct = isDirectFileUrl(url);
-    const adaptive = isAdaptiveUrl(url);
-    return {
-      lecteurId: l.id,
-      serverName: l.nom_serveur,
-      language: l.langue,
-      iframeUrl: url,
-      streamUrl: url,
-      qualities: qList.length > 0 ? qList : ['720p', '480p'],
-      isDirectFile: direct,
-      isAdaptive: adaptive,
-      reachable: direct || adaptive
-    };
-  });
+  const results: RobotDetectedStream[] = candidates
+    .filter(l => !isLikelyDecoyUrl(l.url_iframe))
+    .map(l => {
+      const qList = extractQualitiesFromLabel(`${l.qualite} ${l.nom_serveur}`);
+      const url = l.url_iframe.trim();
+      const direct = isDirectFileUrl(url);
+      const adaptive = isAdaptiveUrl(url);
+      return {
+        lecteurId: l.id,
+        serverName: l.nom_serveur,
+        language: l.langue,
+        iframeUrl: url,
+        streamUrl: url,
+        qualities: qList.length > 0 ? qList : ['720p', '480p'],
+        isDirectFile: direct,
+        isAdaptive: adaptive,
+        reachable: direct || adaptive
+      };
+    });
 
   const qualities = sortQualitiesDesc(results.flatMap(r => r.qualities));
   const bestStream = selectBestStreamForQuality(results, targetQuality, preferDirectFile, languageFilter);
@@ -180,7 +216,7 @@ export async function detectStreamsFromLecteurs(
     targetQuality = 'Auto',
     preferDirectFile = false,
     languageFilter = null,
-    maxRobots = 10,
+    maxRobots = 12,
     signal,
     forceRefresh = false
   } = options;
@@ -207,78 +243,89 @@ export async function detectStreamsFromLecteurs(
     return existingFlight;
   }
 
-  const activeLecteurs = lecteurs.filter(l => l.statut === 'actif' && l.url_iframe.trim());
+  const activeLecteurs = lecteurs.filter(
+    l => l.statut === 'actif' && l.url_iframe.trim() && !isLikelyDecoyUrl(l.url_iframe)
+  );
   const orderedLecteurs = [
     ...(languageFilter ? activeLecteurs.filter(l => l.langue === languageFilter) : []),
     ...activeLecteurs.filter(l => !languageFilter || l.langue !== languageFilter)
   ];
   const fallbackPool =
-    orderedLecteurs.length > 0 ? orderedLecteurs : lecteurs.filter(l => l.url_iframe.trim());
+    orderedLecteurs.length > 0
+      ? orderedLecteurs
+      : lecteurs.filter(l => l.url_iframe.trim() && !isLikelyDecoyUrl(l.url_iframe));
 
   if (fallbackPool.length === 0) {
     return { qualities: [], results: [], bestStream: null, robotsUsed: 0 };
   }
 
   const runDetection = async (): Promise<EpisodeDetectionResult> => {
-    try {
-      const response = await fetch('/api/detect-streams', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal,
-        body: JSON.stringify({
-          candidates: fallbackPool.slice(0, 12).map(l => ({
-            id: l.id,
-            nom_serveur: l.nom_serveur,
-            url_iframe: l.url_iframe,
-            langue: l.langue,
-            qualite: l.qualite
-          })),
-          targetQuality,
-          maxRobots,
-          preferDirectFile
-        })
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const data = (await response.json()) as {
-        availableQualities?: DownloadQuality[];
-        results?: RobotDetectedStream[];
-        bestStream?: RobotDetectedStream | null;
-        robotsUsed?: number;
-      };
-
-      const serverResults = Array.isArray(data.results) ? data.results : [];
-      if (serverResults.length > 0) {
-        const qualities = sortQualitiesDesc(
-          Array.isArray(data.availableQualities) && data.availableQualities.length > 0
-            ? data.availableQualities
-            : serverResults.flatMap(r => r.qualities)
-        );
-        const bestStream =
-          selectBestStreamForQuality(serverResults, targetQuality, preferDirectFile, languageFilter) ||
-          data.bestStream ||
-          serverResults[0];
-
-        const finalResult: EpisodeDetectionResult = {
-          qualities,
-          results: serverResults,
-          bestStream,
-          robotsUsed: data.robotsUsed || fallbackPool.length
-        };
-        detectionCache.set(cacheKey, {
-          expiresAt: Date.now() + DETECTION_TTL_MS,
-          result: finalResult
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await fetch('/api/detect-streams', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({
+            candidates: fallbackPool.slice(0, 16).map(l => ({
+              id: l.id,
+              nom_serveur: l.nom_serveur,
+              url_iframe: l.url_iframe,
+              langue: l.langue,
+              qualite: l.qualite
+            })),
+            targetQuality,
+            maxRobots,
+            preferDirectFile
+          })
         });
-        return finalResult;
+
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+
+        const data = (await response.json()) as {
+          availableQualities?: DownloadQuality[];
+          results?: RobotDetectedStream[];
+          bestStream?: RobotDetectedStream | null;
+          robotsUsed?: number;
+        };
+
+        const rawServerResults = Array.isArray(data.results) ? data.results : [];
+        const serverResults = rawServerResults.filter(r => !isLikelyDecoyUrl(r.streamUrl));
+        if (serverResults.length > 0) {
+          const qualities = sortQualitiesDesc(
+            Array.isArray(data.availableQualities) && data.availableQualities.length > 0
+              ? data.availableQualities
+              : serverResults.flatMap(r => r.qualities)
+          );
+          const bestStream =
+            selectBestStreamForQuality(serverResults, targetQuality, preferDirectFile, languageFilter) ||
+            data.bestStream ||
+            serverResults[0];
+
+          const finalResult: EpisodeDetectionResult = {
+            qualities,
+            results: serverResults,
+            bestStream,
+            robotsUsed: data.robotsUsed || fallbackPool.length
+          };
+          detectionCache.set(cacheKey, {
+            expiresAt: Date.now() + DETECTION_TTL_MS,
+            result: finalResult
+          });
+          return finalResult;
+        }
+        break;
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') {
+          throw err;
+        }
+        if (attempt === 0) {
+          await new Promise(r => setTimeout(r, 250));
+          continue;
+        }
       }
-    } catch (err) {
-      if ((err as Error)?.name === 'AbortError') {
-        throw err;
-      }
-      // Fallback to local lecteur inspection if server detection timed out or returned empty
     }
 
     const fallbackResult = buildFallbackFromLecteurs(

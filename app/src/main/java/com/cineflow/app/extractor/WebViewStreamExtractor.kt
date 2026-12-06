@@ -3,6 +3,7 @@ package com.cineflow.app.extractor
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
@@ -11,6 +12,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -22,11 +26,14 @@ import com.cineflow.app.data.model.DownloadQuality
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
+import com.cineflow.app.worker.CloudflareSessionStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
@@ -60,11 +67,19 @@ private data class DiscoveredCandidate(
 )
 
 /**
- * Extracteur rapide et résilient :
- * 1) Pré-détection HTTP parallèle sur les serveurs candidats (< 2.8s) avec décodage packer/base64.
- * 2) Repli WebView optimisé (hooks DOM immédiats dès onPageStarted, blocage pubs/assets, fenêtre courte).
+ * Extracteur haute résilience anti-crash, anti-pub & compatible Cloudflare :
+ * 1) Jusqu'à 12 robots HTTP parallèles (avec cookies Cloudflare persistés, décompression packer/base64,
+ *    extracteurs Streamtape/Doodstream/Mixdrop/VOE, filtrage VAST/publicités et vérification taille réelle).
+ * 2) Repli WebView plafonné globalement à 2 instances simultanées (Semaphore(2)) avec gestion
+ *    onRenderProcessGone, blocage des popups/pubs et résolution automatique des challenges Cloudflare.
  */
 class WebViewStreamExtractor(private val context: Context) {
+
+    companion object {
+        // Empêche le crash natif Chromium (OOM / SIGSEGV) lorsque plusieurs téléchargements et pré-détections tournent
+        private val webViewPoolSemaphore = Semaphore(2)
+        private const val MIN_REAL_VIDEO_BYTES = 150_000L
+    }
 
     private val adDomains = setOf(
         "doubleclick.net", "googlesyndication.com", "googleadservices.com",
@@ -78,13 +93,19 @@ class WebViewStreamExtractor(private val context: Context) {
         "mgid.com", "taboola.com", "outbrain.com", "adskeeper.com",
         "vidazoo.com", "imasdk.googleapis.com", "pubfuture.com", "revenuehits.com",
         "criteo.com", "pubmatic.com", "rubiconproject.com", "openx.net",
-        "hotjar.com", "scorecardresearch.com", "quantserve.com", "rtmark.net"
+        "hotjar.com", "scorecardresearch.com", "quantserve.com", "rtmark.net",
+        "betterbannerscloud.com", "profitabledisplaycontent.com", "effectivegatecpm.com",
+        "adspyglass.com", "pushance.com", "propush.me", "a-ads.com", "coinzilla.com",
+        "popunder.net", "ero-advertising.com", "plugrush.com", "chaturbate.com"
     )
 
     private val decoyKeywords = listOf(
-        "vast", "preroll", "doubleclick", "googlesyndication", "blank.mp4",
-        "empty.mp4", "/ads/", "adserver", "adservice", "popads", "favicon",
-        "trailer", "teaser", "sample.mp4"
+        "vast", "vmap", "preroll", "postroll", "midroll", "doubleclick",
+        "googlesyndication", "googleadservices", "imasdk", "blank.mp4",
+        "empty.mp4", "1x1.", "/ads/", "/ad/", "ad_video", "adserver",
+        "adservice", "popads", "popcash", "popunder", "adsterra", "exoclick",
+        "juicyads", "propellerads", "hilltopads", "admaven", "monetag",
+        "clickadu", "favicon", "trailer", "teaser", "sample.mp4"
     )
 
     private val blockedAssetExtensions = listOf(
@@ -143,7 +164,8 @@ class WebViewStreamExtractor(private val context: Context) {
             lower.contains(".mkv") ||
             lower.contains(".mov") ||
             lower.contains("googlevideo.com/videoplayback") ||
-            lower.contains("mime=video")
+            lower.contains("mime=video") ||
+            lower.contains("/get_video")
     }
 
     private fun isLikelyStreamUrl(rawUrl: String): Boolean {
@@ -151,6 +173,9 @@ class WebViewStreamExtractor(private val context: Context) {
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
         if (lower.startsWith("blob:") || lower.startsWith("data:")) return false
         if (decoyKeywords.any { lower.contains(it) }) return false
+
+        val host = runCatching { Uri.parse(rawUrl).host.orEmpty().lowercase() }.getOrDefault("")
+        if (adDomains.any { host.contains(it) }) return false
 
         val pathPart = lower.substringBefore('?').substringBefore('#')
         if (pathPart.endsWith(".js") || pathPart.endsWith(".css") || pathPart.endsWith(".png") ||
@@ -214,16 +239,31 @@ class WebViewStreamExtractor(private val context: Context) {
         return sortQualityLabels(found)
     }
 
+    private fun getEffectiveHeadersForUrl(url: String, referer: String): Pair<String, String> {
+        val cfUa = CloudflareSessionStore.getUserAgent(context, url).ifBlank {
+            if (referer.isNotBlank()) CloudflareSessionStore.getUserAgent(context, referer) else ""
+        }
+        val cfCookie = listOf(
+            CloudflareSessionStore.getCookie(context, url),
+            if (referer.isNotBlank()) CloudflareSessionStore.getCookie(context, referer) else "",
+            runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+        ).filter { it.isNotBlank() }.distinct().joinToString("; ")
+        return cfUa.ifBlank { defaultMobileUserAgent } to cfCookie
+    }
+
     private suspend fun parseHlsMasterQualities(m3u8Url: String, referer: String): List<String> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val (ua, cookie) = getEffectiveHeadersForUrl(m3u8Url, referer)
                 val conn = (URL(m3u8Url).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    connectTimeout = 2_000
-                    readTimeout = 2_400
+                    connectTimeout = 2_400
+                    readTimeout = 2_600
                     instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", defaultMobileUserAgent)
+                    setRequestProperty("User-Agent", ua)
+                    setRequestProperty("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8")
                     if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                    if (cookie.isNotBlank()) setRequestProperty("Cookie", cookie)
                 }
                 if (conn.responseCode !in 200..299) {
                     conn.disconnect()
@@ -348,14 +388,15 @@ class WebViewStreamExtractor(private val context: Context) {
     }
 
     /**
-     * Décompresse les scripts obfusqués Dean Edwards (`eval(function(p,a,c,k,e,d){...})`)
-     * sans lancer de WebView.
+     * Décompresse les scripts obfusqués Dean Edwards (`eval(function(p,a,c,k,e,d){...})`),
+     * y compris les doubles couches imbriquées, sans lancer de WebView.
      */
-    private fun unpackDeanEdwardsBlocks(html: String): List<String> {
+    private fun unpackDeanEdwardsBlocks(html: String, depth: Int = 0): List<String> {
+        if (depth > 2) return emptyList()
         val unpacked = mutableListOf<String>()
         var searchFrom = 0
         var iterations = 0
-        while (iterations < 4) {
+        while (iterations < 8) {
             iterations++
             val evalIdx = html.indexOf("eval(function(p,a,c,k,e,", searchFrom)
             if (evalIdx < 0) break
@@ -394,10 +435,63 @@ class WebViewStreamExtractor(private val context: Context) {
                 if (idx != null && idx in dict.indices && dict[idx].isNotEmpty()) dict[idx] else m.value
             }
             unpacked.add(decoded)
+            if (decoded.contains("eval(function(p,a,c,k,e,")) {
+                unpacked.addAll(unpackDeanEdwardsBlocks(decoded, depth + 1))
+            }
             searchFrom = afterDict
         }
         return unpacked
     }
+
+    private fun stripAdvertisingBlocks(html: String): String {
+        return html
+            .replace(Regex(""""advertising"\s*:\s*\{[\s\S]*?\}""", RegexOption.IGNORE_CASE), "\"advertising\":{}")
+            .replace(Regex("""'advertising'\s*:\s*\{[\s\S]*?\}""", RegexOption.IGNORE_CASE), "'advertising':{}")
+            .replace(Regex("""vastUrl\s*[:=]\s*["'][^"']+["']""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""preroll\s*[:=]\s*["'][^"']+["']""", RegexOption.IGNORE_CASE), "")
+    }
+
+    private fun extractProviderSpecificUrls(text: String, pageUrl: String): List<String> {
+        val found = mutableListOf<String>()
+        val lowerPage = pageUrl.lowercase()
+
+        // 1. Streamtape (`robotlink` / `norobotlink`)
+        if (lowerPage.includesAny("streamtape", "stape") || text.contains("robotlink")) {
+            val tapeRegex = Regex(
+                """getElementById\(['"](?:robot|norobot|ideo)link['"]\)\.innerHTML\s*=\s*["']([^"']+)["']\s*\+\s*\(?['"]([^"']+)['"]\)?\.substring\((\d+)\)(?:\.substring\((\d+)\))?""",
+                RegexOption.IGNORE_CASE
+            )
+            tapeRegex.findAll(text).forEach { m ->
+                val prefix = m.groupValues[1]
+                val s1 = m.groupValues[3].toIntOrNull() ?: 0
+                val s2 = m.groupValues[4].toIntOrNull() ?: 0
+                var suffix = m.groupValues[2].drop(s1)
+                if (s2 > 0) suffix = suffix.drop(s2)
+                var combined = "$prefix$suffix"
+                if (combined.startsWith("//")) combined = "https:$combined"
+                if (combined.startsWith("/get_video")) combined = "https://streamtape.com$combined"
+                if (combined.contains("get_video")) found.add(combined)
+            }
+        }
+
+        // 2. Mixdrop (`MDCore.wurl`)
+        Regex("""MDCore\.wurl\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .find(text)?.groupValues?.getOrNull(1)?.let { wurl ->
+                found.add(normalizeUrl(wurl))
+            }
+
+        // 3. VOE / JSON direct file/hls/mp4 keys
+        Regex("""["'](?:file|source|hls|mp4|url)["']\s*:\s*["']((?:https?:|//)[^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(text).forEach { m ->
+                val candidate = normalizeUrl(m.groupValues[1])
+                if (isLikelyStreamUrl(candidate)) found.add(candidate)
+            }
+
+        return found
+    }
+
+    private fun String.includesAny(vararg needles: String): Boolean =
+        needles.any { this.contains(it) }
 
     private fun extractNestedIframes(html: String, pageOrigin: String): List<String> {
         if (html.isBlank()) return emptyList()
@@ -405,16 +499,21 @@ class WebViewStreamExtractor(private val context: Context) {
         nestedIframeRegex.findAll(html).forEach { m ->
             var src = normalizeUrl(m.groupValues[1])
             if (src.startsWith("/") && pageOrigin.isNotBlank()) src = "$pageOrigin$src"
-            if (src.startsWith("http") && decoyKeywords.none { src.contains(it, ignoreCase = true) }) {
+            val host = runCatching { Uri.parse(src).host.orEmpty().lowercase() }.getOrDefault("")
+            if (src.startsWith("http") &&
+                decoyKeywords.none { src.contains(it, ignoreCase = true) } &&
+                adDomains.none { host.contains(it) }
+            ) {
                 found.add(src)
             }
         }
-        return found.take(3)
+        return found.take(4)
     }
 
-    private fun extractCandidateUrlsFromText(text: String, pageOrigin: String): List<String> {
+    private fun extractCandidateUrlsFromText(text: String, pageOrigin: String, pageUrl: String): List<String> {
         if (text.isBlank()) return emptyList()
-        val normalized = text
+        val cleaned = stripAdvertisingBlocks(text)
+        val normalized = cleaned
             .replace("\\/", "/")
             .replace("\\u002F", "/", ignoreCase = true)
             .replace("\\x2F", "/", ignoreCase = true)
@@ -423,6 +522,9 @@ class WebViewStreamExtractor(private val context: Context) {
         val collected = LinkedHashSet<String>()
 
         fun scanChunk(chunk: String) {
+            extractProviderSpecificUrls(chunk, pageUrl).forEach { url ->
+                if (isLikelyStreamUrl(url)) collected.add(url)
+            }
             htmlStreamRegex.findAll(chunk).forEach { m ->
                 val url = normalizeUrl(m.groupValues[1])
                 if (isLikelyStreamUrl(url)) collected.add(url)
@@ -442,42 +544,87 @@ class WebViewStreamExtractor(private val context: Context) {
 
         scanChunk(normalized)
         unpackDeanEdwardsBlocks(normalized).forEach(::scanChunk)
-        atobRegex.findAll(normalized).take(6).forEach { m ->
+        atobRegex.findAll(normalized).take(8).forEach { m ->
             val decoded = runCatching {
                 String(Base64.decode(m.groupValues[1], Base64.DEFAULT), Charsets.UTF_8)
             }.getOrNull()
             if (!decoded.isNullOrBlank()) scanChunk(decoded)
         }
 
-        return collected.take(10)
+        return collected.take(12)
+    }
+
+    private suspend fun resolveDoodstreamIfPresent(
+        html: String,
+        origin: String,
+        referer: String,
+        userAgent: String,
+        cookie: String
+    ): String? = withContext(Dispatchers.IO) {
+        val passMatch = Regex("""(/pass_md5/[^'"\s]+)""", RegexOption.IGNORE_CASE).find(html)
+            ?: return@withContext null
+        val tokenMatch = Regex("""token=([a-zA-Z0-9_-]+)""").find(html)
+        val token = tokenMatch?.groupValues?.getOrNull(1).orEmpty()
+        val passUrl = "$origin${passMatch.groupValues[1]}"
+        runCatching {
+            val conn = (URL(passUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 2_400
+                readTimeout = 2_400
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", userAgent)
+                setRequestProperty("Referer", referer)
+                if (cookie.isNotBlank()) setRequestProperty("Cookie", cookie)
+            }
+            val code = conn.responseCode
+            val base = if (code in 200..299) {
+                conn.inputStream?.bufferedReader()?.use { it.readText().trim() }.orEmpty()
+            } else ""
+            conn.disconnect()
+            if (!base.startsWith("http")) return@runCatching null
+            val pool = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+            val rand = (1..10).map { pool.random() }.joinToString("")
+            "$base$rand?token=$token&expiry=${System.currentTimeMillis()}"
+        }.getOrNull()
     }
 
     private suspend fun probeStreamReachable(
         streamUrl: String,
         referer: String,
-        userAgent: String
+        userAgent: String,
+        cookie: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 2_000
-                readTimeout = 2_200
+                connectTimeout = 2_400
+                readTimeout = 2_600
                 instanceFollowRedirects = true
                 setRequestProperty("Range", "bytes=0-1023")
                 setRequestProperty("User-Agent", userAgent)
+                setRequestProperty("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8")
                 if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                if (cookie.isNotBlank()) setRequestProperty("Cookie", cookie)
             }
             val code = conn.responseCode
             val ct = conn.contentType?.lowercase().orEmpty()
+            val contentRange = conn.getHeaderField("Content-Range").orEmpty()
+            var totalBytes = contentRange.substringAfterLast('/', "").toLongOrNull() ?: 0L
+            if (totalBytes <= 0L && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                totalBytes = conn.contentLengthLong.coerceAtLeast(0L)
+            }
             conn.disconnect()
-            (code in 200..299 || code == 206) && !ct.contains("text/html")
+
+            val ok = (code in 200..299 || code == 206) && !ct.contains("text/html")
+            val isTooSmallDecoy = !isAdaptivePlaylist(streamUrl) &&
+                totalBytes in 1L until MIN_REAL_VIDEO_BYTES
+            ok && !isTooSmallDecoy
         }.getOrDefault(false)
     }
 
     /**
-     * Pré-détection HTTP ultra-rapide sans WebView :
-     * lit la totalité du HTML (jusqu'à 350 Ko), décompresse les scripts packer/base64,
-     * et valide la joignabilité du flux.
+     * Pré-détection HTTP parallèle avec support cookies Cloudflare, décodage avancé
+     * et récursion 2-niveaux sur iframes imbriquées.
      */
     private suspend fun tryFastHttpSniff(
         iframeUrl: String,
@@ -487,22 +634,26 @@ class WebViewStreamExtractor(private val context: Context) {
     ): StreamResult? = withContext(Dispatchers.IO) {
         val uri = runCatching { Uri.parse(iframeUrl) }.getOrNull() ?: return@withContext null
         val baseOrigin = if (uri.host != null) "${uri.scheme ?: "https"}://${uri.host}" else ""
+        val (effectiveUa, effectiveCookie) = getEffectiveHeadersForUrl(iframeUrl, baseOrigin)
 
         val htmlOrResult = runCatching {
             val conn = (URL(iframeUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 2_200
-                readTimeout = 2_500
+                connectTimeout = 2_600
+                readTimeout = 3_000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", defaultMobileUserAgent)
+                setRequestProperty("User-Agent", effectiveUa)
                 setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                setRequestProperty("Accept-Language", "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7")
                 if (baseOrigin.isNotBlank()) setRequestProperty("Referer", baseOrigin)
+                if (effectiveCookie.isNotBlank()) setRequestProperty("Cookie", effectiveCookie)
             }
             val code = conn.responseCode
             val finalUrl = conn.url?.toString()?.trim().orEmpty().ifBlank { iframeUrl }
             val ct = conn.contentType?.lowercase().orEmpty()
+            val cfMitigated = conn.getHeaderField("cf-mitigated").orEmpty()
 
-            if (code !in 200..299) {
+            if (code !in 200..299 || cfMitigated.equals("challenge", ignoreCase = true)) {
                 conn.disconnect()
                 return@runCatching null
             }
@@ -514,9 +665,9 @@ class WebViewStreamExtractor(private val context: Context) {
                 return@runCatching StreamResult(
                     streamUrl = finalUrl,
                     referer = finalUrl,
-                    userAgent = defaultMobileUserAgent,
+                    userAgent = effectiveUa,
                     origin = finalOrigin,
-                    cookie = "",
+                    cookie = effectiveCookie,
                     usedLecteur = lecteur,
                     detectedQualities = extractQualityLabelsFromText("${lecteur.qualite} $finalUrl")
                 ) to ""
@@ -530,7 +681,7 @@ class WebViewStreamExtractor(private val context: Context) {
             val htmlContent = conn.inputStream?.bufferedReader()?.use { reader ->
                 val sb = StringBuilder(32_768)
                 val buf = CharArray(8_192)
-                while (sb.length < 350_000) {
+                while (sb.length < 400_000) {
                     val n = reader.read(buf)
                     if (n <= 0) break
                     sb.append(buf, 0, n)
@@ -539,9 +690,25 @@ class WebViewStreamExtractor(private val context: Context) {
             }.orEmpty()
             conn.disconnect()
 
+            if (htmlContent.contains("Just a moment...", ignoreCase = true) ||
+                htmlContent.contains("/cdn-cgi/challenge-platform", ignoreCase = true)
+            ) {
+                return@runCatching null
+            }
+
             val finalUri = runCatching { Uri.parse(finalUrl) }.getOrNull()
             val finalOrigin = if (finalUri?.host != null) "${finalUri.scheme ?: "https"}://${finalUri.host}" else baseOrigin
-            val discovered = extractCandidateUrlsFromText(htmlContent, finalOrigin)
+
+            val doodDirect = resolveDoodstreamIfPresent(
+                html = htmlContent,
+                origin = finalOrigin,
+                referer = finalUrl,
+                userAgent = effectiveUa,
+                cookie = effectiveCookie
+            )
+
+            val discovered = (listOfNotNull(doodDirect) + extractCandidateUrlsFromText(htmlContent, finalOrigin, finalUrl))
+                .distinct()
                 .map { url ->
                     DiscoveredCandidate(
                         url = url,
@@ -562,9 +729,9 @@ class WebViewStreamExtractor(private val context: Context) {
                 StreamResult(
                     streamUrl = best.url,
                     referer = finalUrl,
-                    userAgent = defaultMobileUserAgent,
+                    userAgent = effectiveUa,
                     origin = finalOrigin,
-                    cookie = "",
+                    cookie = effectiveCookie,
                     usedLecteur = lecteur,
                     detectedQualities = qLabels
                 ) to ""
@@ -574,13 +741,12 @@ class WebViewStreamExtractor(private val context: Context) {
         }.getOrNull()
 
         val immediate = htmlOrResult?.first
-        if (immediate != null && probeStreamReachable(immediate.streamUrl, immediate.referer, immediate.userAgent)) {
+        if (immediate != null && probeStreamReachable(immediate.streamUrl, immediate.referer, immediate.userAgent, immediate.cookie)) {
             return@withContext immediate
         }
 
-        // Robot récursif 1-hop sur les iframes imbriquées si aucun flux direct au premier niveau
         val rawPayload = htmlOrResult?.second.orEmpty()
-        if (depth < 1 && rawPayload.isNotBlank()) {
+        if (depth < 2 && rawPayload.isNotBlank()) {
             val sep = rawPayload.indexOf('|')
             val origin = if (sep >= 0) rawPayload.substring(0, sep) else baseOrigin
             val html = if (sep >= 0) rawPayload.substring(sep + 1) else rawPayload
@@ -611,13 +777,9 @@ class WebViewStreamExtractor(private val context: Context) {
         null
     }
 
-    /**
-     * Sonde simultanément les serveurs d'un épisode avec plusieurs robots parallèles
-     * pour détecter les qualités vidéo réellement disponibles (1080p, 720p, 480p, etc.).
-     */
     suspend fun detectAvailableQualities(
         episode: GroupedEpisode,
-        maxRobots: Int = 8
+        maxRobots: Int = 12
     ): DetectedEpisodeQualities = withContext(Dispatchers.IO) {
         val candidates = episode.lecteurs
             .filter { it.statut == StatutLecteur.ACTIF && it.urlIframe.isNotBlank() }
@@ -631,7 +793,7 @@ class WebViewStreamExtractor(private val context: Context) {
         val results = CopyOnWriteArrayList<StreamResult>()
         val fallbackLabels = CopyOnWriteArrayList<String>()
 
-        withTimeoutOrNull(3_200L) {
+        withTimeoutOrNull(3_600L) {
             coroutineScope {
                 candidates.map { cand ->
                     launch {
@@ -677,8 +839,8 @@ class WebViewStreamExtractor(private val context: Context) {
         episode: GroupedEpisode,
         primaryLecteur: ResolvedLecteur,
         targetQuality: DownloadQuality = DownloadQuality.AUTO,
-        timeoutPerServerMs: Long = 5_000L,
-        maxCandidates: Int = 8,
+        timeoutPerServerMs: Long = 8_500L,
+        maxCandidates: Int = 12,
         excludeLecteurIds: Set<String> = emptySet(),
         onAttempt: ((index: Int, total: Int, serverName: String) -> Unit)? = null
     ): StreamResult? {
@@ -688,7 +850,8 @@ class WebViewStreamExtractor(private val context: Context) {
             .filter {
                 it.id != primaryNormalized.id &&
                     !excludeLecteurIds.contains(it.id) &&
-                    it.urlIframe.isNotBlank()
+                    it.urlIframe.isNotBlank() &&
+                    decoyKeywords.none { kw -> it.urlIframe.contains(kw, ignoreCase = true) }
             }
             .filter { it.statut == StatutLecteur.ACTIF }
 
@@ -709,29 +872,30 @@ class WebViewStreamExtractor(private val context: Context) {
 
         if (orderedCandidates.isEmpty()) return null
 
-        // 1. Vérification instantanée si un candidat est déjà un flux direct (.m3u8 / .mp4)
+        // 1. Vérification instantanée si un candidat est déjà un flux direct
         for ((idx, candidate) in orderedCandidates.withIndex()) {
             val cleanUrl = normalizeUrl(candidate.urlIframe)
             if (isDirectMediaUrl(cleanUrl) && !cleanUrl.contains(".html", ignoreCase = true)) {
                 onAttempt?.invoke(idx + 1, orderedCandidates.size, candidate.nomServeur)
                 val uri = runCatching { Uri.parse(cleanUrl) }.getOrNull()
                 val origin = if (uri?.host != null) "${uri.scheme ?: "https"}://${uri.host}" else ""
-                if (probeStreamReachable(cleanUrl, cleanUrl, defaultMobileUserAgent)) {
+                val (ua, ck) = getEffectiveHeadersForUrl(cleanUrl, cleanUrl)
+                if (probeStreamReachable(cleanUrl, cleanUrl, ua, ck)) {
                     return StreamResult(
                         streamUrl = cleanUrl,
                         referer = cleanUrl,
-                        userAgent = defaultMobileUserAgent,
+                        userAgent = ua,
                         origin = origin,
-                        cookie = "",
+                        cookie = ck,
                         usedLecteur = candidate
                     )
                 }
             }
         }
 
-        // 2. Pré-détection HTTP parallèle sur les candidats (le premier flux valide gagne immédiatement en ~0.3–2.5s)
+        // 2. Pré-détection HTTP parallèle sur jusqu'à 12 robots simultanés
         onAttempt?.invoke(1, orderedCandidates.size, orderedCandidates.first().nomServeur)
-        val parallelFastSniff = withTimeoutOrNull(2_800L) {
+        val parallelFastSniff = withTimeoutOrNull(3_400L) {
             coroutineScope {
                 val winner = CompletableDeferred<StreamResult?>()
                 val remaining = AtomicInteger(orderedCandidates.size)
@@ -756,21 +920,23 @@ class WebViewStreamExtractor(private val context: Context) {
             return parallelFastSniff
         }
 
-        // 3. Repli WebView multi-robots (3 WebViews simultanées par vague si la pré-détection HTTP a échoué)
-        for (batch in orderedCandidates.chunked(3)) {
+        // 3. Repli WebView sécurisé & résolveur Cloudflare (max 2 WebViews globales simultanées via Semaphore)
+        for (batch in orderedCandidates.chunked(2)) {
             onAttempt?.invoke(1, orderedCandidates.size, batch.joinToString(" / ") { it.nomServeur })
-            val batchWinner = withTimeoutOrNull(timeoutPerServerMs + 500L) {
+            val batchWinner = withTimeoutOrNull(timeoutPerServerMs + 600L) {
                 coroutineScope {
                     val winner = CompletableDeferred<StreamResult?>()
                     val remaining = AtomicInteger(batch.size)
                     val jobs = batch.map { candidate ->
                         launch {
                             val cleanUrl = normalizeUrl(candidate.urlIframe)
-                            val captured = withTimeoutOrNull(timeoutPerServerMs) {
-                                extractSingleServer(
-                                    lecteur = candidate.copy(urlIframe = cleanUrl),
-                                    targetQuality = targetQuality
-                                )
+                            val captured = webViewPoolSemaphore.withPermit {
+                                withTimeoutOrNull(timeoutPerServerMs) {
+                                    extractSingleServer(
+                                        lecteur = candidate.copy(urlIframe = cleanUrl),
+                                        targetQuality = targetQuality
+                                    )
+                                }
                             }
                             if (captured != null) {
                                 winner.complete(captured)
@@ -844,21 +1010,40 @@ class WebViewStreamExtractor(private val context: Context) {
 
                 val defaultUserAgent = webView.settings.userAgentString ?: defaultMobileUserAgent
                 val resolved = AtomicBoolean(false)
+                val destroyed = AtomicBoolean(false)
                 val graceScheduled = AtomicBoolean(false)
                 val discovered = CopyOnWriteArrayList<DiscoveredCandidate>()
                 val handlerToken = Any()
                 var currentPageUrl = iframeUrl
 
                 fun destroySafe() {
+                    if (!destroyed.compareAndSet(false, true)) return
                     mainHandler.removeCallbacksAndMessages(handlerToken)
                     mainHandler.post {
                         runCatching {
                             (webView.parent as? ViewGroup)?.removeView(webView)
                             webView.stopLoading()
+                            webView.loadUrl("about:blank")
+                            webView.clearHistory()
                             webView.webChromeClient = null
                             webView.webViewClient = WebViewClient()
                             webView.removeAllViews()
-                            webView.destroy()
+                        }
+                        mainHandler.postDelayed({
+                            runCatching { webView.destroy() }
+                        }, 120L)
+                    }
+                }
+
+                fun persistCloudflareCookiesIfAny(targetUrl: String) {
+                    runCatching {
+                        val c1 = CookieManager.getInstance().getCookie(targetUrl).orEmpty()
+                        val c2 = CookieManager.getInstance().getCookie(currentPageUrl).orEmpty()
+                        val combined = listOf(c1, c2).filter { it.isNotBlank() }.distinct().joinToString("; ")
+                        if (combined.contains("cf_clearance") || combined.isNotBlank()) {
+                            CloudflareSessionStore.saveSession(context, targetUrl, combined, defaultUserAgent)
+                            CloudflareSessionStore.saveSession(context, currentPageUrl, combined, defaultUserAgent)
+                            CookieManager.getInstance().flush()
                         }
                     }
                 }
@@ -878,6 +1063,11 @@ class WebViewStreamExtractor(private val context: Context) {
                             val c2 = CookieManager.getInstance().getCookie(pageRef).orEmpty()
                             listOf(c1, c2).filter { it.isNotBlank() }.distinct().joinToString("; ")
                         }.getOrDefault("")
+
+                        if (cookieStr.isNotBlank()) {
+                            CloudflareSessionStore.saveSession(context, best.url, cookieStr, defaultUserAgent)
+                            CloudflareSessionStore.saveSession(context, pageRef, cookieStr, defaultUserAgent)
+                        }
 
                         val result = StreamResult(
                             streamUrl = best.url.trim(),
@@ -916,13 +1106,10 @@ class WebViewStreamExtractor(private val context: Context) {
                     }
 
                     when {
-                        isMasterPlaylist(clean) -> {
-                            // Un manifeste master (.m3u8/.mpd) contient déjà toutes les qualités
-                            finalizeBestCandidate()
-                        }
+                        isMasterPlaylist(clean) -> finalizeBestCandidate()
                         isAdaptivePlaylist(clean) -> {
                             if (graceScheduled.compareAndSet(false, true)) {
-                                HandlerCompat.postDelayed(mainHandler, { finalizeBestCandidate() }, handlerToken, 180L)
+                                HandlerCompat.postDelayed(mainHandler, { finalizeBestCandidate() }, handlerToken, 220L)
                             }
                         }
                         qh != null && targetQuality != DownloadQuality.AUTO && qh == targetQuality.maxHeight -> {
@@ -930,12 +1117,12 @@ class WebViewStreamExtractor(private val context: Context) {
                         }
                         targetQuality == DownloadQuality.AUTO -> {
                             if (graceScheduled.compareAndSet(false, true)) {
-                                HandlerCompat.postDelayed(mainHandler, { finalizeBestCandidate() }, handlerToken, 250L)
+                                HandlerCompat.postDelayed(mainHandler, { finalizeBestCandidate() }, handlerToken, 280L)
                             }
                         }
                         else -> {
                             if (graceScheduled.compareAndSet(false, true)) {
-                                HandlerCompat.postDelayed(mainHandler, { finalizeBestCandidate() }, handlerToken, 450L)
+                                HandlerCompat.postDelayed(mainHandler, { finalizeBestCandidate() }, handlerToken, 480L)
                             }
                         }
                     }
@@ -954,6 +1141,12 @@ class WebViewStreamExtractor(private val context: Context) {
                 val hookAndProbeJs = """
                     (function() {
                       try {
+                        // Bloquer les popups et redirections publicitaires JS
+                        window.open = function() { return null; };
+                        window.alert = function() {};
+                        window.confirm = function() { return false; };
+                        window.prompt = function() { return null; };
+
                         if (!window.__cfHooked) {
                           window.__cfHooked = true;
                           var origOpen = XMLHttpRequest.prototype.open;
@@ -1075,9 +1268,41 @@ class WebViewStreamExtractor(private val context: Context) {
                         isUserGesture: Boolean,
                         resultMsg: Message?
                     ): Boolean = false
+
+                    override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                        result?.cancel()
+                        return true
+                    }
+
+                    override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                        result?.cancel()
+                        return true
+                    }
+
+                    override fun onJsPrompt(
+                        view: WebView?,
+                        url: String?,
+                        message: String?,
+                        defaultValue: String?,
+                        result: JsPromptResult?
+                    ): Boolean {
+                        result?.cancel()
+                        return true
+                    }
                 }
 
                 webView.webViewClient = object : WebViewClient() {
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?
+                    ): Boolean {
+                        destroySafe()
+                        if (resolved.compareAndSet(false, true) && continuation.isActive) {
+                            continuation.resume(null)
+                        }
+                        return true
+                    }
+
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
                         request: WebResourceRequest?
@@ -1088,6 +1313,7 @@ class WebViewStreamExtractor(private val context: Context) {
 
                         if (scheme != "http" && scheme != "https") return true
                         if (adDomains.any { host.contains(it, ignoreCase = true) }) return true
+                        if (decoyKeywords.any { url.contains(it, ignoreCase = true) }) return true
                         if (request?.isForMainFrame == true && url.isNotBlank()) {
                             currentPageUrl = url
                         }
@@ -1098,9 +1324,9 @@ class WebViewStreamExtractor(private val context: Context) {
                         super.onPageStarted(view, url, favicon)
                         if (!url.isNullOrBlank()) currentPageUrl = url
                         runCatching { view?.evaluateJavascript(hookAndProbeJs, null) }
-                        listOf(300L, 800L, 1_500L, 2_500L, 3_800L).forEach { delayMs ->
+                        listOf(350L, 900L, 1_800L, 3_000L, 4_500L, 6_200L).forEach { delayMs ->
                             HandlerCompat.postDelayed(mainHandler, {
-                                if (!resolved.get() && continuation.isActive) {
+                                if (!resolved.get() && !destroyed.get() && continuation.isActive) {
                                     runCatching { view?.evaluateJavascript(hookAndProbeJs, null) }
                                 }
                             }, handlerToken, delayMs)
@@ -1109,8 +1335,11 @@ class WebViewStreamExtractor(private val context: Context) {
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        if (!url.isNullOrBlank()) currentPageUrl = url
-                        if (resolved.get()) return
+                        if (!url.isNullOrBlank()) {
+                            currentPageUrl = url
+                            persistCloudflareCookiesIfAny(url)
+                        }
+                        if (resolved.get() || destroyed.get()) return
                         runCatching { view?.evaluateJavascript(hookAndProbeJs, null) }
                     }
 
@@ -1121,7 +1350,9 @@ class WebViewStreamExtractor(private val context: Context) {
                         val url = request.url.toString()
                         val host = request.url.host.orEmpty()
 
-                        if (adDomains.any { host.contains(it, ignoreCase = true) }) {
+                        if (adDomains.any { host.contains(it, ignoreCase = true) } ||
+                            decoyKeywords.any { url.contains(it, ignoreCase = true) }
+                        ) {
                             return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                         }
 

@@ -67,6 +67,22 @@ class DownloadWorker(
         }
     }
 
+    private suspend fun safeSetForeground(title: String, detailText: String) {
+        if (isStopped) return
+        try {
+            setForeground(createForegroundInfo(title, detailText))
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+        }
+    }
+
+    private fun safeSetForegroundAsync(title: String, detailText: String) {
+        if (isStopped) return
+        runCatching {
+            setForegroundAsync(createForegroundInfo(title, detailText))
+        }
+    }
+
     private fun formatTransferSpeed(bytesDelta: Long, elapsedMs: Long): String {
         if (bytesDelta <= 0L || elapsedMs <= 0L) return ""
         val bytesPerSec = (bytesDelta * 1000.0) / elapsedMs
@@ -88,21 +104,26 @@ class DownloadWorker(
     ): Boolean = withContext(Dispatchers.IO) {
         if (url.isBlank()) return@withContext false
         runCatching {
+            val cfCookie = CloudflareSessionStore.getCookie(applicationContext, url)
+            val cfUa = CloudflareSessionStore.getUserAgent(applicationContext, url)
+            val effectiveUa = userAgent.ifBlank { cfUa }
+            val effectiveCookie = listOf(cookie, cfCookie).filter { it.isNotBlank() }.distinct().joinToString("; ")
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 5_000
-                readTimeout = 5_000
+                connectTimeout = 5_500
+                readTimeout = 5_500
                 instanceFollowRedirects = true
-                setRequestProperty("Range", "bytes=0-1")
-                if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
+                setRequestProperty("Range", "bytes=0-1023")
+                setRequestProperty("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8")
+                if (effectiveUa.isNotBlank()) setRequestProperty("User-Agent", effectiveUa)
                 if (referer.isNotBlank()) setRequestProperty("Referer", referer)
                 if (origin.isNotBlank()) setRequestProperty("Origin", origin)
-                if (cookie.isNotBlank()) setRequestProperty("Cookie", cookie)
+                if (effectiveCookie.isNotBlank()) setRequestProperty("Cookie", effectiveCookie)
             }
             val code = conn.responseCode
             val contentType = conn.contentType?.lowercase().orEmpty()
             conn.disconnect()
-            code in 200..299 && !contentType.contains("text/html")
+            (code in 200..299 || code == 206) && !contentType.contains("text/html")
         }.getOrDefault(false)
     }
 
@@ -202,7 +223,7 @@ class DownloadWorker(
             return Result.success()
         }
 
-        runCatching { setForeground(createForegroundInfo(entity.title, "Détection du flux vidéo…")) }
+        safeSetForeground(entity.title, "Détection du flux vidéo…")
         CineFlowDownloadService.ensureNotificationChannel(applicationContext)
 
         val preservedProgress = entity.progress.coerceIn(0, 99)
@@ -301,18 +322,14 @@ class DownloadWorker(
                         episode = pseudoEpisode,
                         primaryLecteur = primaryLecteur,
                         targetQuality = targetQuality,
-                        timeoutPerServerMs = 5_000L,
-                        maxCandidates = 8,
+                        timeoutPerServerMs = 8_500L,
+                        maxCandidates = 12,
                         excludeLecteurIds = failedLecteurIds,
                         onAttempt = { idx, total, serverName ->
-                            runCatching<Unit> {
-                                setForegroundAsync(
-                                    createForegroundInfo(
-                                        entity.title,
-                                        "Détection du flux ($idx/$total • $serverName)…"
-                                    )
-                                )
-                            }
+                            safeSetForegroundAsync(
+                                entity.title,
+                                "Détection du flux ($idx/$total • $serverName)…"
+                            )
                         }
                     )
                 }
@@ -377,9 +394,7 @@ class DownloadWorker(
                     cookie = extracted.cookie
                 )
 
-                runCatching<Unit> {
-                    setForeground(createForegroundInfo(entity.title, "Connexion au flux (0%)…"))
-                }
+                safeSetForeground(entity.title, "Connexion au flux (0%)…")
 
                 withContext(Dispatchers.Main) {
                     manager.addDownload(downloadRequest)
@@ -405,7 +420,7 @@ class DownloadWorker(
                 var shouldFailover = false
 
                 while (!isStopped) {
-                    delay(500L)
+                    delay(800L)
 
                     val dbRow = dao.getDownloadById(episodeKey) ?: return Result.success()
                     if (dbRow.status == DownloadStatus.PAUSED.name) {
@@ -487,7 +502,7 @@ class DownloadWorker(
                                 lastSpeedBytes = bytes
                             }
 
-                            if (bytes == 0L && now - startedAt > 12_000L) {
+                            if (bytes == 0L && now - startedAt > 18_000L) {
                                 runCatching<Unit> {
                                     withContext(Dispatchers.Main) {
                                         manager.removeDownload(episodeKey)
@@ -513,7 +528,7 @@ class DownloadWorker(
                                 return Result.failure()
                             }
 
-                            if (bytes > 0L && now - lastBytesAt > 60_000L) {
+                            if (bytes > 0L && now - lastBytesAt > 75_000L) {
                                 dao.updateError(
                                     id = episodeKey,
                                     status = DownloadStatus.ERROR.name,
@@ -533,7 +548,7 @@ class DownloadWorker(
                                 else -> 0
                             }
 
-                            if (pct != lastReportedPct || (bytes > 0L && bytes - lastReportedBytes >= 262_144L)) {
+                            if (pct != lastReportedPct || (bytes > 0L && bytes - lastReportedBytes >= 524_288L)) {
                                 lastReportedPct = pct
                                 lastReportedBytes = bytes
                                 val sizeLabel = CineFlowDownloadService.formatFileSize(
@@ -558,7 +573,7 @@ class DownloadWorker(
                                     else ->
                                         "Connexion au flux (0%)…"
                                 }
-                                runCatching<Unit> { setForeground(createForegroundInfo(entity.title, notifLabel)) }
+                                safeSetForeground(entity.title, notifLabel)
                             }
                         }
                     }
@@ -644,13 +659,13 @@ class StreamPreDetectWorker(
                 lecteurs = allLecteurs
             )
 
-            val qualityInfo = extractor.detectAvailableQualities(pseudoEpisode, maxRobots = 8)
+            val qualityInfo = extractor.detectAvailableQualities(pseudoEpisode, maxRobots = 12)
             val extracted = extractor.extractWithFallback(
                 episode = pseudoEpisode,
                 primaryLecteur = primaryLecteur,
                 targetQuality = targetQuality,
-                timeoutPerServerMs = 5_000L,
-                maxCandidates = 8
+                timeoutPerServerMs = 8_500L,
+                maxCandidates = 12
             ) ?: qualityInfo.bestStream
 
             if (extracted != null && extracted.streamUrl.startsWith("http", ignoreCase = true)) {
