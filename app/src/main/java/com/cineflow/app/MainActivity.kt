@@ -161,8 +161,47 @@ private fun AnimstreamApp() {
     var currentOfflineItem by remember { mutableStateOf<DownloadedEpisodeEntity?>(null) }
 
     lateinit var launchEpisodePlayback: (GroupedWork, GroupedEpisode, ResolvedLecteur) -> Unit
+    lateinit var launchOfflineItem: (DownloadedEpisodeEntity) -> Unit
 
-    fun launchOfflineItem(item: DownloadedEpisodeEntity) {
+    val playerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val offlineItem = currentOfflineItem
+            if (offlineItem != null) {
+                val normalizedTitle = offlineItem.title.trim().replace(Regex("\\s+"), " ").lowercase()
+                val playlistReady = downloads
+                    .distinctBy { it.id }
+                    .filter {
+                        it.status == DownloadStatus.COMPLETED.name &&
+                            it.title.trim().replace(Regex("\\s+"), " ").lowercase() == normalizedTitle
+                    }
+                    .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }, { it.episodeTitle }))
+                val idx = playlistReady.indexOfFirst { it.id == offlineItem.id }
+                val nextOffline = playlistReady.getOrNull(idx + 1)
+                if (nextOffline != null) {
+                    launchOfflineItem(nextOffline)
+                }
+                return@rememberLauncherForActivityResult
+            }
+
+            val work = currentPlayingWork ?: return@rememberLauncherForActivityResult
+            val currentEp = currentPlayingEpisode ?: return@rememberLauncherForActivityResult
+            val idx = work.episodes.indexOfFirst { it.key == currentEp.key }
+            val nextEp = work.episodes.getOrNull(idx + 1) ?: return@rememberLauncherForActivityResult
+            scope.launch {
+                val hydratedEp = if (nextEp.lecteursLoaded) nextEp else repository.fetchLecteursForEpisode(nextEp)
+                val nextLecteur = hydratedEp.lecteurs.firstOrNull { it.statut == StatutLecteur.ACTIF }
+                    ?: hydratedEp.lecteurs.firstOrNull()
+                if (nextLecteur != null) {
+                    selectedEpisode = hydratedEp
+                    launchEpisodePlayback(work, hydratedEp, nextLecteur)
+                }
+            }
+        }
+    }
+
+    launchOfflineItem = { item ->
         val normalizedTitle = item.title.trim().replace(Regex("\\s+"), " ").lowercase()
         val playlistReady = downloads
             .distinctBy { it.id }
@@ -202,44 +241,6 @@ private fun AnimstreamApp() {
                     fallbackErr.localizedMessage ?: err.localizedMessage ?: "Impossible d'ouvrir le lecteur hors-ligne.",
                     Toast.LENGTH_LONG
                 ).show()
-            }
-        }
-    }
-
-    val playerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val offlineItem = currentOfflineItem
-            if (offlineItem != null) {
-                val normalizedTitle = offlineItem.title.trim().replace(Regex("\\s+"), " ").lowercase()
-                val playlistReady = downloads
-                    .distinctBy { it.id }
-                    .filter {
-                        it.status == DownloadStatus.COMPLETED.name &&
-                            it.title.trim().replace(Regex("\\s+"), " ").lowercase() == normalizedTitle
-                    }
-                    .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }, { it.episodeTitle }))
-                val idx = playlistReady.indexOfFirst { it.id == offlineItem.id }
-                val nextOffline = playlistReady.getOrNull(idx + 1)
-                if (nextOffline != null) {
-                    launchOfflineItem(nextOffline)
-                }
-                return@rememberLauncherForActivityResult
-            }
-
-            val work = currentPlayingWork ?: return@rememberLauncherForActivityResult
-            val currentEp = currentPlayingEpisode ?: return@rememberLauncherForActivityResult
-            val idx = work.episodes.indexOfFirst { it.key == currentEp.key }
-            val nextEp = work.episodes.getOrNull(idx + 1) ?: return@rememberLauncherForActivityResult
-            scope.launch {
-                val hydratedEp = if (nextEp.lecteursLoaded) nextEp else repository.fetchLecteursForEpisode(nextEp)
-                val nextLecteur = hydratedEp.lecteurs.firstOrNull { it.statut == StatutLecteur.ACTIF }
-                    ?: hydratedEp.lecteurs.firstOrNull()
-                if (nextLecteur != null) {
-                    selectedEpisode = hydratedEp
-                    launchEpisodePlayback(work, hydratedEp, nextLecteur)
-                }
             }
         }
     }
