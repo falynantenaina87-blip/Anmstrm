@@ -32,7 +32,8 @@ import {
   Minimize,
   Gauge,
   SlidersHorizontal,
-  RotateCcw
+  RotateCcw,
+  Smartphone
 } from 'lucide-react';
 import Hls from 'hls.js';
 
@@ -91,6 +92,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
   const [selectedQuality, setSelectedQuality] = useState<string>('Auto');
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isLandscapeMode, setIsLandscapeMode] = useState(false);
   const [resumeBannerPos, setResumeBannerPos] = useState<number | null>(null);
   const [pendingDownloadLecteur, setPendingDownloadLecteur] = useState<MergedLecteur | null>(null);
   const [showBatchQualityModal, setShowBatchQualityModal] = useState(false);
@@ -340,6 +342,53 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       el.requestFullscreen?.().then(() => setIsFullscreen(true)).catch(() => {});
     } else {
       document.exitFullscreen?.().then(() => setIsFullscreen(false)).catch(() => {});
+    }
+  };
+
+  const handleToggleOrientation = async () => {
+    const nextLandscape = !isLandscapeMode;
+    setIsLandscapeMode(nextLandscape);
+    const orientationApi = (
+      screen as unknown as {
+        orientation?: {
+          lock?: (mode: string) => Promise<void>;
+          unlock?: () => void;
+        };
+      }
+    )?.orientation;
+
+    if (nextLandscape) {
+      if (!document.fullscreenElement && playerContainerRef.current?.requestFullscreen) {
+        try {
+          await playerContainerRef.current.requestFullscreen();
+          setIsFullscreen(true);
+        } catch {
+          // Ignorer si le navigateur refuse le plein écran auto
+        }
+      }
+      try {
+        await orientationApi?.lock?.('landscape');
+      } catch {
+        // Ignorer sur desktop ou iOS Safari
+      }
+    } else {
+      try {
+        await orientationApi?.lock?.('portrait');
+      } catch {
+        try {
+          orientationApi?.unlock?.();
+        } catch {
+          // Ignorer
+        }
+      }
+      if (document.fullscreenElement && document.exitFullscreen) {
+        try {
+          await document.exitFullscreen();
+          setIsFullscreen(false);
+        } catch {
+          // Ignorer
+        }
+      }
     }
   };
 
@@ -715,10 +764,24 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                   type="button"
                   onClick={handleToggleFullscreen}
                   aria-label={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
-                  className="px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-200 text-xs font-semibold flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
                   {isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
                   <span className="hidden sm:inline">Plein écran</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleToggleOrientation()}
+                  aria-label={isLandscapeMode ? 'Passer en mode portrait' : 'Passer en mode paysage'}
+                  className="px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Smartphone
+                    className={`w-3.5 h-3.5 text-rose-400 transition-transform ${
+                      isLandscapeMode ? '' : 'rotate-90'
+                    }`}
+                  />
+                  <span>{isLandscapeMode ? 'Portrait' : 'Paysage'}</span>
                 </button>
               </div>
 

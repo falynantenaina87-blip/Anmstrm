@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android Release APK
 
 on:
   push:
@@ -35,6 +35,12 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
+      - name: Cache persistent fallback signing keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: animstream-ci-keystore-${{ github.repository_id }}
+
       - name: Prepare local.properties from GitHub Secrets
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -50,20 +56,7 @@ jobs:
             echo "TMDB_API_KEY=${TMDB_API_KEY}"
           } > local.properties
 
-      - name: Build Debug APK
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-        run: |
-          if [ -f ./gradlew ]; then
-            chmod +x gradlew
-            ./gradlew assembleDebug --stacktrace
-          else
-            gradle assembleDebug --stacktrace
-          fi
-
-      - name: Build Signed Release APK (if keystore secret is set)
+      - name: Build Signed Release APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -73,27 +66,22 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app/release.keystore
             export ANDROID_KEYSTORE_PATH="app/release.keystore"
-            if [ -f ./gradlew ]; then
-              ./gradlew assembleRelease --stacktrace
-            else
-              gradle assembleRelease --stacktrace
-            fi
+            echo "Signing Release APK with configured ANDROID_KEYSTORE_BASE64."
           else
-            echo "No release keystore configured; skipping assembleRelease."
+            echo "Release keystore secrets not fully configured; signing Release APK with cached CI keystore."
           fi
 
-      - name: Upload Debug APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Animstream-Debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          compression-level: 9
+          if [ -f ./gradlew ]; then
+            chmod +x gradlew
+            ./gradlew assembleRelease --stacktrace
+          else
+            gradle assembleRelease --stacktrace
+          fi
 
       - name: Upload Release APK Artifact
-        if: hashFiles('app/build/outputs/apk/release/app-release.apk') != ''
         uses: actions/upload-artifact@v4
         with:
           name: Animstream-Release-APK

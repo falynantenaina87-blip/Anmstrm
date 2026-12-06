@@ -1,6 +1,8 @@
 package com.cineflow.app.player
 
 import android.annotation.SuppressLint
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -28,7 +30,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -38,6 +42,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -210,6 +215,13 @@ class ExoPlayerActivity : ComponentActivity() {
                         hasNextEpisode = hasNextEpisode,
                         availableServers = availableServers,
                         initialServerId = activeServerId,
+                        onSetLandscape = { landscape ->
+                            requestedOrientation = if (landscape) {
+                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            } else {
+                                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                            }
+                        },
                         onBack = { finish() },
                         onNextEpisode = {
                             setResult(RESULT_OK)
@@ -338,9 +350,17 @@ private fun NativePlayerOverlayScreen(
     hasNextEpisode: Boolean,
     availableServers: List<ResolvedLecteur>,
     initialServerId: String,
+    onSetLandscape: (Boolean) -> Unit,
     onBack: () -> Unit,
     onNextEpisode: () -> Unit
 ) {
+    val configuration = LocalConfiguration.current
+    var isLandscape by remember {
+        mutableStateOf(configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
+    }
+    LaunchedEffect(configuration.orientation) {
+        isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var selectedQuality by remember { mutableStateOf("Auto") }
     var showQualityMenu by remember { mutableStateOf(false) }
@@ -499,9 +519,35 @@ private fun NativePlayerOverlayScreen(
                 }
 
                 Row(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    AssistChip(
+                        onClick = {
+                            val nextLandscape = !isLandscape
+                            isLandscape = nextLandscape
+                            onSetLandscape(nextLandscape)
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isLandscape) CineFlowIcons.OrientationPortrait else CineFlowIcons.OrientationLandscape,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = if (isLandscape) "Portrait" else "Paysage",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    )
+
                     if (availableServers.isNotEmpty() && !isOffline) {
                         Box {
                             AssistChip(

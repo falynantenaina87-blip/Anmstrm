@@ -84,4 +84,18 @@ object CineFlowIcons {
             "M4 10h12v2H4v-2zm0-4h12v2H4V6zm0 8h8v2H4v-2zm10 0v6l5-3-5-3z"
         )
     }
+
+    val OrientationLandscape: ImageVector by lazy {
+        buildIcon(
+            "OrientationLandscape",
+            "M3 6h18v12H3V6zm2 2v8h14V8H5z"
+        )
+    }
+
+    val OrientationPortrait: ImageVector by lazy {
+        buildIcon(
+            "OrientationPortrait",
+            "M6 3h12v18H6V3zm2 2v14h8V5H8z"
+        )
+    }
 }
