@@ -28,12 +28,48 @@ export interface EpisodeDetectionResult {
 
 interface CacheEntry {
   expiresAt: number;
+  detectedAt: number;
   result: EpisodeDetectionResult;
 }
 
 const DETECTION_TTL_MS = 15 * 60 * 1000;
+const TOKENIZED_STREAM_TTL_MS = 2 * 60 * 1000;
+const NON_TOKENIZED_FRESH_MS = 5 * 60 * 1000;
 const detectionCache = new Map<string, CacheEntry>();
 const inFlightDetections = new Map<string, Promise<EpisodeDetectionResult>>();
+
+const EXPIRING_TOKEN_PATTERNS = [
+  'token=',
+  'expires=',
+  'expiry=',
+  'md5=',
+  'sig=',
+  'hash=',
+  '&e=',
+  '?e=',
+  '&st=',
+  '?st=',
+  'get_video'
+];
+
+export function hasExpiringTokenUrl(url?: string | null): boolean {
+  if (!url) return false;
+  const lower = url.trim().toLowerCase();
+  return EXPIRING_TOKEN_PATTERNS.some(p => lower.includes(p));
+}
+
+export function isStreamEntryExpired(
+  detectedAt: number | undefined,
+  streamUrl?: string | null,
+  now: number = Date.now()
+): boolean {
+  if (!streamUrl) return true;
+  if (!detectedAt) return hasExpiringTokenUrl(streamUrl);
+  const maxAge = hasExpiringTokenUrl(streamUrl)
+    ? TOKENIZED_STREAM_TTL_MS
+    : NON_TOKENIZED_FRESH_MS;
+  return now - detectedAt > maxAge;
+}
 
 const AD_DECOY_PATTERNS = [
   'vast',
@@ -230,14 +266,19 @@ export async function detectStreamsFromLecteurs(
         preferDirectFile,
         languageFilter
       );
-      return {
-        ...cached.result,
-        bestStream: best || cached.result.bestStream
-      };
+      const chosenUrl = best?.streamUrl || cached.result.bestStream?.streamUrl;
+      if (!preferDirectFile || !isStreamEntryExpired(cached.detectedAt, chosenUrl)) {
+        return {
+          ...cached.result,
+          bestStream: best || cached.result.bestStream
+        };
+      }
     }
+  } else {
+    detectionCache.delete(cacheKey);
   }
 
-  const inflightKey = `${cacheKey}::${languageFilter || 'ALL'}::${preferDirectFile ? 'D' : 'A'}`;
+  const inflightKey = `${cacheKey}::${languageFilter || 'ALL'}::${preferDirectFile ? 'D' : 'A'}::${forceRefresh ? 'R' : 'C'}`;
   const existingFlight = inFlightDetections.get(inflightKey);
   if (existingFlight) {
     return existingFlight;
@@ -310,8 +351,13 @@ export async function detectStreamsFromLecteurs(
             bestStream,
             robotsUsed: data.robotsUsed || fallbackPool.length
           };
+          const now = Date.now();
+          const ttl = hasExpiringTokenUrl(bestStream?.streamUrl)
+            ? TOKENIZED_STREAM_TTL_MS
+            : DETECTION_TTL_MS;
           detectionCache.set(cacheKey, {
-            expiresAt: Date.now() + DETECTION_TTL_MS,
+            expiresAt: now + ttl,
+            detectedAt: now,
             result: finalResult
           });
           return finalResult;
@@ -334,8 +380,10 @@ export async function detectStreamsFromLecteurs(
       preferDirectFile,
       languageFilter
     );
+    const now = Date.now();
     detectionCache.set(cacheKey, {
-      expiresAt: Date.now() + 2 * 60 * 1000,
+      expiresAt: now + TOKENIZED_STREAM_TTL_MS,
+      detectedAt: now,
       result: fallbackResult
     });
     return fallbackResult;

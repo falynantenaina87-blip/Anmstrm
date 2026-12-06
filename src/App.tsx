@@ -26,9 +26,13 @@ import {
 } from './utils/catalogCache';
 import {
   getNextPreDetectCandidates,
+  resumeAllFailedOrPaused,
   togglePauseResumeDownload
 } from './utils/streamAndQueueLogic';
-import { detectStreamsFromLecteurs } from './utils/streamExtractor';
+import {
+  detectStreamsFromLecteurs,
+  isStreamEntryExpired
+} from './utils/streamExtractor';
 import {
   assembleOfflineMedia,
   deleteOfflineMedia,
@@ -370,6 +374,7 @@ export default function App() {
             ? {
                 ...d,
                 preDetectStatus: best ? 'ready' : 'failed',
+                preDetectedAt: best ? Date.now() : d.preDetectedAt,
                 detectedQualities: detected.qualities,
                 resolvedStreamUrl: best?.streamUrl || d.resolvedStreamUrl,
                 resolvedServerName: best?.serverName || d.serverName,
@@ -407,303 +412,349 @@ export default function App() {
       let detectedQualities = item.detectedQualities || [];
       let resolvedServerName = item.resolvedServerName || item.serverName;
 
+      const lecteursPool: MergedLecteur[] =
+        item.lecteurs && item.lecteurs.length > 0
+          ? item.lecteurs
+          : sourceUrl
+          ? [
+              {
+                id: `fallback-${item.id}`,
+                film_id: item.workId,
+                nom_serveur: item.serverName || 'Source',
+                url_iframe: sourceUrl,
+                langue: item.language || 'VF',
+                statut: 'actif',
+                qualite: item.quality || 'HD'
+              }
+            ]
+          : [];
+
+      const preDetectedExpired =
+        item.preDetectStatus === 'ready' &&
+        isStreamEntryExpired(item.preDetectedAt, sourceUrl);
+
+      const extractFreshStream = async (forceRefresh: boolean) => {
+        if (lecteursPool.length === 0) return;
+        const detected = await detectStreamsFromLecteurs(item.id, lecteursPool, {
+          targetQuality: item.quality || 'Auto',
+          preferDirectFile: true,
+          languageFilter: item.language || null,
+          maxRobots: 12,
+          signal: controller.signal,
+          forceRefresh
+        });
+        if (detected.bestStream) {
+          sourceUrl = detected.bestStream.streamUrl;
+          refererUrl = detected.bestStream.iframeUrl;
+          resolvedServerName = detected.bestStream.serverName;
+        }
+        if (detected.qualities.length > 0) {
+          detectedQualities = detected.qualities;
+        }
+      };
+
       const needsRobotExtraction =
         item.preDetectStatus !== 'ready' ||
         !item.resolvedStreamUrl ||
-        !isDirectMediaUrl(sourceUrl);
+        !isDirectMediaUrl(sourceUrl) ||
+        preDetectedExpired;
 
       if (needsRobotExtraction) {
-        const lecteursPool: MergedLecteur[] =
-          item.lecteurs && item.lecteurs.length > 0
-            ? item.lecteurs
-            : sourceUrl
-            ? [
-                {
-                  id: `fallback-${item.id}`,
-                  film_id: item.workId,
-                  nom_serveur: item.serverName || 'Source',
-                  url_iframe: sourceUrl,
-                  langue: item.language || 'VF',
-                  statut: 'actif',
-                  qualite: item.quality || 'HD'
-                }
-              ]
-            : [];
-
-        if (lecteursPool.length > 0) {
-          const detected = await detectStreamsFromLecteurs(item.id, lecteursPool, {
-            targetQuality: item.quality || 'Auto',
-            preferDirectFile: true,
-            languageFilter: item.language || null,
-            maxRobots: 12,
-            signal: controller.signal
-          });
-          if (detected.bestStream) {
-            sourceUrl = detected.bestStream.streamUrl;
-            refererUrl = detected.bestStream.iframeUrl;
-            resolvedServerName = detected.bestStream.serverName;
-          }
-          if (detected.qualities.length > 0) {
-            detectedQualities = detected.qualities;
-          }
-        }
+        await extractFreshStream(preDetectedExpired);
       }
 
       if (!sourceUrl) {
         throw new Error('Aucun flux vidéo détecté sur les serveurs disponibles');
       }
 
-      const lowerUrl = sourceUrl.toLowerCase();
-      if (lowerUrl.includes('.mpd')) {
-        throw new Error('Flux DASH (.mpd) réservé au lecteur natif Android');
-      }
+      const isTokenExpirationError = (err: unknown): boolean => {
+        const msg = err instanceof Error ? err.message : String(err ?? '');
+        return /401|403|404|410|expir|protégé|html reçu|hls invalide/i.test(msg);
+      };
 
-      // 1. Flux HLS (.m3u8) : téléchargement multi-robots (4 segments parallèles + IndexedDB)
-      if (lowerUrl.includes('.m3u8')) {
-        setDownloads(prev =>
-          prev.map(d =>
-            d.id === item.id
-              ? {
-                  ...d,
-                  streamUrl: sourceUrl,
-                  resolvedStreamUrl: sourceUrl,
-                  resolvedReferer: refererUrl,
-                  serverName: resolvedServerName,
-                  detectedQualities,
-                  preDetectStatus: 'ready',
-                  isDirectStream: false,
-                  status: 'downloading',
-                  statusMessage: undefined
-                }
-              : d
-          )
-        );
-
-        let lastHlsUpdate = 0;
-        const hlsResult = await downloadHlsToIndexedDb({
-          episodeKey: item.id,
-          m3u8Url: sourceUrl,
-          referer: refererUrl,
-          targetQuality: item.quality || 'Auto',
-          signal: controller.signal,
-          onProgress: (pct, speedMeta) => {
-            const now = Date.now();
-            if (now - lastHlsUpdate >= 400 || pct >= 99) {
-              lastHlsUpdate = now;
-              setDownloads(prev =>
-                prev.map(d =>
-                  d.id === item.id
-                    ? { ...d, status: 'downloading', progress: pct, fileSize: speedMeta }
-                    : d
-                )
-              );
-            }
-          }
-        });
-
-        setDownloads(prev =>
-          prev.map(d =>
-            d.id === item.id
-              ? {
-                  ...d,
-                  progress: 100,
-                  status: 'completed',
-                  isDirectStream: false,
-                  fileSize: formatBytes(hlsResult.totalBytes)
-                }
-              : d
-          )
-        );
-        return;
-      }
-
-      if (!isDirectMediaUrl(sourceUrl)) {
-        throw new Error('Impossible d’extraire un flux vidéo direct sur ce serveur');
-      }
-
-      // 2. Fichier direct MP4 / WebM avec reprise Wi-Fi octet par octet (Range) + cache lourd IndexedDB
-      const resumeState = await getOfflineResumeInfo(item.id);
-      let chunkIdx = resumeState.nextChunkIndex;
-      let received = resumeState.bytesSaved;
-      let totalExpectedBytes = 0;
-      let detectedMimeType = 'video/mp4';
-
-      setDownloads(prev =>
-        prev.map(d =>
-          d.id === item.id
-            ? {
-                ...d,
-                streamUrl: sourceUrl,
-                resolvedStreamUrl: sourceUrl,
-                resolvedReferer: refererUrl,
-                serverName: resolvedServerName,
-                detectedQualities,
-                preDetectStatus: 'ready',
-                isDirectStream: true,
-                status: 'downloading',
-                statusMessage: undefined
-              }
-            : d
-        )
-      );
-
-      let lastUpdateAt = Date.now();
-      let lastSpeedBytes = received;
-      let lastPct = -1;
-      let transferFinished = false;
-
-      for (let wifiHop = 0; wifiHop < 6 && !transferFinished; wifiHop++) {
-        if (controller.signal.aborted) {
-          throw new DOMException('Aborted', 'AbortError');
+      let completedTransfer = false;
+      for (let tokenAttempt = 0; tokenAttempt < 2 && !completedTransfer; tokenAttempt++) {
+        if (tokenAttempt > 0) {
+          setDownloads(prev =>
+            prev.map(d =>
+              d.id === item.id
+                ? {
+                    ...d,
+                    status: 'detecting',
+                    statusMessage: 'Lien expiré, renouvellement automatique…'
+                  }
+                : d
+            )
+          );
+          await extractFreshStream(true);
         }
 
-        const rangeHeader = received > 0 ? `bytes=${received}-` : undefined;
-        const response = await fetchWithWifiRetry(sourceUrl, {
-          referer: refererUrl,
-          range: rangeHeader,
-          signal: controller.signal,
-          timeoutMs: 28_000,
-          maxRetries: 4
-        });
-
-        const contentType = (response.headers.get('content-type') || 'video/mp4').toLowerCase();
-        if (contentType.includes('text/html')) {
-          await response.body?.cancel().catch(() => undefined);
-          throw new Error('Lien protégé ou expiré (HTML reçu)');
+        const lowerUrl = sourceUrl.toLowerCase();
+        if (lowerUrl.includes('.mpd')) {
+          throw new Error('Flux DASH (.mpd) réservé au lecteur natif Android');
         }
-        detectedMimeType = contentType;
-
-        const respLen = Number(response.headers.get('content-length') || 0);
-        const contentRange = response.headers.get('content-range') || '';
-        const rangeTotalMatch = contentRange.match(/\/(\d+)\s*$/);
-        if (rangeTotalMatch) {
-          totalExpectedBytes = Number(rangeTotalMatch[1]) || 0;
-        } else if (response.status === 206 && respLen > 0) {
-          totalExpectedBytes = received + respLen;
-        } else if (respLen > 0) {
-          // Serveur ne supportant pas Range (réponse 200 complète) : repartir de 0 proprement
-          if (received > 0) {
-            received = 0;
-            chunkIdx = 0;
-            lastSpeedBytes = 0;
-          }
-          totalExpectedBytes = respLen;
-        }
-
-        if (totalExpectedBytes > MAX_STORAGE_BYTES) {
-          await response.body?.cancel().catch(() => undefined);
-          throw new Error('Fichier supérieur à 500 Mo');
-        }
-
-        const reader = response.body?.getReader();
-        if (!reader) {
-          const blob = await response.blob();
-          const buf = new Uint8Array(await blob.arrayBuffer());
-          await storeOfflineChunk(item.id, 0, buf);
-          received = buf.byteLength;
-          chunkIdx = 1;
-          totalExpectedBytes = buf.byteLength;
-          transferFinished = true;
-          break;
-        }
-
-        // Accumulateur léger de 1 Mo avant écriture IndexedDB (évite de saturer RAM ou transactions IDB)
-        const FLUSH_THRESHOLD = 1024 * 1024;
-        let pendingParts: Uint8Array[] = [];
-        let pendingLen = 0;
-
-        const flushPendingChunk = async () => {
-          if (pendingLen === 0) return;
-          const merged = new Uint8Array(pendingLen);
-          let offset = 0;
-          for (const part of pendingParts) {
-            merged.set(part, offset);
-            offset += part.byteLength;
-          }
-          await storeOfflineChunk(item.id, chunkIdx, merged);
-          chunkIdx++;
-          pendingParts = [];
-          pendingLen = 0;
-        };
 
         try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) {
-              await flushPendingChunk();
-              transferFinished = true;
-              break;
-            }
-            if (!value || value.byteLength === 0) continue;
+          // 1. Flux HLS (.m3u8) : téléchargement multi-robots (4 segments parallèles + IndexedDB)
+          if (lowerUrl.includes('.m3u8')) {
+            setDownloads(prev =>
+              prev.map(d =>
+                d.id === item.id
+                  ? {
+                      ...d,
+                      streamUrl: sourceUrl,
+                      resolvedStreamUrl: sourceUrl,
+                      resolvedReferer: refererUrl,
+                      serverName: resolvedServerName,
+                      detectedQualities,
+                      preDetectStatus: 'ready',
+                      preDetectedAt: Date.now(),
+                      isDirectStream: false,
+                      status: 'downloading',
+                      statusMessage: undefined
+                    }
+                  : d
+              )
+            );
 
-            received += value.byteLength;
-            if (received > MAX_STORAGE_BYTES) {
-              await reader.cancel().catch(() => undefined);
+            let lastHlsUpdate = 0;
+            const hlsResult = await downloadHlsToIndexedDb({
+              episodeKey: item.id,
+              m3u8Url: sourceUrl,
+              referer: refererUrl,
+              targetQuality: item.quality || 'Auto',
+              signal: controller.signal,
+              onProgress: (pct, speedMeta) => {
+                const now = Date.now();
+                if (now - lastHlsUpdate >= 400 || pct >= 99) {
+                  lastHlsUpdate = now;
+                  setDownloads(prev =>
+                    prev.map(d =>
+                      d.id === item.id
+                        ? { ...d, status: 'downloading', progress: pct, fileSize: speedMeta }
+                        : d
+                    )
+                  );
+                }
+              }
+            });
+
+            setDownloads(prev =>
+              prev.map(d =>
+                d.id === item.id
+                  ? {
+                      ...d,
+                      progress: 100,
+                      status: 'completed',
+                      isDirectStream: false,
+                      fileSize: formatBytes(hlsResult.totalBytes)
+                    }
+                  : d
+              )
+            );
+            completedTransfer = true;
+            break;
+          }
+
+          if (!isDirectMediaUrl(sourceUrl)) {
+            throw new Error('Impossible d’extraire un flux vidéo direct sur ce serveur');
+          }
+
+          // 2. Fichier direct MP4 / WebM avec reprise Wi-Fi octet par octet (Range) + cache lourd IndexedDB
+          const resumeState = await getOfflineResumeInfo(item.id);
+          let chunkIdx = resumeState.nextChunkIndex;
+          let received = resumeState.bytesSaved;
+          let totalExpectedBytes = 0;
+          let detectedMimeType = 'video/mp4';
+
+          setDownloads(prev =>
+            prev.map(d =>
+              d.id === item.id
+                ? {
+                    ...d,
+                    streamUrl: sourceUrl,
+                    resolvedStreamUrl: sourceUrl,
+                    resolvedReferer: refererUrl,
+                    serverName: resolvedServerName,
+                    detectedQualities,
+                    preDetectStatus: 'ready',
+                    preDetectedAt: Date.now(),
+                    isDirectStream: true,
+                    status: 'downloading',
+                    statusMessage: undefined
+                  }
+                : d
+            )
+          );
+
+          let lastUpdateAt = Date.now();
+          let lastSpeedBytes = received;
+          let lastPct = -1;
+          let transferFinished = false;
+
+          for (let wifiHop = 0; wifiHop < 6 && !transferFinished; wifiHop++) {
+            if (controller.signal.aborted) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
+
+            const rangeHeader = received > 0 ? `bytes=${received}-` : undefined;
+            const response = await fetchWithWifiRetry(sourceUrl, {
+              referer: refererUrl,
+              range: rangeHeader,
+              signal: controller.signal,
+              timeoutMs: 28_000,
+              maxRetries: 4
+            });
+
+            const contentType = (response.headers.get('content-type') || 'video/mp4').toLowerCase();
+            if (contentType.includes('text/html')) {
+              await response.body?.cancel().catch(() => undefined);
+              throw new Error('Lien protégé ou expiré (HTML reçu)');
+            }
+            detectedMimeType = contentType;
+
+            const respLen = Number(response.headers.get('content-length') || 0);
+            const contentRange = response.headers.get('content-range') || '';
+            const rangeTotalMatch = contentRange.match(/\/(\d+)\s*$/);
+            if (rangeTotalMatch) {
+              totalExpectedBytes = Number(rangeTotalMatch[1]) || 0;
+            } else if (response.status === 206 && respLen > 0) {
+              totalExpectedBytes = received + respLen;
+            } else if (respLen > 0) {
+              // Serveur ne supportant pas Range (réponse 200 complète) : repartir de 0 proprement
+              if (received > 0) {
+                received = 0;
+                chunkIdx = 0;
+                lastSpeedBytes = 0;
+              }
+              totalExpectedBytes = respLen;
+            }
+
+            if (totalExpectedBytes > MAX_STORAGE_BYTES) {
+              await response.body?.cancel().catch(() => undefined);
               throw new Error('Fichier supérieur à 500 Mo');
             }
 
-            pendingParts.push(value);
-            pendingLen += value.byteLength;
-            if (pendingLen >= FLUSH_THRESHOLD) {
-              await flushPendingChunk();
+            const reader = response.body?.getReader();
+            if (!reader) {
+              const blob = await response.blob();
+              const buf = new Uint8Array(await blob.arrayBuffer());
+              await storeOfflineChunk(item.id, 0, buf);
+              received = buf.byteLength;
+              chunkIdx = 1;
+              totalExpectedBytes = buf.byteLength;
+              transferFinished = true;
+              break;
             }
 
-            const pct =
-              totalExpectedBytes > 0
-                ? Math.min(99, Math.round((received / totalExpectedBytes) * 100))
-                : 0;
-            const now = Date.now();
-            const elapsed = now - lastUpdateAt;
-            if (elapsed >= 450 && (pct !== lastPct || totalExpectedBytes === 0)) {
-              const bytesPerSec = ((received - lastSpeedBytes) * 1000) / Math.max(1, elapsed);
-              const mbPerSec = bytesPerSec / (1024 * 1024);
-              const speedLabel =
-                bytesPerSec > 0
-                  ? mbPerSec >= 1
-                    ? `${mbPerSec.toFixed(1)} Mo/s`
-                    : `${Math.max(1, Math.round(bytesPerSec / 1024))} Ko/s`
-                  : '';
-              const sizeLabel = formatBytes(totalExpectedBytes || received);
-              const combinedMeta = [speedLabel, sizeLabel].filter(Boolean).join(' · ');
+            // Accumulateur léger de 1 Mo avant écriture IndexedDB (évite de saturer RAM ou transactions IDB)
+            const FLUSH_THRESHOLD = 1024 * 1024;
+            let pendingParts: Uint8Array[] = [];
+            let pendingLen = 0;
 
-              lastUpdateAt = now;
-              lastSpeedBytes = received;
-              lastPct = pct;
-              setDownloads(prev =>
-                prev.map(d =>
-                  d.id === item.id
-                    ? { ...d, status: 'downloading', progress: pct, fileSize: combinedMeta }
-                    : d
-                )
-              );
+            const flushPendingChunk = async () => {
+              if (pendingLen === 0) return;
+              const merged = new Uint8Array(pendingLen);
+              let offset = 0;
+              for (const part of pendingParts) {
+                merged.set(part, offset);
+                offset += part.byteLength;
+              }
+              await storeOfflineChunk(item.id, chunkIdx, merged);
+              chunkIdx++;
+              pendingParts = [];
+              pendingLen = 0;
+            };
+
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) {
+                  await flushPendingChunk();
+                  transferFinished = true;
+                  break;
+                }
+                if (!value || value.byteLength === 0) continue;
+
+                received += value.byteLength;
+                if (received > MAX_STORAGE_BYTES) {
+                  await reader.cancel().catch(() => undefined);
+                  throw new Error('Fichier supérieur à 500 Mo');
+                }
+
+                pendingParts.push(value);
+                pendingLen += value.byteLength;
+                if (pendingLen >= FLUSH_THRESHOLD) {
+                  await flushPendingChunk();
+                }
+
+                const pct =
+                  totalExpectedBytes > 0
+                    ? Math.min(99, Math.round((received / totalExpectedBytes) * 100))
+                    : 0;
+                const now = Date.now();
+                const elapsed = now - lastUpdateAt;
+                if (elapsed >= 450 && (pct !== lastPct || totalExpectedBytes === 0)) {
+                  const bytesPerSec = ((received - lastSpeedBytes) * 1000) / Math.max(1, elapsed);
+                  const mbPerSec = bytesPerSec / (1024 * 1024);
+                  const speedLabel =
+                    bytesPerSec > 0
+                      ? mbPerSec >= 1
+                        ? `${mbPerSec.toFixed(1)} Mo/s`
+                        : `${Math.max(1, Math.round(bytesPerSec / 1024))} Ko/s`
+                      : '';
+                  const sizeLabel = formatBytes(totalExpectedBytes || received);
+                  const combinedMeta = [speedLabel, sizeLabel].filter(Boolean).join(' · ');
+
+                  lastUpdateAt = now;
+                  lastSpeedBytes = received;
+                  lastPct = pct;
+                  setDownloads(prev =>
+                    prev.map(d =>
+                      d.id === item.id
+                        ? { ...d, status: 'downloading', progress: pct, fileSize: combinedMeta }
+                        : d
+                    )
+                  );
+                }
+              }
+            } catch (streamErr) {
+              if (controller.signal.aborted) {
+                throw streamErr;
+              }
+              // Sauvegarder ce qui a déjà été reçu avant de reprendre en Range sur Wi-Fi !
+              await flushPendingChunk().catch(() => undefined);
+              if (wifiHop >= 5) {
+                throw streamErr;
+              }
             }
           }
-        } catch (streamErr) {
+
+          if (!transferFinished) {
+            throw new Error('Connexion Wi-Fi trop instable pendant le téléchargement');
+          }
+
+          const finalSize = totalExpectedBytes || received;
+          await finalizeOfflineMp4(item.id, detectedMimeType, finalSize, chunkIdx);
+
+          setDownloads(prev =>
+            prev.map(d =>
+              d.id === item.id
+                ? { ...d, progress: 100, status: 'completed', fileSize: formatBytes(finalSize) }
+                : d
+            )
+          );
+          completedTransfer = true;
+        } catch (transferErr) {
           if (controller.signal.aborted) {
-            throw streamErr;
+            throw transferErr;
           }
-          // Sauvegarder ce qui a déjà été reçu avant de reprendre en Range sur Wi-Fi !
-          await flushPendingChunk().catch(() => undefined);
-          if (wifiHop >= 5) {
-            throw streamErr;
+          if (tokenAttempt === 0 && lecteursPool.length > 0 && isTokenExpirationError(transferErr)) {
+            continue;
           }
+          throw transferErr;
         }
       }
-
-      if (!transferFinished) {
-        throw new Error('Connexion Wi-Fi trop instable pendant le téléchargement');
-      }
-
-      const finalSize = totalExpectedBytes || received;
-      await finalizeOfflineMp4(item.id, detectedMimeType, finalSize, chunkIdx);
-
-      setDownloads(prev =>
-        prev.map(d =>
-          d.id === item.id
-            ? { ...d, progress: 100, status: 'completed', fileSize: formatBytes(finalSize) }
-            : d
-        )
-      );
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return;
       setDownloads(prev =>
@@ -940,6 +991,11 @@ export default function App() {
     setDownloads(prev => togglePauseResumeDownload(prev, id, 2));
   };
 
+  const handleResumeAllFailedOrPaused = () => {
+    setDownloads(prev => resumeAllFailedOrPaused(prev, 2));
+    showToast('Reprise automatique de tous les téléchargements en cours…');
+  };
+
   const handleDeleteDownload = async (id: string) => {
     const target = downloads.find(d => d.id === id);
     const controller = activeControllersRef.current.get(id);
@@ -1094,6 +1150,7 @@ export default function App() {
             onPlayOffline={handlePlayOfflineItem}
             onTogglePauseResume={handleTogglePauseResume}
             onDeleteDownload={handleDeleteDownload}
+            onResumeAll={handleResumeAllFailedOrPaused}
           />
         )}
       </main>

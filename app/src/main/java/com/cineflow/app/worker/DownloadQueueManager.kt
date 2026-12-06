@@ -160,11 +160,30 @@ class DownloadQueueManager(private val context: Context) {
         }
     }
 
+    fun resumeAllFailedOrPaused() {
+        scope.launch {
+            runCatching {
+                val all = dao.getAllDownloadsSync()
+                val recoverable = all.filter {
+                    it.status == DownloadStatus.ERROR.name || it.status == DownloadStatus.PAUSED.name
+                }
+                recoverable.forEach { entity ->
+                    StreamFreshnessStore.clear(context, entity.id)
+                    dao.updateStatusKeepProgress(entity.id, DownloadStatus.QUEUED.name)
+                }
+                if (recoverable.isNotEmpty()) {
+                    scheduleNextIfSlotFree(forceReplace = true)
+                }
+            }
+        }
+    }
+
     fun deleteDownload(episodeKey: String) {
         scope.launch {
             runCatching { workManager.cancelUniqueWork("dl_$episodeKey") }
             runCatching { workManager.cancelUniqueWork("predetect_$episodeKey") }
             CineFlowDownloadService.clearHeadersForDownload(episodeKey)
+            StreamFreshnessStore.clear(context, episodeKey)
             runCatching {
                 DownloadService.sendRemoveDownload(
                     context, CineFlowDownloadService::class.java, episodeKey, false

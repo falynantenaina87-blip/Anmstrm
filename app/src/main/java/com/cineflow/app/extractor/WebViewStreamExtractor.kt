@@ -842,6 +842,7 @@ class WebViewStreamExtractor(private val context: Context) {
         timeoutPerServerMs: Long = 8_500L,
         maxCandidates: Int = 12,
         excludeLecteurIds: Set<String> = emptySet(),
+        preferredLecteurId: String = "",
         onAttempt: ((index: Int, total: Int, serverName: String) -> Unit)? = null
     ): StreamResult? {
         val primaryNormalized = primaryLecteur.copy(urlIframe = normalizeUrl(primaryLecteur.urlIframe))
@@ -857,17 +858,29 @@ class WebViewStreamExtractor(private val context: Context) {
 
         val sameLanguage = activeOthers.filter { it.langue == primaryNormalized.langue }
             .sortedByDescending { c ->
+                val prefBoost = if (preferredLecteurId.isNotBlank() && c.id == preferredLecteurId) 10 else 0
                 val qh = parseQualityHeight(c.qualite)
-                if (targetQuality != DownloadQuality.AUTO && qh != null && qh == targetQuality.maxHeight) 1 else 0
+                val qBoost = if (targetQuality != DownloadQuality.AUTO && qh != null && qh == targetQuality.maxHeight) 1 else 0
+                prefBoost + qBoost
             }
         val otherLanguages = activeOthers.filter { it.langue != primaryNormalized.langue }
 
         val orderedCandidates = buildList {
-            if (primaryNormalized.urlIframe.isNotBlank() && !excludeLecteurIds.contains(primaryNormalized.id)) {
+            if (preferredLecteurId.isNotBlank()) {
+                activeOthers.firstOrNull { it.id == preferredLecteurId }?.let { add(it) }
+            }
+            if (primaryNormalized.urlIframe.isNotBlank() &&
+                !excludeLecteurIds.contains(primaryNormalized.id) &&
+                none { it.urlIframe == primaryNormalized.urlIframe }
+            ) {
                 add(primaryNormalized)
             }
-            addAll(sameLanguage)
-            addAll(otherLanguages)
+            sameLanguage.forEach { cand ->
+                if (none { it.id == cand.id || it.urlIframe == cand.urlIframe }) add(cand)
+            }
+            otherLanguages.forEach { cand ->
+                if (none { it.id == cand.id || it.urlIframe == cand.urlIframe }) add(cand)
+            }
         }.take(maxCandidates)
 
         if (orderedCandidates.isEmpty()) return null
@@ -893,9 +906,9 @@ class WebViewStreamExtractor(private val context: Context) {
             }
         }
 
-        // 2. Pré-détection HTTP parallèle sur jusqu'à 12 robots simultanés
+        // 2. Pré-détection HTTP parallèle sur jusqu'à 12 robots simultanés (tolérance batch 5.5s)
         onAttempt?.invoke(1, orderedCandidates.size, orderedCandidates.first().nomServeur)
-        val parallelFastSniff = withTimeoutOrNull(3_400L) {
+        val parallelFastSniff = withTimeoutOrNull(5_500L) {
             coroutineScope {
                 val winner = CompletableDeferred<StreamResult?>()
                 val remaining = AtomicInteger(orderedCandidates.size)
@@ -920,35 +933,33 @@ class WebViewStreamExtractor(private val context: Context) {
             return parallelFastSniff
         }
 
-        // 3. Repli WebView sécurisé & résolveur Cloudflare (max 2 WebViews globales simultanées via Semaphore)
+        // 3. Repli WebView sécurisé & résolveur Cloudflare (timeout appliqué UNIQUEMENT après acquisition du slot)
         for (batch in orderedCandidates.chunked(2)) {
             onAttempt?.invoke(1, orderedCandidates.size, batch.joinToString(" / ") { it.nomServeur })
-            val batchWinner = withTimeoutOrNull(timeoutPerServerMs + 600L) {
-                coroutineScope {
-                    val winner = CompletableDeferred<StreamResult?>()
-                    val remaining = AtomicInteger(batch.size)
-                    val jobs = batch.map { candidate ->
-                        launch {
-                            val cleanUrl = normalizeUrl(candidate.urlIframe)
-                            val captured = webViewPoolSemaphore.withPermit {
-                                withTimeoutOrNull(timeoutPerServerMs) {
-                                    extractSingleServer(
-                                        lecteur = candidate.copy(urlIframe = cleanUrl),
-                                        targetQuality = targetQuality
-                                    )
-                                }
-                            }
-                            if (captured != null) {
-                                winner.complete(captured)
-                            } else if (remaining.decrementAndGet() == 0) {
-                                winner.complete(null)
+            val batchWinner = coroutineScope {
+                val winner = CompletableDeferred<StreamResult?>()
+                val remaining = AtomicInteger(batch.size)
+                val jobs = batch.map { candidate ->
+                    launch {
+                        val cleanUrl = normalizeUrl(candidate.urlIframe)
+                        val captured = webViewPoolSemaphore.withPermit {
+                            withTimeoutOrNull(timeoutPerServerMs) {
+                                extractSingleServer(
+                                    lecteur = candidate.copy(urlIframe = cleanUrl),
+                                    targetQuality = targetQuality
+                                )
                             }
                         }
+                        if (captured != null) {
+                            winner.complete(captured)
+                        } else if (remaining.decrementAndGet() == 0) {
+                            winner.complete(null)
+                        }
                     }
-                    val resolved = winner.await()
-                    jobs.forEach { it.cancel() }
-                    resolved
                 }
+                val resolved = winner.await()
+                jobs.forEach { it.cancel() }
+                resolved
             }
             if (batchWinner != null) {
                 return batchWinner

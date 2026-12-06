@@ -15,10 +15,16 @@ import {
 } from './catalogLogic';
 import {
   getNextPreDetectCandidates,
+  resumeAllFailedOrPaused,
   selectEpisodeRange,
   togglePauseResumeDownload
 } from './streamAndQueueLogic';
-import { isLikelyDecoyUrl, selectBestStreamForQuality } from './streamExtractor';
+import {
+  hasExpiringTokenUrl,
+  isLikelyDecoyUrl,
+  isStreamEntryExpired,
+  selectBestStreamForQuality
+} from './streamExtractor';
 import {
   computeWifiRetryDelayMs,
   parseHlsMasterBestVariant,
@@ -544,4 +550,64 @@ test('computeWifiRetryDelayMs scales backoff cleanly for transient WiFi drops', 
   assert.equal(computeWifiRetryDelayMs(1), 900);
   assert.equal(computeWifiRetryDelayMs(2), 1800);
   assert.equal(computeWifiRetryDelayMs(5), 8000);
+});
+
+test('hasExpiringTokenUrl and isStreamEntryExpired detect signed CDN links needing refresh', () => {
+  assert.equal(hasExpiringTokenUrl('https://cdn.example.com/v.mp4?token=abc&expires=1700000000'), true);
+  assert.equal(hasExpiringTokenUrl('https://cdn.example.com/get_video?id=123'), true);
+  assert.equal(hasExpiringTokenUrl('https://cdn.example.com/anime/ep1.mp4'), false);
+
+  const now = 1_700_000_000_000;
+  assert.equal(
+    isStreamEntryExpired(now - 90_000, 'https://cdn.example.com/v.mp4?token=abc', now),
+    false
+  );
+  assert.equal(
+    isStreamEntryExpired(now - 150_000, 'https://cdn.example.com/v.mp4?token=abc', now),
+    true
+  );
+  assert.equal(
+    isStreamEntryExpired(now - 180_000, 'https://cdn.example.com/anime/ep1.mp4', now),
+    false
+  );
+  assert.equal(
+    isStreamEntryExpired(now - 360_000, 'https://cdn.example.com/anime/ep1.mp4', now),
+    true
+  );
+});
+
+test('resumeAllFailedOrPaused requeues errored and paused downloads while clearing stale links', () => {
+  const makeItem = (
+    id: string,
+    status: DownloadItem['status'],
+    resolvedStreamUrl?: string
+  ): DownloadItem => ({
+    id,
+    workId: 'w1',
+    title: 'SPY×FAMILY',
+    posterUrl: '',
+    progress: status === 'completed' ? 100 : 12,
+    status,
+    fileSize: '',
+    downloadDate: 0,
+    preDetectStatus: resolvedStreamUrl ? 'ready' : 'idle',
+    resolvedStreamUrl
+  });
+
+  const updated = resumeAllFailedOrPaused(
+    [
+      makeItem('done', 'completed', 'https://cdn.example/done.mp4'),
+      makeItem('err1', 'error', 'https://cdn.example/old1.mp4?token=1'),
+      makeItem('err2', 'error', 'https://cdn.example/old2.mp4?token=2'),
+      makeItem('paused1', 'paused', 'https://cdn.example/old3.mp4?token=3')
+    ],
+    2
+  );
+
+  assert.equal(updated[0].status, 'completed');
+  assert.equal(updated[1].status, 'detecting');
+  assert.equal(updated[1].resolvedStreamUrl, undefined);
+  assert.equal(updated[2].status, 'detecting');
+  assert.equal(updated[3].status, 'queued');
+  assert.equal(updated[3].preDetectStatus, 'idle');
 });

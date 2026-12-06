@@ -94,15 +94,48 @@ export function togglePauseResumeDownload(
       };
     }
     if (item.status === 'paused' || item.status === 'error') {
-      const hasReadyStream = item.preDetectStatus === 'ready' && Boolean(item.resolvedStreamUrl);
+      const hasReadyStream =
+        item.status === 'paused' &&
+        item.preDetectStatus === 'ready' &&
+        Boolean(item.resolvedStreamUrl);
       const nextActiveStatus = hasReadyStream ? ('downloading' as const) : ('detecting' as const);
       return {
         ...item,
         statusMessage: undefined,
+        preDetectStatus: item.status === 'error' ? ('idle' as const) : item.preDetectStatus,
+        resolvedStreamUrl: item.status === 'error' ? undefined : item.resolvedStreamUrl,
+        preDetectedAt: item.status === 'error' ? undefined : item.preDetectedAt,
         status: activeCount < maxConcurrent ? nextActiveStatus : ('queued' as const)
       };
     }
     return item;
+  });
+}
+
+export function resumeAllFailedOrPaused(
+  items: DownloadItem[],
+  maxConcurrent: number = 2
+): DownloadItem[] {
+  let activeCount = items.filter(
+    i => i.status === 'downloading' || i.status === 'detecting'
+  ).length;
+
+  return items.map(item => {
+    if (item.status !== 'error' && item.status !== 'paused') {
+      return item;
+    }
+    const nextStatus = activeCount < maxConcurrent ? ('detecting' as const) : ('queued' as const);
+    if (nextStatus === 'detecting') {
+      activeCount++;
+    }
+    return {
+      ...item,
+      status: nextStatus,
+      statusMessage: undefined,
+      preDetectStatus: 'idle' as const,
+      preDetectedAt: undefined,
+      resolvedStreamUrl: undefined
+    };
   });
 }
 

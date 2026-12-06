@@ -567,7 +567,8 @@ private fun AnimstreamApp() {
                                     },
                                     onPause = { downloadQueueManager.pauseDownload(it) },
                                     onResume = { downloadQueueManager.resumeDownload(it) },
-                                    onDelete = { downloadQueueManager.deleteDownload(it) }
+                                    onDelete = { downloadQueueManager.deleteDownload(it) },
+                                    onResumeAll = { downloadQueueManager.resumeAllFailedOrPaused() }
                                 )
                             } else {
                                 CatalogHomeContent(

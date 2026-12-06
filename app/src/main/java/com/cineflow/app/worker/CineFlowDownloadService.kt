@@ -109,6 +109,80 @@ object CloudflareSessionStore {
     }
 }
 
+/**
+ * Suit l'âge des liens pré-détectés et le serveur gagnant par épisode sans modifier le schéma Room.
+ * Permet de rafraîchir automatiquement tout lien expiré (token/expires/403) en moins d'une seconde.
+ */
+object StreamFreshnessStore {
+    private const val PREFS_NAME = "animstream_stream_freshness"
+    private val memTimestamps = ConcurrentHashMap<String, Long>()
+    private val memLecteurIds = ConcurrentHashMap<String, String>()
+
+    fun hasExpiringTokenUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("token=") ||
+            lower.contains("expires=") ||
+            lower.contains("expiry=") ||
+            lower.contains("md5=") ||
+            lower.contains("sig=") ||
+            lower.contains("hash=") ||
+            lower.contains("e=") ||
+            lower.contains("st=") ||
+            lower.contains("get_video")
+    }
+
+    fun recordExtraction(context: Context, episodeKey: String, lecteurId: String) {
+        if (episodeKey.isBlank()) return
+        val now = System.currentTimeMillis()
+        memTimestamps[episodeKey] = now
+        if (lecteurId.isNotBlank()) memLecteurIds[episodeKey] = lecteurId
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong("ts_$episodeKey", now)
+                .apply {
+                    if (lecteurId.isNotBlank()) putString("lec_$episodeKey", lecteurId)
+                }
+                .apply()
+        }
+    }
+
+    fun isLikelyExpired(context: Context, episodeKey: String, streamUrl: String): Boolean {
+        if (episodeKey.isBlank() || streamUrl.isBlank()) return true
+        val ts = memTimestamps[episodeKey] ?: runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getLong("ts_$episodeKey", 0L)
+        }.getOrDefault(0L)
+        if (ts <= 0L) return hasExpiringTokenUrl(streamUrl)
+        val ageMs = System.currentTimeMillis() - ts
+        val maxFreshMs = if (hasExpiringTokenUrl(streamUrl)) 120_000L else 300_000L
+        return ageMs > maxFreshMs
+    }
+
+    fun getPreferredLecteurId(context: Context, episodeKey: String): String {
+        if (episodeKey.isBlank()) return ""
+        memLecteurIds[episodeKey]?.let { return it }
+        return runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString("lec_$episodeKey", "")
+                .orEmpty()
+        }.getOrDefault("")
+    }
+
+    fun clear(context: Context, episodeKey: String) {
+        if (episodeKey.isBlank()) return
+        memTimestamps.remove(episodeKey)
+        memLecteurIds.remove(episodeKey)
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove("ts_$episodeKey")
+                .remove("lec_$episodeKey")
+                .apply()
+        }
+    }
+}
+
 @OptIn(UnstableApi::class)
 class CineFlowDownloadService : DownloadService(
     FOREGROUND_NOTIFICATION_ID,

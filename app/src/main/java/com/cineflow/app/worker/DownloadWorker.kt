@@ -289,16 +289,21 @@ class DownloadWorker(
 
             val failedLecteurIds = mutableSetOf<String>()
             val manager = CineFlowDownloadService.getDownloadManager(applicationContext)
-            val maxStreamAttempts = 2
+            val maxStreamAttempts = 3
+            var sameServerRefreshedOnce = false
 
             for (streamAttempt in 1..maxStreamAttempts) {
                 if (isStopped) return Result.success()
 
                 dao.updateProgress(episodeKey, DownloadStatus.DETECTING.name, preservedProgress)
                 var resolvedStream: StreamResult? = null
+                val preferredLecteurId = StreamFreshnessStore.getPreferredLecteurId(applicationContext, episodeKey)
+
+                val preDetectedFresh = entity.streamUrl.isNotBlank() &&
+                    !StreamFreshnessStore.isLikelyExpired(applicationContext, episodeKey, entity.streamUrl)
 
                 if (streamAttempt == 1 &&
-                    entity.streamUrl.isNotBlank() &&
+                    preDetectedFresh &&
                     isStreamUrlStillReachable(
                         url = entity.streamUrl,
                         referer = entity.referer,
@@ -307,13 +312,14 @@ class DownloadWorker(
                         cookie = entity.cookie
                     )
                 ) {
+                    val matchedLecteur = allLecteurs.firstOrNull { it.id == preferredLecteurId } ?: primaryLecteur
                     resolvedStream = StreamResult(
                         streamUrl = entity.streamUrl,
                         referer = entity.referer,
                         userAgent = entity.userAgent,
                         origin = entity.origin,
                         cookie = entity.cookie,
-                        usedLecteur = primaryLecteur
+                        usedLecteur = matchedLecteur
                     )
                 }
 
@@ -322,9 +328,10 @@ class DownloadWorker(
                         episode = pseudoEpisode,
                         primaryLecteur = primaryLecteur,
                         targetQuality = targetQuality,
-                        timeoutPerServerMs = 8_500L,
+                        timeoutPerServerMs = 9_000L,
                         maxCandidates = 12,
                         excludeLecteurIds = failedLecteurIds,
+                        preferredLecteurId = preferredLecteurId,
                         onAttempt = { idx, total, serverName ->
                             safeSetForegroundAsync(
                                 entity.title,
@@ -335,7 +342,7 @@ class DownloadWorker(
                 }
 
                 val extracted = resolvedStream ?: run {
-                    if (runAttemptCount < 1 && streamAttempt == 1) {
+                    if (runAttemptCount < 2) {
                         dao.updateStatusKeepProgress(episodeKey, DownloadStatus.QUEUED.name)
                         return Result.retry()
                     }
@@ -348,6 +355,8 @@ class DownloadWorker(
                     DownloadQueueManager.schedulePendingWork(applicationContext)
                     return Result.failure()
                 }
+
+                StreamFreshnessStore.recordExtraction(applicationContext, episodeKey, extracted.usedLecteur.id)
 
                 val cleanStreamUrl = extracted.streamUrl.trim()
                 if (!cleanStreamUrl.startsWith("http://", ignoreCase = true) &&
@@ -450,6 +459,7 @@ class DownloadWorker(
                     when (snap.state) {
                         Download.STATE_COMPLETED -> {
                             CineFlowDownloadService.clearHeadersForDownload(episodeKey)
+                            StreamFreshnessStore.clear(applicationContext, episodeKey)
                             dao.updateProgressAndSize(
                                 id = episodeKey,
                                 status = DownloadStatus.COMPLETED.name,
@@ -460,15 +470,19 @@ class DownloadWorker(
                             return Result.success()
                         }
                         Download.STATE_FAILED -> {
-                            val canRetryAnotherServer = snap.bytesDownloaded == 0L &&
-                                streamAttempt < maxStreamAttempts &&
-                                allLecteurs.any { !failedLecteurIds.contains(it.id) && it.id != extracted.usedLecteur.id }
-
-                            if (canRetryAnotherServer) {
-                                failedLecteurIds.add(extracted.usedLecteur.id)
+                            // Si le lien a expiré en plein téléchargement ou au démarrage, rafraîchir automatiquement
+                            val canRefreshOrFailover = streamAttempt < maxStreamAttempts
+                            if (canRefreshOrFailover) {
+                                if (snap.bytesDownloaded > 0L && !sameServerRefreshedOnce) {
+                                    // Rafraîchir d'abord le même serveur gagnant (nouveau token)
+                                    sameServerRefreshedOnce = true
+                                } else {
+                                    failedLecteurIds.add(extracted.usedLecteur.id)
+                                }
                                 runCatching<Unit> {
                                     withContext(Dispatchers.Main) { manager.removeDownload(episodeKey) }
                                 }
+                                delay(400L)
                                 shouldFailover = true
                                 break
                             }
@@ -478,7 +492,7 @@ class DownloadWorker(
                                 id = episodeKey,
                                 status = DownloadStatus.ERROR.name,
                                 progress = lastReportedPct,
-                                errorMessage = "Échec du transfert vidéo (code ${snap.failureReason})"
+                                errorMessage = "Lien expiré ou transfert interrompu (code ${snap.failureReason})"
                             )
                             DownloadQueueManager.schedulePendingWork(applicationContext)
                             return Result.failure()
@@ -669,6 +683,7 @@ class StreamPreDetectWorker(
             ) ?: qualityInfo.bestStream
 
             if (extracted != null && extracted.streamUrl.startsWith("http", ignoreCase = true)) {
+                StreamFreshnessStore.recordExtraction(applicationContext, episodeKey, extracted.usedLecteur.id)
                 val mergedQualities = (qualityInfo.qualities + extracted.detectedQualities)
                     .distinct()
                     .joinToString(",")

@@ -1,23 +1,26 @@
 import React from 'react';
 import { DownloadItem } from '../types';
-import { Download, Play, Pause, Trash2, CheckCircle2, Clock, Loader2 } from 'lucide-react';
+import { Download, Play, Pause, Trash2, CheckCircle2, Clock, Loader2, RotateCcw } from 'lucide-react';
 
 interface DownloadsViewProps {
   downloads: DownloadItem[];
   onPlayOffline: (item: DownloadItem) => void;
   onTogglePauseResume: (id: string) => void;
   onDeleteDownload: (id: string) => void;
+  onResumeAll?: () => void;
 }
 
 export const DownloadsView: React.FC<DownloadsViewProps> = ({
   downloads,
   onPlayOffline,
   onTogglePauseResume,
-  onDeleteDownload
+  onDeleteDownload,
+  onResumeAll
 }) => {
   const completedCount = downloads.filter(d => d.status === 'completed').length;
   const activeCount = downloads.filter(d => d.status === 'downloading' || d.status === 'detecting').length;
   const queuedCount = downloads.filter(d => d.status === 'queued').length;
+  const recoverableCount = downloads.filter(d => d.status === 'error' || d.status === 'paused').length;
 
   const progressRatio = downloads.length > 0
     ? Math.round((completedCount / downloads.length) * 100)
@@ -59,9 +62,21 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
       </div>
 
       <div>
-        <h3 className="font-display text-xl font-bold text-white mb-5">
-          Épisodes enregistrés
-        </h3>
+        <div className="flex items-center justify-between gap-4 mb-5 flex-wrap">
+          <h3 className="font-display text-xl font-bold text-white">
+            Épisodes enregistrés
+          </h3>
+          {onResumeAll && recoverableCount > 0 && (
+            <button
+              type="button"
+              onClick={onResumeAll}
+              className="bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Tout reprendre ({recoverableCount})</span>
+            </button>
+          )}
+        </div>
 
         {downloads.length === 0 ? (
           <div className="text-center py-20 bg-[#11131B] rounded-3xl border border-white/[0.06]">

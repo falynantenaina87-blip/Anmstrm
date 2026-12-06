@@ -29,26 +29,56 @@ fun DownloadsScreen(
     onPlayOffline: (DownloadedEpisodeEntity) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
-    onDelete: (String) -> Unit
+    onDelete: (String) -> Unit,
+    onResumeAll: () -> Unit = {}
 ) {
+    val recoverableCount = downloads.count {
+        it.status == DownloadStatus.ERROR.name || it.status == DownloadStatus.PAUSED.name
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF08090C))
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        Text(
-            text = "Téléchargements & Hors-ligne",
-            color = Color.White,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Black
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = "${downloads.count { it.status == DownloadStatus.COMPLETED.name }} épisode(s) disponible(s) sans connexion",
-            color = Color(0xFFA1A1AA),
-            fontSize = 13.sp
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Téléchargements & Hors-ligne",
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "${downloads.count { it.status == DownloadStatus.COMPLETED.name }} épisode(s) disponible(s) sans connexion",
+                    color = Color(0xFFA1A1AA),
+                    fontSize = 13.sp
+                )
+            }
+
+            if (recoverableCount > 0) {
+                OutlinedButton(
+                    onClick = onResumeAll,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = Color(0xFFF43F5E),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Tout reprendre", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
 
         Spacer(modifier = Modifier.height(16.dp))
 

@@ -157,6 +157,7 @@ export interface DownloadItem {
   lecteurs?: MergedLecteur[];
   detectedQualities?: DownloadQuality[];
   preDetectStatus?: PreDetectionStatus;
+  preDetectedAt?: number;
   resolvedStreamUrl?: string;
   resolvedServerName?: string;
   resolvedLanguage?: LanguageCode;
