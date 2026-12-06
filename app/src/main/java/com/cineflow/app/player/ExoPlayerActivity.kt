@@ -60,8 +60,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.dash.DashMediaSource
-import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
@@ -76,6 +75,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
+import java.io.File
 
 @OptIn(UnstableApi::class)
 class ExoPlayerActivity : ComponentActivity() {
@@ -119,7 +119,19 @@ class ExoPlayerActivity : ComponentActivity() {
             val cookie = intent?.getStringExtra("EXTRA_COOKIE").orEmpty()
             hasNextEpisode = intent?.getBooleanExtra("EXTRA_HAS_NEXT", false) ?: false
             isOffline = intent?.getBooleanExtra("EXTRA_IS_OFFLINE", false) ?: false
-            startInWebMode = (intent?.getBooleanExtra("EXTRA_USE_WEB_PLAYER", false) ?: false) || videoUrl.isBlank()
+
+            val offlineDownload = if (isOffline && currentEpisodeKey.isNotBlank()) {
+                runCatching { CineFlowDownloadService.getExistingDownload(this, currentEpisodeKey) }.getOrNull()
+            } else {
+                null
+            }
+            val effectiveOfflineUrl = offlineDownload?.request?.uri?.toString()?.takeIf { it.isNotBlank() } ?: videoUrl
+
+            startInWebMode = if (isOffline) {
+                false
+            } else {
+                (intent?.getBooleanExtra("EXTRA_USE_WEB_PLAYER", false) ?: false) || videoUrl.isBlank()
+            }
             activeServerId = intent?.getStringExtra("EXTRA_ACTIVE_SERVER_ID").orEmpty()
             val serversJson = intent?.getStringExtra("EXTRA_SERVERS_JSON").orEmpty()
             availableServers = runCatching {
@@ -127,7 +139,7 @@ class ExoPlayerActivity : ComponentActivity() {
                 else emptyList()
             }.getOrDefault(emptyList())
 
-            if (!startInWebMode && videoUrl.isNotBlank()) {
+            if (!startInWebMode && (effectiveOfflineUrl.isNotBlank() || offlineDownload != null)) {
                 val dao = runCatching {
                     AppDatabase.getDatabase(applicationContext).playbackProgressDao()
                 }.getOrNull()
@@ -139,12 +151,14 @@ class ExoPlayerActivity : ComponentActivity() {
                 if (selector != null) {
                     player = runCatching {
                         buildExoPlayer(
-                            url = videoUrl,
+                            url = effectiveOfflineUrl,
                             referer = referer,
                             userAgent = userAgent,
                             origin = origin,
                             cookie = cookie,
                             isOffline = isOffline,
+                            episodeKey = currentEpisodeKey,
+                            offlineDownload = offlineDownload,
                             selector = selector
                         )
                     }.getOrNull()
@@ -209,7 +223,7 @@ class ExoPlayerActivity : ComponentActivity() {
                         title = title,
                         player = player,
                         initialIframeUrl = iframeUrl,
-                        initialWebMode = startInWebMode || player == null,
+                        initialWebMode = startInWebMode || (!isOffline && player == null),
                         isOffline = isOffline,
                         trackSelector = trackSelector,
                         hasNextEpisode = hasNextEpisode,
@@ -265,6 +279,8 @@ class ExoPlayerActivity : ComponentActivity() {
         origin: String,
         cookie: String,
         isOffline: Boolean,
+        episodeKey: String,
+        offlineDownload: Download?,
         selector: DefaultTrackSelector
     ): ExoPlayer {
         val headers = buildMap {
@@ -283,33 +299,64 @@ class ExoPlayerActivity : ComponentActivity() {
         val upstreamFactory = DefaultDataSource.Factory(this, httpFactory)
 
         val dataSourceFactory = if (isOffline) {
+            val resilientUpstream = DefaultDataSource.Factory(
+                this,
+                CineFlowDownloadService.buildResilientDataSourceFactory(this)
+            )
             CacheDataSource.Factory()
                 .setCache(CineFlowDownloadService.getDownloadCache(this))
-                .setUpstreamDataSourceFactory(upstreamFactory)
+                .setUpstreamDataSourceFactory(resilientUpstream)
                 .setCacheWriteDataSinkFactory(null)
         } else {
             upstreamFactory
         }
 
-        val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(url))
-        when {
-            url.contains(".m3u8", ignoreCase = true) -> mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
-            url.contains(".mpd", ignoreCase = true) -> mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+        val mediaItem: MediaItem = if (isOffline && offlineDownload != null) {
+            val baseItem = offlineDownload.request.toMediaItem()
+            val reqUri = offlineDownload.request.uri.toString()
+            val existingMime = baseItem.localConfiguration?.mimeType
+            val inferredMime = when {
+                existingMime != null -> existingMime
+                reqUri.contains(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+                reqUri.contains(".mpd", ignoreCase = true) -> MimeTypes.APPLICATION_MPD
+                else -> null
+            }
+            val needsCustomKey = baseItem.localConfiguration?.customCacheKey == null &&
+                inferredMime != MimeTypes.APPLICATION_M3U8 &&
+                inferredMime != MimeTypes.APPLICATION_MPD &&
+                episodeKey.isNotBlank()
+
+            if (inferredMime != existingMime || needsCustomKey) {
+                baseItem.buildUpon().apply {
+                    if (inferredMime != null) setMimeType(inferredMime)
+                    if (needsCustomKey) setCustomCacheKey(episodeKey)
+                }.build()
+            } else {
+                baseItem
+            }
+        } else {
+            val resolvedUri = if (isOffline && url.isNotBlank() && !url.startsWith("http", ignoreCase = true) && !url.startsWith("file://", ignoreCase = true)) {
+                val localFile = File(url)
+                if (localFile.exists()) Uri.fromFile(localFile) else Uri.parse(url)
+            } else {
+                Uri.parse(url)
+            }
+            val mediaItemBuilder = MediaItem.Builder().setUri(resolvedUri)
+            when {
+                url.contains(".m3u8", ignoreCase = true) -> mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                url.contains(".mpd", ignoreCase = true) -> mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+                isOffline && episodeKey.isNotBlank() && !resolvedUri.scheme.equals("file", ignoreCase = true) ->
+                    mediaItemBuilder.setCustomCacheKey(episodeKey)
+            }
+            mediaItemBuilder.build()
         }
-        val mediaItem = mediaItemBuilder.build()
 
         return ExoPlayer.Builder(this)
             .setTrackSelector(selector)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
             .apply {
-                when {
-                    url.contains(".m3u8", ignoreCase = true) ->
-                        setMediaSource(HlsMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem))
-                    url.contains(".mpd", ignoreCase = true) ->
-                        setMediaSource(DashMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem))
-                    else -> setMediaItem(mediaItem)
-                }
+                setMediaItem(mediaItem)
                 prepare()
                 playWhenReady = true
             }
@@ -368,7 +415,7 @@ private fun NativePlayerOverlayScreen(
     var currentIframeUrl by remember { mutableStateOf(initialIframeUrl) }
     var currentServerId by remember { mutableStateOf(initialServerId) }
     var reloadNonce by remember { mutableIntStateOf(0) }
-    var useWebMode by remember { mutableStateOf(initialWebMode || player == null) }
+    var useWebMode by remember { mutableStateOf(initialWebMode) }
     var playerErrorText by remember { mutableStateOf<String?>(null) }
     var isBuffering by remember { mutableStateOf(false) }
     var isWebLoading by remember { mutableStateOf(false) }
@@ -398,7 +445,11 @@ private fun NativePlayerOverlayScreen(
                     player.pause()
                     useWebMode = true
                 } else {
-                    playerErrorText = error.localizedMessage ?: "Erreur de lecture du flux vidéo."
+                    playerErrorText = if (isOffline) {
+                        "Vidéo hors-ligne introuvable ou incomplète dans le cache (${error.errorCodeName}). Essayez de retélécharger cet épisode."
+                    } else {
+                        error.localizedMessage ?: "Erreur de lecture du flux vidéo."
+                    }
                 }
             }
         }
@@ -419,7 +470,7 @@ private fun NativePlayerOverlayScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        if (useWebMode && currentIframeUrl.isNotBlank()) {
+        if (useWebMode && currentIframeUrl.isNotBlank() && !isOffline) {
             LockedVideoWebPlayer(
                 url = currentIframeUrl,
                 reloadKey = reloadNonce,
@@ -452,7 +503,7 @@ private fun NativePlayerOverlayScreen(
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (currentIframeUrl.isNotBlank()) {
+                        if (currentIframeUrl.isNotBlank() && !isOffline) {
                             Button(
                                 onClick = {
                                     playerErrorText = null
@@ -483,7 +534,11 @@ private fun NativePlayerOverlayScreen(
         } else {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Aucune source vidéo disponible.", color = Color.White, fontSize = 14.sp)
+                    Text(
+                        text = if (isOffline) "Vidéo hors-ligne introuvable dans le cache local." else "Aucune source vidéo disponible.",
+                        color = Color.White,
+                        fontSize = 14.sp
+                    )
                     Spacer(Modifier.height(12.dp))
                     OutlinedButton(onClick = onBack) {
                         Text("Retour", color = Color.White)
@@ -504,7 +559,7 @@ private fun NativePlayerOverlayScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(0.85f)) {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour", tint = Color.White)
                     }
@@ -520,10 +575,10 @@ private fun NativePlayerOverlayScreen(
 
                 Row(
                     modifier = Modifier
-                        .weight(1f, fill = false)
+                        .weight(1.45f, fill = false)
                         .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     AssistChip(
                         onClick = {
