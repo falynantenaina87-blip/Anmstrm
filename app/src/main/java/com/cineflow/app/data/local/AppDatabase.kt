@@ -37,7 +37,9 @@ data class DownloadedEpisodeEntity(
     val progress: Int = 0,
     val status: String = DownloadStatus.QUEUED.name,
     val errorMessage: String = "",
-    val downloadDate: Long = System.currentTimeMillis()
+    val downloadDate: Long = System.currentTimeMillis(),
+    val preDetectStatus: String = "IDLE",
+    val detectedQualities: String = ""
 )
 
 @Entity(tableName = "playback_progress")
@@ -205,6 +207,21 @@ interface DownloadDao {
     @Query("UPDATE downloaded_episodes SET status = :status WHERE id = :id")
     suspend fun updateStatus(id: String, status: String)
 
+    @Query("UPDATE downloaded_episodes SET preDetectStatus = :preDetectStatus WHERE id = :id")
+    suspend fun updatePreDetectStatus(id: String, preDetectStatus: String)
+
+    @Query("UPDATE downloaded_episodes SET preDetectStatus = :preDetectStatus, detectedQualities = :detectedQualities, streamUrl = :streamUrl, referer = :referer, userAgent = :userAgent, origin = :origin, cookie = :cookie WHERE id = :id")
+    suspend fun updatePreDetectionResult(
+        id: String,
+        preDetectStatus: String,
+        detectedQualities: String,
+        streamUrl: String,
+        referer: String,
+        userAgent: String,
+        origin: String,
+        cookie: String
+    )
+
     @Query("DELETE FROM downloaded_episodes WHERE id = :id")
     suspend fun deleteDownload(id: String)
 }
@@ -225,7 +242,7 @@ interface PlaybackProgressDao {
         CachedWorkEntity::class,
         CachedEpisodeEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

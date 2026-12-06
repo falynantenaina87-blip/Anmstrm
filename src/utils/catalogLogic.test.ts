@@ -13,7 +13,12 @@ import {
   mergeLecteursIntoEpisode,
   mergeGroupedWorks
 } from './catalogLogic';
-import { RawFilmRow, RawLecteurRow, MergedLecteur } from '../types';
+import {
+  getNextPreDetectCandidates,
+  selectEpisodeRange,
+  togglePauseResumeDownload
+} from './streamAndQueueLogic';
+import { DownloadItem, GroupedEpisode, RawFilmRow, RawLecteurRow, MergedLecteur } from '../types';
 
 test('normalizeLanguage maps variants to canonical codes', () => {
   assert.equal(normalizeLanguage('vf'), 'VF');
@@ -302,3 +307,79 @@ test('groupSupabaseCatalog aligns 100% with exact PostgreSQL films & lecteurs JS
   assert.equal(lecs[4].statut, 'mort');
 });
 
+test('getNextPreDetectCandidates returns next 2 queued episodes needing pre-detection', () => {
+  const makeItem = (id: string, status: DownloadItem['status'], preDetectStatus?: DownloadItem['preDetectStatus']): DownloadItem => ({
+    id,
+    workId: 'w1',
+    title: 'Solo Leveling',
+    posterUrl: '',
+    progress: 0,
+    status,
+    fileSize: '',
+    downloadDate: 0,
+    preDetectStatus
+  });
+
+  const items: DownloadItem[] = [
+    makeItem('ep1', 'downloading'),
+    makeItem('ep2', 'downloading'),
+    makeItem('ep3', 'queued', 'ready'),
+    makeItem('ep4', 'queued', 'idle'),
+    makeItem('ep5', 'queued', 'idle')
+  ];
+
+  // Window is ep3 (ready) and ep4 (idle) -> only ep4 needs triggering; ep5 waits until ep3 starts
+  const candidates = getNextPreDetectCandidates(items, 2);
+  assert.deepEqual(candidates.map(c => c.id), ['ep4']);
+
+  // When ep3 moves to downloading, ep4 & ep5 enter the 2-ahead window
+  const shifted: DownloadItem[] = [
+    makeItem('ep1', 'completed'),
+    makeItem('ep2', 'downloading'),
+    makeItem('ep3', 'downloading', 'ready'),
+    makeItem('ep4', 'queued', 'idle'),
+    makeItem('ep5', 'queued', undefined),
+    makeItem('ep6', 'queued', undefined)
+  ];
+  assert.deepEqual(
+    getNextPreDetectCandidates(shifted, 2).map(c => c.id),
+    ['ep4', 'ep5']
+  );
+});
+
+test('selectEpisodeRange picks continuous inclusive range and skips excluded keys', () => {
+  const makeEp = (num: number): GroupedEpisode => ({
+    key: `ep-${num}`,
+    titre_serie: 'Solo Leveling',
+    saison: 1,
+    episode: num,
+    cle_tri: String(num),
+    episode_title: `Episode ${num}`,
+    synopsis: '',
+    duration: '24 min',
+    languages: ['VF'],
+    lecteurs: [],
+    sourceFilmIds: [String(num)]
+  });
+
+  const eps = [makeEp(5), makeEp(2), makeEp(1), makeEp(4), makeEp(3)];
+  const chosen = selectEpisodeRange(eps, 4, 2, new Set(['ep-3']));
+  assert.deepEqual(chosen.map(e => e.episode), [2, 4]);
+});
+
+test('togglePauseResumeDownload resumes pre-detected item directly to downloading', () => {
+  const pausedReady: DownloadItem = {
+    id: 'ep-ready',
+    workId: 'w1',
+    title: 'Frieren',
+    posterUrl: '',
+    progress: 0,
+    status: 'paused',
+    fileSize: '',
+    downloadDate: 0,
+    preDetectStatus: 'ready',
+    resolvedStreamUrl: 'https://cdn.example/video.mp4'
+  };
+  const resumed = togglePauseResumeDownload([pausedReady], 'ep-ready', 2);
+  assert.equal(resumed[0].status, 'downloading');
+});

@@ -110,9 +110,13 @@ private fun DownloadItemCard(
     val isCompleted = item.status == DownloadStatus.COMPLETED.name
     val isDetecting = item.status == DownloadStatus.DETECTING.name
     val isDownloading = item.status == DownloadStatus.DOWNLOADING.name
+    val isQueued = item.status == DownloadStatus.QUEUED.name
+    val isPreDetecting = isQueued && item.preDetectStatus == "DETECTING"
+    val isPreReady = isQueued && item.preDetectStatus == "READY"
     val isPaused = item.status == DownloadStatus.PAUSED.name
     val isError = item.status == DownloadStatus.ERROR.name
-    val isWaitingBytes = isDetecting || (isDownloading && item.progress <= 0)
+    val isWaitingBytes = isDetecting || isPreDetecting || (isDownloading && item.progress <= 0)
+    val detectedList = item.detectedQualities.split(",").map { it.trim() }.filter { it.isNotBlank() }
 
     Surface(
         color = Color(0xFF11131B),
@@ -163,9 +167,11 @@ private fun DownloadItemCard(
                     val sizeSuffix = item.fileSize.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
                     val statusLabel = when {
                         isCompleted -> "Prêt hors-ligne • ${item.language} • $qualityTag$sizeSuffix"
-                        isDetecting -> "Détection du flux vidéo… (0%) • ${item.language} • $qualityTag"
+                        isDetecting -> "Détection multi-robots… (0%) • ${item.language} • $qualityTag"
                         isDownloading && item.progress <= 0 -> "Connexion au flux (0%) • ${item.language} • $qualityTag$sizeSuffix"
                         isDownloading -> "Téléchargement ${item.progress}% • ${item.language} • $qualityTag$sizeSuffix"
+                        isPreDetecting -> "Pré-détection du flux… (0%) • ${item.language} • $qualityTag"
+                        isPreReady -> "En attente · Flux prêt • ${item.language} • $qualityTag"
                         isPaused -> "En pause (${item.progress}%) • $qualityTag$sizeSuffix"
                         isError -> item.errorMessage.ifBlank { "Échec • Appuyez sur Reprendre" }
                         else -> "En file d'attente (0%) • ${item.language} • $qualityTag"
@@ -173,7 +179,8 @@ private fun DownloadItemCard(
                     val statusColor = when {
                         isCompleted -> Color(0xFF34D399)
                         isError -> Color(0xFFF87171)
-                        isPaused || isDetecting -> Color(0xFFFBBF24)
+                        isPreReady -> Color(0xFF38BDF8)
+                        isPaused || isDetecting || isPreDetecting -> Color(0xFFFBBF24)
                         else -> Color(0xFFE4E4E7)
                     }
                     Row(
@@ -193,6 +200,25 @@ private fun DownloadItemCard(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
+                    }
+                    if (detectedList.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            detectedList.forEach { q ->
+                                Surface(
+                                    color = Color(0xFF181B26),
+                                    shape = RoundedCornerShape(4.dp)
+                                ) {
+                                    Text(
+                                        text = q,
+                                        color = Color(0xFFE4E4E7),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -1,18 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { GroupedWork, GroupedEpisode, DownloadQuality } from '../types';
-import { DownloadQualityModal } from './DownloadQualityModal';
-import { X, Play, Download, CheckCircle2, Layers } from 'lucide-react';
+import { GroupedWork, GroupedEpisode, DownloadQuality, EpisodeQualityState, LanguageCode } from '../types';
+import { DownloadSelectionModal } from './DownloadSelectionModal';
+import { probeEpisodesQualitiesPool } from '../utils/streamExtractor';
+import { X, Play, Download, CheckCircle2, Layers, Loader2 } from 'lucide-react';
 
 interface DetailModalProps {
   work: GroupedWork;
   onClose: () => void;
   onSelectEpisode: (episode: GroupedEpisode, seasonEpisodes: GroupedEpisode[]) => void;
   onLoadSeasonLecteurs?: (work: GroupedWork, season: number, seasonEpisodes: GroupedEpisode[]) => void;
+  onHydrateEpisodeLecteurs?: (workId: string, episode: GroupedEpisode) => Promise<GroupedEpisode>;
   onDownloadSeasonBatch: (
     work: GroupedWork,
     season: number,
     episodes: GroupedEpisode[],
-    languageFilter?: null,
+    languageFilter?: LanguageCode | null,
     quality?: DownloadQuality
   ) => void;
   downloadedKeys: string[];
@@ -25,16 +27,19 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   onClose,
   onSelectEpisode,
   onLoadSeasonLecteurs,
+  onHydrateEpisodeLecteurs,
   onDownloadSeasonBatch,
   downloadedKeys
 }) => {
   const [selectedSeason, setSelectedSeason] = useState<number>(work.seasons[0] || 1);
   const [episodePage, setEpisodePage] = useState<number>(0);
-  const [showBatchQualityModal, setShowBatchQualityModal] = useState(false);
+  const [showSelectionModal, setShowSelectionModal] = useState(false);
+  const [episodeQualityMap, setEpisodeQualityMap] = useState<Record<string, EpisodeQualityState>>({});
 
   useEffect(() => {
     setSelectedSeason(work.seasons[0] || 1);
     setEpisodePage(0);
+    setEpisodeQualityMap({});
   }, [work.id, work.seasons]);
 
   useEffect(() => {
@@ -56,6 +61,31 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       onLoadSeasonLecteurs(work, selectedSeason, unloaded);
     }
   }, [work.id, selectedSeason, safePage, visibleEpisodes.length]);
+
+  useEffect(() => {
+    if (visibleEpisodes.length === 0) return;
+    const controller = new AbortController();
+    const toProbe = visibleEpisodes.filter(ep => {
+      const existing = episodeQualityMap[ep.key];
+      const hasSources = ep.lecteurs.length > 0 || ep.sourceFilmIds.length > 0;
+      return hasSources && (!existing || existing.status === 'idle');
+    });
+
+    if (toProbe.length > 0) {
+      void probeEpisodesQualitiesPool(toProbe, {
+        concurrency: 4,
+        signal: controller.signal,
+        hydrateLecteurs: onHydrateEpisodeLecteurs
+          ? ep => onHydrateEpisodeLecteurs(work.id, ep)
+          : undefined,
+        onEpisodeUpdate: (epKey, state) => {
+          setEpisodeQualityMap(prev => ({ ...prev, [epKey]: state }));
+        }
+      });
+    }
+
+    return () => controller.abort();
+  }, [work.id, selectedSeason, safePage, visibleEpisodes.map(e => `${e.key}:${e.lecteurs.length}`).join(',')]);
 
   const allSeasonDownloaded =
     seasonEpisodes.length > 0 && seasonEpisodes.every(ep => downloadedKeys.includes(ep.key));
@@ -139,7 +169,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             </div>
           )}
 
-          {/* Season Selector & Batch Download */}
+          {/* Season Selector & Episode Range Download */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h3 className="font-display text-sm font-semibold text-zinc-300 flex items-center gap-2">
@@ -150,10 +180,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 </span>
               </h3>
 
-              {seasonEpisodes.length > 1 && (
+              {seasonEpisodes.length >= 1 && (
                 <button
                   type="button"
-                  onClick={() => setShowBatchQualityModal(true)}
+                  onClick={() => setShowSelectionModal(true)}
                   disabled={allSeasonDownloaded}
                   className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     allSeasonDownloaded
@@ -169,7 +199,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   ) : (
                     <>
                       <Download className="w-4 h-4 text-rose-400" />
-                      <span>Télécharger la saison ({seasonEpisodes.length})</span>
+                      <span>
+                        {seasonEpisodes.length > 1
+                          ? `Télécharger des épisodes (${seasonEpisodes.length})`
+                          : 'Télécharger l’épisode'}
+                      </span>
                     </>
                   )}
                 </button>
@@ -219,11 +253,16 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             </div>
           )}
 
-          {/* Episodes List */}
+          {/* Episodes List with Live Quality Badges / Detecting Spinner */}
           <div className="divide-y divide-white/[0.06] bg-[#0C0E14] border border-white/[0.07] rounded-2xl overflow-hidden">
             {visibleEpisodes.map(ep => {
               const isDownloaded = downloadedKeys.includes(ep.key);
               const activeCount = ep.lecteurs.filter(l => l.statut === 'actif').length;
+              const qState = episodeQualityMap[ep.key];
+              const isDetectingQualities =
+                !qState || qState.status === 'detecting' || qState.status === 'idle';
+              const detectedQualities = qState?.qualities || [];
+
               const epMeta = [
                 ep.duration,
                 ep.languages.length > 0 ? ep.languages.join(' · ') : null,
@@ -240,13 +279,38 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-white/[0.02] transition-colors"
                 >
                   <div className="space-y-1 min-w-0 flex-1">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
                       <span className="font-mono text-xs font-semibold text-rose-400 shrink-0 tabular-nums">
                         {ep.code_episode || `Ép. ${ep.episode}`}
                       </span>
-                      <h4 className="font-display font-semibold text-white text-sm md:text-base truncate">
+                      <h4 className="font-display font-semibold text-white text-sm md:text-base truncate max-w-full sm:max-w-[260px] md:max-w-[340px]">
                         {ep.episode_title}
                       </h4>
+
+                      {/* Available detected qualities next to episode name/number */}
+                      {isDetectingQualities ? (
+                        <span
+                          className="inline-flex items-center gap-1 text-[11px] text-amber-300 shrink-0"
+                          title="Détection des qualités disponibles…"
+                          aria-label="Détection des qualités en cours"
+                        >
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        </span>
+                      ) : (
+                        detectedQualities.length > 0 && (
+                          <span className="inline-flex items-center gap-1 flex-wrap shrink-0">
+                            {detectedQualities.map(q => (
+                              <span
+                                key={`${ep.key}-q-${q}`}
+                                className="px-1.5 py-0.5 rounded bg-[#181B26] border border-white/10 text-[10px] font-bold text-zinc-200 tabular-nums"
+                              >
+                                {q}
+                              </span>
+                            ))}
+                          </span>
+                        )
+                      )}
+
                       {isDownloaded && (
                         <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-label="Prêt hors-ligne" />
                       )}
@@ -256,14 +320,30 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onSelectEpisode(ep, seasonEpisodes)}
-                    className="sm:w-auto w-full bg-rose-600 hover:bg-rose-500 text-white px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>Regarder</span>
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!isDownloaded && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onDownloadSeasonBatch(work, selectedSeason, [ep], null, 'Auto')
+                        }
+                        aria-label={`Télécharger ${ep.episode_title}`}
+                        title={`Télécharger ${ep.code_episode || `Ép. ${ep.episode}`}`}
+                        className="p-2.5 rounded-xl bg-[#181B26] hover:bg-zinc-800 border border-white/[0.08] text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => onSelectEpisode(ep, seasonEpisodes)}
+                      className="sm:w-auto flex-1 bg-rose-600 hover:bg-rose-500 text-white px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>Regarder</span>
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -271,14 +351,23 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         </div>
       </div>
 
-      {showBatchQualityModal && (
-        <DownloadQualityModal
-          title={`Qualité pour la saison ${selectedSeason}`}
-          subtitle={`${work.titre_serie} · ${seasonEpisodes.length} épisode(s)`}
-          onClose={() => setShowBatchQualityModal(false)}
-          onConfirm={quality => {
-            setShowBatchQualityModal(false);
-            onDownloadSeasonBatch(work, selectedSeason, seasonEpisodes, null, quality);
+      {showSelectionModal && (
+        <DownloadSelectionModal
+          work={work}
+          season={selectedSeason}
+          episodes={seasonEpisodes}
+          downloadedKeys={downloadedKeys}
+          externalQualityMap={episodeQualityMap}
+          onUpdateQualityMap={(epKey, state) =>
+            setEpisodeQualityMap(prev => ({ ...prev, [epKey]: state }))
+          }
+          onHydrateEpisodeLecteurs={
+            onHydrateEpisodeLecteurs ? ep => onHydrateEpisodeLecteurs(work.id, ep) : undefined
+          }
+          onClose={() => setShowSelectionModal(false)}
+          onConfirm={(chosenEpisodes, langFilter, quality) => {
+            setShowSelectionModal(false);
+            onDownloadSeasonBatch(work, selectedSeason, chosenEpisodes, langFilter, quality);
           }}
         />
       )}

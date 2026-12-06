@@ -482,9 +482,9 @@ private fun AnimstreamApp() {
                                 }
                             }
                         },
-                        onDownloadSeasonBatch = { _, episodes, quality ->
-                            downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, null, quality)
-                            Toast.makeText(context, "${episodes.size} épisodes ajoutés (${quality.label})", Toast.LENGTH_SHORT).show()
+                        onDownloadSeasonBatch = { _, episodes, lang, quality ->
+                            downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
+                            Toast.makeText(context, "${episodes.size} épisode(s) ajouté(s) (${quality.label})", Toast.LENGTH_SHORT).show()
                         }
                     )
                 }

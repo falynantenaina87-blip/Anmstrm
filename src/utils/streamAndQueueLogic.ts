@@ -86,17 +86,55 @@ export function togglePauseResumeDownload(
   return items.map(item => {
     if (item.id !== id) return item;
     if (item.status === 'detecting' || item.status === 'downloading' || item.status === 'queued') {
-      return { ...item, status: 'paused' as const, statusMessage: undefined };
+      return {
+        ...item,
+        status: 'paused' as const,
+        statusMessage: undefined,
+        preDetectStatus: item.preDetectStatus === 'detecting' ? 'idle' : item.preDetectStatus
+      };
     }
     if (item.status === 'paused' || item.status === 'error') {
+      const hasReadyStream = item.preDetectStatus === 'ready' && Boolean(item.resolvedStreamUrl);
+      const nextActiveStatus = hasReadyStream ? ('downloading' as const) : ('detecting' as const);
       return {
         ...item,
         statusMessage: undefined,
-        status: activeCount < maxConcurrent ? ('detecting' as const) : ('queued' as const)
+        status: activeCount < maxConcurrent ? nextActiveStatus : ('queued' as const)
       };
     }
     return item;
   });
+}
+
+/**
+ * Retourne les prochains épisodes en file d'attente ('queued') devant être pré-détectés
+ * (par défaut les 2 prochains épisodes en attente pendant le téléchargement des 2 premiers).
+ */
+export function getNextPreDetectCandidates(
+  items: DownloadItem[],
+  lookaheadCount: number = 2
+): DownloadItem[] {
+  const queuedWindow = items.filter(item => item.status === 'queued').slice(0, lookaheadCount);
+  return queuedWindow.filter(
+    item => !item.preDetectStatus || item.preDetectStatus === 'idle'
+  );
+}
+
+/**
+ * Sélectionne une plage continue d'épisodes (de l'épisode A à l'épisode B inclus),
+ * triée par numéro d'épisode croissant et en ignorant les clés déjà téléchargées si fourni.
+ */
+export function selectEpisodeRange(
+  episodes: GroupedEpisode[],
+  fromEpisodeNum: number,
+  toEpisodeNum: number,
+  excludeKeys?: Set<string>
+): GroupedEpisode[] {
+  const minEp = Math.min(fromEpisodeNum, toEpisodeNum);
+  const maxEp = Math.max(fromEpisodeNum, toEpisodeNum);
+  return [...episodes]
+    .filter(ep => ep.episode >= minEp && ep.episode <= maxEp && !excludeKeys?.has(ep.key))
+    .sort((a, b) => a.episode - b.episode);
 }
 
 export function shouldOfferResume(positionSec: number, durationSec: number): boolean {

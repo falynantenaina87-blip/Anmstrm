@@ -1,0 +1,379 @@
+import {
+  DownloadQuality,
+  EpisodeQualityState,
+  GroupedEpisode,
+  LanguageCode,
+  MergedLecteur
+} from '../types';
+
+export interface RobotDetectedStream {
+  lecteurId: string;
+  serverName: string;
+  language: string;
+  iframeUrl: string;
+  streamUrl: string;
+  qualities: DownloadQuality[];
+  isDirectFile: boolean;
+  isAdaptive: boolean;
+  contentLength?: number;
+  reachable: boolean;
+}
+
+export interface EpisodeDetectionResult {
+  qualities: DownloadQuality[];
+  results: RobotDetectedStream[];
+  bestStream: RobotDetectedStream | null;
+  robotsUsed: number;
+}
+
+interface CacheEntry {
+  expiresAt: number;
+  result: EpisodeDetectionResult;
+}
+
+const DETECTION_TTL_MS = 10 * 60 * 1000;
+const detectionCache = new Map<string, CacheEntry>();
+const inFlightDetections = new Map<string, Promise<EpisodeDetectionResult>>();
+
+const QUALITY_ORDER: Record<DownloadQuality, number> = {
+  Auto: -1,
+  '1080p': 0,
+  '720p': 1,
+  '480p': 2,
+  '360p': 3,
+  '240p': 4
+};
+
+export function sortQualitiesDesc(qualities: DownloadQuality[]): DownloadQuality[] {
+  return Array.from(new Set(qualities.filter(q => q !== 'Auto'))).sort(
+    (a, b) => QUALITY_ORDER[a] - QUALITY_ORDER[b]
+  );
+}
+
+export function extractQualitiesFromLabel(text: string): DownloadQuality[] {
+  const found = new Set<DownloadQuality>();
+  const upper = text.toUpperCase();
+  if (upper.includes('1080') || upper.includes('FHD') || upper.includes('FULL HD')) found.add('1080p');
+  if (upper.includes('720') || (upper.includes('HD') && !upper.includes('FHD'))) found.add('720p');
+  if (upper.includes('480') || upper.includes('SD')) found.add('480p');
+  if (upper.includes('360')) found.add('360p');
+  if (upper.includes('240')) found.add('240p');
+  return sortQualitiesDesc(Array.from(found));
+}
+
+function isDirectFileUrl(url: string): boolean {
+  const clean = url.toLowerCase().split('?')[0].split('#')[0];
+  return (
+    clean.endsWith('.mp4') ||
+    clean.endsWith('.webm') ||
+    clean.endsWith('.m4v') ||
+    clean.endsWith('.mkv') ||
+    clean.endsWith('.mov') ||
+    url.toLowerCase().includes('videoplayback')
+  );
+}
+
+function isAdaptiveUrl(url: string): boolean {
+  const lower = url.toLowerCase();
+  return lower.includes('.m3u8') || lower.includes('.mpd');
+}
+
+export function selectBestStreamForQuality(
+  results: RobotDetectedStream[],
+  targetQuality: DownloadQuality = 'Auto',
+  preferDirectFile = false,
+  languageFilter?: LanguageCode | null
+): RobotDetectedStream | null {
+  if (results.length === 0) return null;
+
+  const langPool =
+    languageFilter && results.some(r => r.language === languageFilter)
+      ? results.filter(r => r.language === languageFilter)
+      : results;
+
+  const pool =
+    preferDirectFile && langPool.some(r => r.isDirectFile)
+      ? langPool.filter(r => r.isDirectFile)
+      : langPool;
+
+  if (targetQuality === 'Auto') {
+    return pool[0] || langPool[0] || results[0];
+  }
+
+  const exactMatch = pool.find(r => r.qualities.includes(targetQuality));
+  if (exactMatch) return exactMatch;
+
+  const targetRank = QUALITY_ORDER[targetQuality];
+  const scored = [...pool].sort((a, b) => {
+    const aBest = a.qualities.length > 0 ? Math.min(...a.qualities.map(q => Math.abs(QUALITY_ORDER[q] - targetRank))) : 99;
+    const bBest = b.qualities.length > 0 ? Math.min(...b.qualities.map(q => Math.abs(QUALITY_ORDER[q] - targetRank))) : 99;
+    return aBest - bBest;
+  });
+  return scored[0] || results[0];
+}
+
+function buildFallbackFromLecteurs(
+  lecteurs: MergedLecteur[],
+  targetQuality: DownloadQuality,
+  preferDirectFile: boolean,
+  languageFilter?: LanguageCode | null
+): EpisodeDetectionResult {
+  const active = lecteurs.filter(l => l.statut === 'actif' && l.url_iframe.trim());
+  const candidates = active.length > 0 ? active : lecteurs.filter(l => l.url_iframe.trim());
+
+  const results: RobotDetectedStream[] = candidates.map(l => {
+    const qList = extractQualitiesFromLabel(`${l.qualite} ${l.nom_serveur}`);
+    const url = l.url_iframe.trim();
+    const direct = isDirectFileUrl(url);
+    const adaptive = isAdaptiveUrl(url);
+    return {
+      lecteurId: l.id,
+      serverName: l.nom_serveur,
+      language: l.langue,
+      iframeUrl: url,
+      streamUrl: url,
+      qualities: qList.length > 0 ? qList : ['720p', '480p'],
+      isDirectFile: direct,
+      isAdaptive: adaptive,
+      reachable: direct || adaptive
+    };
+  });
+
+  const qualities = sortQualitiesDesc(results.flatMap(r => r.qualities));
+  const bestStream = selectBestStreamForQuality(results, targetQuality, preferDirectFile, languageFilter);
+  return {
+    qualities,
+    results,
+    bestStream,
+    robotsUsed: candidates.length
+  };
+}
+
+export function getCachedEpisodeQualities(episodeKey: string): EpisodeQualityState | null {
+  const entry = detectionCache.get(episodeKey);
+  if (!entry || entry.expiresAt < Date.now()) {
+    return null;
+  }
+  return {
+    status: entry.result.qualities.length > 0 ? 'ready' : 'unavailable',
+    qualities: entry.result.qualities,
+    bestStreamUrl: entry.result.bestStream?.streamUrl,
+    resolvedServerName: entry.result.bestStream?.serverName,
+    resolvedLanguage: entry.result.bestStream?.language as LanguageCode | undefined,
+    isDirectFile: entry.result.bestStream?.isDirectFile
+  };
+}
+
+export async function detectStreamsFromLecteurs(
+  cacheKey: string,
+  lecteurs: MergedLecteur[],
+  options: {
+    targetQuality?: DownloadQuality;
+    preferDirectFile?: boolean;
+    languageFilter?: LanguageCode | null;
+    maxRobots?: number;
+    signal?: AbortSignal;
+    forceRefresh?: boolean;
+  } = {}
+): Promise<EpisodeDetectionResult> {
+  const {
+    targetQuality = 'Auto',
+    preferDirectFile = false,
+    languageFilter = null,
+    maxRobots = 10,
+    signal,
+    forceRefresh = false
+  } = options;
+
+  if (!forceRefresh) {
+    const cached = detectionCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      const best = selectBestStreamForQuality(
+        cached.result.results,
+        targetQuality,
+        preferDirectFile,
+        languageFilter
+      );
+      return {
+        ...cached.result,
+        bestStream: best || cached.result.bestStream
+      };
+    }
+  }
+
+  const inflightKey = `${cacheKey}::${languageFilter || 'ALL'}::${preferDirectFile ? 'D' : 'A'}`;
+  const existingFlight = inFlightDetections.get(inflightKey);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const activeLecteurs = lecteurs.filter(l => l.statut === 'actif' && l.url_iframe.trim());
+  const orderedLecteurs = [
+    ...(languageFilter ? activeLecteurs.filter(l => l.langue === languageFilter) : []),
+    ...activeLecteurs.filter(l => !languageFilter || l.langue !== languageFilter)
+  ];
+  const fallbackPool =
+    orderedLecteurs.length > 0 ? orderedLecteurs : lecteurs.filter(l => l.url_iframe.trim());
+
+  if (fallbackPool.length === 0) {
+    return { qualities: [], results: [], bestStream: null, robotsUsed: 0 };
+  }
+
+  const runDetection = async (): Promise<EpisodeDetectionResult> => {
+    try {
+      const response = await fetch('/api/detect-streams', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({
+          candidates: fallbackPool.slice(0, 12).map(l => ({
+            id: l.id,
+            nom_serveur: l.nom_serveur,
+            url_iframe: l.url_iframe,
+            langue: l.langue,
+            qualite: l.qualite
+          })),
+          targetQuality,
+          maxRobots,
+          preferDirectFile
+        })
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const data = (await response.json()) as {
+        availableQualities?: DownloadQuality[];
+        results?: RobotDetectedStream[];
+        bestStream?: RobotDetectedStream | null;
+        robotsUsed?: number;
+      };
+
+      const serverResults = Array.isArray(data.results) ? data.results : [];
+      if (serverResults.length > 0) {
+        const qualities = sortQualitiesDesc(
+          Array.isArray(data.availableQualities) && data.availableQualities.length > 0
+            ? data.availableQualities
+            : serverResults.flatMap(r => r.qualities)
+        );
+        const bestStream =
+          selectBestStreamForQuality(serverResults, targetQuality, preferDirectFile, languageFilter) ||
+          data.bestStream ||
+          serverResults[0];
+
+        const finalResult: EpisodeDetectionResult = {
+          qualities,
+          results: serverResults,
+          bestStream,
+          robotsUsed: data.robotsUsed || fallbackPool.length
+        };
+        detectionCache.set(cacheKey, {
+          expiresAt: Date.now() + DETECTION_TTL_MS,
+          result: finalResult
+        });
+        return finalResult;
+      }
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        throw err;
+      }
+      // Fallback to local lecteur inspection if server detection timed out or returned empty
+    }
+
+    const fallbackResult = buildFallbackFromLecteurs(
+      fallbackPool,
+      targetQuality,
+      preferDirectFile,
+      languageFilter
+    );
+    detectionCache.set(cacheKey, {
+      expiresAt: Date.now() + 2 * 60 * 1000,
+      result: fallbackResult
+    });
+    return fallbackResult;
+  };
+
+  const promise = runDetection().finally(() => {
+    inFlightDetections.delete(inflightKey);
+  });
+  inFlightDetections.set(inflightKey, promise);
+  return promise;
+}
+
+export async function detectEpisodeStreamsAndQualities(
+  episode: GroupedEpisode,
+  options: {
+    targetQuality?: DownloadQuality;
+    preferDirectFile?: boolean;
+    languageFilter?: LanguageCode | null;
+    maxRobots?: number;
+    signal?: AbortSignal;
+    hydrateLecteurs?: (ep: GroupedEpisode) => Promise<GroupedEpisode>;
+  } = {}
+): Promise<EpisodeDetectionResult> {
+  let targetEp = episode;
+  if (!targetEp.lecteursLoaded && targetEp.lecteurs.length === 0 && options.hydrateLecteurs) {
+    targetEp = await options.hydrateLecteurs(targetEp);
+  }
+  return detectStreamsFromLecteurs(targetEp.key, targetEp.lecteurs, options);
+}
+
+export async function probeEpisodesQualitiesPool(
+  episodes: GroupedEpisode[],
+  options: {
+    concurrency?: number;
+    signal?: AbortSignal;
+    hydrateLecteurs?: (ep: GroupedEpisode) => Promise<GroupedEpisode>;
+    onEpisodeUpdate: (episodeKey: string, state: EpisodeQualityState) => void;
+  }
+): Promise<void> {
+  const { concurrency = 4, signal, hydrateLecteurs, onEpisodeUpdate } = options;
+  if (episodes.length === 0) return;
+
+  const toProbe: GroupedEpisode[] = [];
+  for (const ep of episodes) {
+    const cached = getCachedEpisodeQualities(ep.key);
+    if (cached) {
+      onEpisodeUpdate(ep.key, cached);
+    } else {
+      onEpisodeUpdate(ep.key, { status: 'detecting', qualities: [] });
+      toProbe.push(ep);
+    }
+  }
+
+  if (toProbe.length === 0) return;
+
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(concurrency, toProbe.length) }, async () => {
+    while (cursor < toProbe.length) {
+      if (signal?.aborted) return;
+      const idx = cursor++;
+      const ep = toProbe[idx];
+      try {
+        const res = await detectEpisodeStreamsAndQualities(ep, {
+          maxRobots: 8,
+          signal,
+          hydrateLecteurs
+        });
+        if (signal?.aborted) return;
+        onEpisodeUpdate(ep.key, {
+          status: res.qualities.length > 0 ? 'ready' : 'unavailable',
+          qualities: res.qualities,
+          bestStreamUrl: res.bestStream?.streamUrl,
+          resolvedServerName: res.bestStream?.serverName,
+          resolvedLanguage: res.bestStream?.language as LanguageCode | undefined,
+          isDirectFile: res.bestStream?.isDirectFile
+        });
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') return;
+        onEpisodeUpdate(ep.key, {
+          status: 'unavailable',
+          qualities: extractQualitiesFromLabel(ep.lecteurs.map(l => l.qualite).join(' '))
+        });
+      }
+    }
+  });
+
+  await Promise.all(workers);
+}

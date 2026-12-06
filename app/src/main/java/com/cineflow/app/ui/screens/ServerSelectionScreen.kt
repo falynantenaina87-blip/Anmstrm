@@ -1,5 +1,6 @@
 package com.cineflow.app.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -18,14 +19,21 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.cineflow.app.data.model.DownloadQuality
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.LangueCode
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
+import com.cineflow.app.extractor.WebViewStreamExtractor
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 @Composable
 fun DownloadQualityDialog(
@@ -120,6 +128,349 @@ fun DownloadQualityDialog(
     )
 }
 
+@Composable
+fun EpisodeDownloadSelectionDialog(
+    title: String,
+    episodes: List<GroupedEpisode>,
+    downloadedKeys: Set<String> = emptySet(),
+    initialQualitiesMap: Map<String, List<String>> = emptyMap(),
+    initialLanguage: LangueCode? = null,
+    initialQuality: DownloadQuality = DownloadQuality.Q480,
+    onQualitiesDetected: (String, List<String>) -> Unit = { _, _ -> },
+    onDismiss: () -> Unit,
+    onConfirm: (List<GroupedEpisode>, LangueCode?, DownloadQuality) -> Unit
+) {
+    val context = LocalContext.current
+    val sortedEpisodes = remember(episodes) { episodes.sortedBy { it.episode } }
+    val undownloaded = remember(sortedEpisodes, downloadedKeys) {
+        sortedEpisodes.filter { !downloadedKeys.contains(it.key) }.ifEmpty { sortedEpisodes }
+    }
+    var fromEpisodeNum by remember(sortedEpisodes) { mutableIntStateOf(undownloaded.firstOrNull()?.episode ?: 1) }
+    var toEpisodeNum by remember(sortedEpisodes) { mutableIntStateOf(undownloaded.lastOrNull()?.episode ?: 1) }
+    var selectedKeys by remember(sortedEpisodes, downloadedKeys) {
+        mutableStateOf(undownloaded.map { it.key }.toSet())
+    }
+    var selectedLang by remember { mutableStateOf(initialLanguage) }
+    var selectedQuality by remember { mutableStateOf(initialQuality) }
+    var fromMenuExpanded by remember { mutableStateOf(false) }
+    var toMenuExpanded by remember { mutableStateOf(false) }
+
+    val qualityMap = remember { mutableStateMapOf<String, List<String>>() }
+    val detectingKeys = remember { mutableStateMapOf<String, Boolean>() }
+
+    LaunchedEffect(initialQualitiesMap) {
+        initialQualitiesMap.forEach { (k, v) -> qualityMap[k] = v }
+    }
+
+    LaunchedEffect(sortedEpisodes) {
+        val extractor = WebViewStreamExtractor(context)
+        val semaphore = Semaphore(4)
+        sortedEpisodes.forEach { ep ->
+            if (!qualityMap.containsKey(ep.key) && ep.lecteurs.isNotEmpty()) {
+                detectingKeys[ep.key] = true
+                launch {
+                    semaphore.withPermit {
+                        val res = runCatching { extractor.detectAvailableQualities(ep, maxRobots = 8) }.getOrNull()
+                        val qs = res?.qualities.orEmpty()
+                        qualityMap[ep.key] = qs
+                        detectingKeys[ep.key] = false
+                        onQualitiesDetected(ep.key, qs)
+                    }
+                }
+            }
+        }
+    }
+
+    fun applyRange(startNum: Int, endNum: Int) {
+        fromEpisodeNum = startNum
+        toEpisodeNum = endNum
+        val minEp = minOf(startNum, endNum)
+        val maxEp = maxOf(startNum, endNum)
+        selectedKeys = sortedEpisodes
+            .filter { it.episode in minEp..maxEp && !downloadedKeys.contains(it.key) }
+            .map { it.key }
+            .toSet()
+    }
+
+    val availableLangs = remember(sortedEpisodes) {
+        sortedEpisodes.flatMap { it.availableLanguages }.distinct()
+    }
+    val chosenList = remember(sortedEpisodes, selectedKeys) {
+        sortedEpisodes.filter { selectedKeys.contains(it.key) }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = Color(0xFF11131B),
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 640.dp)
+                .border(1.dp, Color(0xFF242938), RoundedCornerShape(22.dp))
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Sélection d’épisodes à télécharger",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 12.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Plage De X à Y + Tout / Aucun
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box {
+                        OutlinedButton(
+                            onClick = { fromMenuExpanded = true },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("De Ép. $fromEpisodeNum", color = Color.White, fontSize = 12.sp)
+                        }
+                        DropdownMenu(
+                            expanded = fromMenuExpanded,
+                            onDismissRequest = { fromMenuExpanded = false }
+                        ) {
+                            sortedEpisodes.forEach { ep ->
+                                DropdownMenuItem(
+                                    text = { Text("Ép. ${ep.episode}") },
+                                    onClick = {
+                                        fromMenuExpanded = false
+                                        applyRange(ep.episode, toEpisodeNum)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Box {
+                        OutlinedButton(
+                            onClick = { toMenuExpanded = true },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("à Ép. $toEpisodeNum", color = Color.White, fontSize = 12.sp)
+                        }
+                        DropdownMenu(
+                            expanded = toMenuExpanded,
+                            onDismissRequest = { toMenuExpanded = false }
+                        ) {
+                            sortedEpisodes.forEach { ep ->
+                                DropdownMenuItem(
+                                    text = { Text("Ép. ${ep.episode}") },
+                                    onClick = {
+                                        toMenuExpanded = false
+                                        applyRange(fromEpisodeNum, ep.episode)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    TextButton(
+                        onClick = {
+                            val first = sortedEpisodes.firstOrNull()?.episode ?: 1
+                            val last = sortedEpisodes.lastOrNull()?.episode ?: 1
+                            applyRange(first, last)
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp)
+                    ) {
+                        Text("Tout", color = Color(0xFFF43F5E), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(
+                        onClick = { selectedKeys = emptySet() },
+                        contentPadding = PaddingValues(horizontal = 6.dp)
+                    ) {
+                        Text("Aucun", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                    }
+                }
+
+                // Qualités & Langue
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(DownloadQuality.entries) { q ->
+                        val active = selectedQuality == q
+                        FilterChip(
+                            selected = active,
+                            onClick = { selectedQuality = q },
+                            label = { Text(q.label, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Color(0xFFE11D48),
+                                selectedLabelColor = Color.White,
+                                containerColor = Color(0xFF08090C),
+                                labelColor = Color(0xFF94A3B8)
+                            )
+                        )
+                    }
+                }
+
+                if (availableLangs.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = selectedLang == null,
+                                onClick = { selectedLang = null },
+                                label = { Text("Auto", fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Color(0xFFE11D48),
+                                    selectedLabelColor = Color.White,
+                                    containerColor = Color(0xFF08090C),
+                                    labelColor = Color(0xFF94A3B8)
+                                )
+                            )
+                        }
+                        items(availableLangs) { lang ->
+                            FilterChip(
+                                selected = selectedLang == lang,
+                                onClick = { selectedLang = lang },
+                                label = { Text(lang.label, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Color(0xFFE11D48),
+                                    selectedLabelColor = Color.White,
+                                    containerColor = Color(0xFF08090C),
+                                    labelColor = Color(0xFF94A3B8)
+                                )
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Liste d'épisodes avec badges de qualité / icône de détection
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .heightIn(max = 270.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(sortedEpisodes, key = { it.key }) { ep ->
+                        val isOffline = downloadedKeys.contains(ep.key)
+                        val isChecked = selectedKeys.contains(ep.key)
+                        val isDetecting = detectingKeys[ep.key] == true || (!qualityMap.containsKey(ep.key) && ep.lecteurs.isNotEmpty())
+                        val qs = qualityMap[ep.key].orEmpty()
+
+                        Surface(
+                            color = if (isChecked) Color(0xFF1F1420) else Color(0xFF08090C),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isChecked) Color(0xFFE11D48) else Color(0xFF242938),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable(enabled = !isOffline) {
+                                    selectedKeys = if (isChecked) selectedKeys - ep.key else selectedKeys + ep.key
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = isChecked || isOffline,
+                                    enabled = !isOffline,
+                                    onCheckedChange = {
+                                        selectedKeys = if (isChecked) selectedKeys - ep.key else selectedKeys + ep.key
+                                    },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = Color(0xFFE11D48),
+                                        uncheckedColor = Color(0xFF64748B)
+                                    )
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = ep.codeEpisode ?: "Ép. ${ep.episode}",
+                                            color = Color(0xFFF43F5E),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = ep.episodeTitle,
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (isDetecting) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(12.dp),
+                                                strokeWidth = 1.6.dp,
+                                                color = Color(0xFFFBBF24)
+                                            )
+                                        }
+                                    }
+                                    if (!isDetecting && qs.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            qs.forEach { qLabel ->
+                                                Surface(
+                                                    color = Color(0xFF181B26),
+                                                    shape = RoundedCornerShape(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = qLabel,
+                                                        color = Color(0xFFE4E4E7),
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Annuler", color = Color(0xFF94A3B8))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        enabled = chosenList.isNotEmpty(),
+                        onClick = { onConfirm(chosenList, selectedLang, selectedQuality) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = "Télécharger (${chosenList.size} • ${selectedQuality.label})",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ServerSelectionScreen(
@@ -163,13 +514,14 @@ fun ServerSelectionScreen(
     }
 
     if (showBatchQualityDialog) {
-        DownloadQualityDialog(
-            title = "Qualité du lot (${seasonEpisodes.size} épisodes)",
-            subtitle = selectedLanguage?.let { "Langue sélectionnée : ${it.label}" } ?: "Toutes langues (priorité VF)",
+        EpisodeDownloadSelectionDialog(
+            title = "${episode.titreSerie} • Saison ${episode.saison}",
+            episodes = seasonEpisodes,
+            initialLanguage = selectedLanguage,
             onDismiss = { showBatchQualityDialog = false },
-            onConfirm = { quality ->
+            onConfirm = { chosenEpisodes, lang, quality ->
                 showBatchQualityDialog = false
-                onBatchDownloadSeason(seasonEpisodes, selectedLanguage, quality)
+                onBatchDownloadSeason(chosenEpisodes, lang, quality)
             }
         )
     }
@@ -432,7 +784,7 @@ fun ServerSelectionScreen(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Télécharger toute la saison (${seasonEpisodes.size} épisodes)",
+                        text = "Télécharger des épisodes / la saison (${seasonEpisodes.size})",
                         color = Color(0xFFE4E4E7),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold

@@ -43,7 +43,13 @@ data class StreamResult(
     val userAgent: String,
     val origin: String,
     val cookie: String = "",
-    val usedLecteur: ResolvedLecteur
+    val usedLecteur: ResolvedLecteur,
+    val detectedQualities: List<String> = emptyList()
+)
+
+data class DetectedEpisodeQualities(
+    val qualities: List<String>,
+    val bestStream: StreamResult? = null
 )
 
 private data class DiscoveredCandidate(
@@ -108,6 +114,16 @@ class WebViewStreamExtractor(private val context: Context) {
         """atob\(\s*['"]([A-Za-z0-9+/=]{16,})['"]\s*\)"""
     )
 
+    private val nestedIframeRegex = Regex(
+        """<iframe[^>]+src=["']([^"']+)["']""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val streamInfRegex = Regex(
+        """#EXT-X-STREAM-INF:([^\r\n]+)""",
+        RegexOption.IGNORE_CASE
+    )
+
     fun normalizeUrl(raw: String): String {
         val clean = raw.trim()
         return when {
@@ -168,6 +184,70 @@ class WebViewStreamExtractor(private val context: Context) {
             .find(labelOrUrl)
         return match?.groupValues?.getOrNull(1)?.toIntOrNull()
     }
+
+    private fun mapHeightToLabel(height: Int): String = when {
+        height >= 900 -> "1080p"
+        height >= 600 -> "720p"
+        height >= 420 -> "480p"
+        height >= 300 -> "360p"
+        else -> "240p"
+    }
+
+    private fun sortQualityLabels(labels: Iterable<String>): List<String> {
+        val order = mapOf("1080p" to 0, "720p" to 1, "480p" to 2, "360p" to 3, "240p" to 4)
+        return labels.distinct().sortedBy { order[it] ?: 99 }
+    }
+
+    private fun extractQualityLabelsFromText(text: String?): List<String> {
+        if (text.isNullOrBlank()) return emptyList()
+        val found = linkedSetOf<String>()
+        Regex("(2160|1440|1080|720|480|360|240)p?", RegexOption.IGNORE_CASE)
+            .findAll(text)
+            .forEach { m ->
+                m.groupValues.getOrNull(1)?.toIntOrNull()?.let { h ->
+                    found.add(mapHeightToLabel(h))
+                }
+            }
+        val upper = text.uppercase()
+        if (upper.contains("FHD")) found.add("1080p")
+        if (upper.contains("HD") && !upper.contains("FHD") && found.isEmpty()) found.add("720p")
+        return sortQualityLabels(found)
+    }
+
+    private suspend fun parseHlsMasterQualities(m3u8Url: String, referer: String): List<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val conn = (URL(m3u8Url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 2_000
+                    readTimeout = 2_400
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", defaultMobileUserAgent)
+                    if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                }
+                if (conn.responseCode !in 200..299) {
+                    conn.disconnect()
+                    return@runCatching emptyList()
+                }
+                val text = conn.inputStream?.bufferedReader()?.use { it.readText().take(120_000) }.orEmpty()
+                conn.disconnect()
+                if (!text.contains("#EXTM3U")) return@runCatching emptyList()
+
+                val found = linkedSetOf<String>()
+                streamInfRegex.findAll(text).forEach { m ->
+                    val attrs = m.groupValues[1]
+                    Regex("RESOLUTION=\\d+x(\\d+)", RegexOption.IGNORE_CASE).find(attrs)
+                        ?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { h ->
+                            found.add(mapHeightToLabel(h))
+                        }
+                    Regex("NAME=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(attrs)
+                        ?.groupValues?.getOrNull(1)?.let { name ->
+                            found.addAll(extractQualityLabelsFromText(name))
+                        }
+                }
+                sortQualityLabels(found)
+            }.getOrDefault(emptyList())
+        }
 
     private fun isAdaptivePlaylist(url: String): Boolean {
         val lower = url.lowercase()
@@ -319,6 +399,19 @@ class WebViewStreamExtractor(private val context: Context) {
         return unpacked
     }
 
+    private fun extractNestedIframes(html: String, pageOrigin: String): List<String> {
+        if (html.isBlank()) return emptyList()
+        val found = LinkedHashSet<String>()
+        nestedIframeRegex.findAll(html).forEach { m ->
+            var src = normalizeUrl(m.groupValues[1])
+            if (src.startsWith("/") && pageOrigin.isNotBlank()) src = "$pageOrigin$src"
+            if (src.startsWith("http") && decoyKeywords.none { src.contains(it, ignoreCase = true) }) {
+                found.add(src)
+            }
+        }
+        return found.take(3)
+    }
+
     private fun extractCandidateUrlsFromText(text: String, pageOrigin: String): List<String> {
         if (text.isBlank()) return emptyList()
         val normalized = text
@@ -389,12 +482,13 @@ class WebViewStreamExtractor(private val context: Context) {
     private suspend fun tryFastHttpSniff(
         iframeUrl: String,
         lecteur: ResolvedLecteur,
-        targetQuality: DownloadQuality
+        targetQuality: DownloadQuality,
+        depth: Int = 0
     ): StreamResult? = withContext(Dispatchers.IO) {
         val uri = runCatching { Uri.parse(iframeUrl) }.getOrNull() ?: return@withContext null
         val baseOrigin = if (uri.host != null) "${uri.scheme ?: "https"}://${uri.host}" else ""
 
-        val response = runCatching {
+        val htmlOrResult = runCatching {
             val conn = (URL(iframeUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 2_200
@@ -423,8 +517,9 @@ class WebViewStreamExtractor(private val context: Context) {
                     userAgent = defaultMobileUserAgent,
                     origin = finalOrigin,
                     cookie = "",
-                    usedLecteur = lecteur
-                )
+                    usedLecteur = lecteur,
+                    detectedQualities = extractQualityLabelsFromText("${lecteur.qualite} $finalUrl")
+                ) to ""
             }
 
             if (!ct.contains("html") && !ct.contains("text/") && !ct.contains("json") && !ct.contains("javascript")) {
@@ -455,22 +550,127 @@ class WebViewStreamExtractor(private val context: Context) {
                     )
                 }
 
-            val best = chooseBestCandidate(discovered, targetQuality) ?: return@runCatching null
-            StreamResult(
-                streamUrl = best.url,
-                referer = finalUrl,
-                userAgent = defaultMobileUserAgent,
-                origin = finalOrigin,
-                cookie = "",
-                usedLecteur = lecteur
-            )
-        }.getOrNull() ?: return@withContext null
+            val best = chooseBestCandidate(discovered, targetQuality)
+            if (best != null) {
+                val qLabels = if (isAdaptivePlaylist(best.url)) {
+                    parseHlsMasterQualities(best.url, finalUrl).ifEmpty {
+                        extractQualityLabelsFromText("${lecteur.qualite} ${best.url}")
+                    }
+                } else {
+                    extractQualityLabelsFromText("${lecteur.qualite} ${best.url}")
+                }
+                StreamResult(
+                    streamUrl = best.url,
+                    referer = finalUrl,
+                    userAgent = defaultMobileUserAgent,
+                    origin = finalOrigin,
+                    cookie = "",
+                    usedLecteur = lecteur,
+                    detectedQualities = qLabels
+                ) to ""
+            } else {
+                null to (finalOrigin + "|" + htmlContent)
+            }
+        }.getOrNull()
 
-        if (probeStreamReachable(response.streamUrl, response.referer, response.userAgent)) {
-            response
-        } else {
-            null
+        val immediate = htmlOrResult?.first
+        if (immediate != null && probeStreamReachable(immediate.streamUrl, immediate.referer, immediate.userAgent)) {
+            return@withContext immediate
         }
+
+        // Robot récursif 1-hop sur les iframes imbriquées si aucun flux direct au premier niveau
+        val rawPayload = htmlOrResult?.second.orEmpty()
+        if (depth < 1 && rawPayload.isNotBlank()) {
+            val sep = rawPayload.indexOf('|')
+            val origin = if (sep >= 0) rawPayload.substring(0, sep) else baseOrigin
+            val html = if (sep >= 0) rawPayload.substring(sep + 1) else rawPayload
+            val nestedIframes = extractNestedIframes(html, origin)
+            if (nestedIframes.isNotEmpty()) {
+                val nestedWinner = coroutineScope {
+                    val winner = CompletableDeferred<StreamResult?>()
+                    val remaining = AtomicInteger(nestedIframes.size)
+                    val jobs = nestedIframes.map { nestedUrl ->
+                        launch {
+                            val r = runCatching {
+                                tryFastHttpSniff(nestedUrl, lecteur, targetQuality, depth + 1)
+                            }.getOrNull()
+                            if (r != null) {
+                                winner.complete(r)
+                            } else if (remaining.decrementAndGet() == 0) {
+                                winner.complete(null)
+                            }
+                        }
+                    }
+                    val resolved = winner.await()
+                    jobs.forEach { it.cancel() }
+                    resolved
+                }
+                if (nestedWinner != null) return@withContext nestedWinner
+            }
+        }
+        null
+    }
+
+    /**
+     * Sonde simultanément les serveurs d'un épisode avec plusieurs robots parallèles
+     * pour détecter les qualités vidéo réellement disponibles (1080p, 720p, 480p, etc.).
+     */
+    suspend fun detectAvailableQualities(
+        episode: GroupedEpisode,
+        maxRobots: Int = 8
+    ): DetectedEpisodeQualities = withContext(Dispatchers.IO) {
+        val candidates = episode.lecteurs
+            .filter { it.statut == StatutLecteur.ACTIF && it.urlIframe.isNotBlank() }
+            .ifEmpty { episode.lecteurs.filter { it.urlIframe.isNotBlank() } }
+            .take(maxRobots)
+
+        if (candidates.isEmpty()) {
+            return@withContext DetectedEpisodeQualities(emptyList(), null)
+        }
+
+        val results = CopyOnWriteArrayList<StreamResult>()
+        val fallbackLabels = CopyOnWriteArrayList<String>()
+
+        withTimeoutOrNull(3_200L) {
+            coroutineScope {
+                candidates.map { cand ->
+                    launch {
+                        fallbackLabels.addAll(extractQualityLabelsFromText("${cand.qualite} ${cand.nomServeur}"))
+                        val cleanUrl = normalizeUrl(cand.urlIframe)
+                        if (isDirectMediaUrl(cleanUrl) && !cleanUrl.contains(".html", ignoreCase = true)) {
+                            val qs = if (isAdaptivePlaylist(cleanUrl)) {
+                                parseHlsMasterQualities(cleanUrl, cleanUrl)
+                            } else {
+                                extractQualityLabelsFromText("${cand.qualite} $cleanUrl")
+                            }
+                            results.add(
+                                StreamResult(
+                                    streamUrl = cleanUrl,
+                                    referer = cleanUrl,
+                                    userAgent = defaultMobileUserAgent,
+                                    origin = "",
+                                    usedLecteur = cand,
+                                    detectedQualities = qs
+                                )
+                            )
+                        } else {
+                            val res = runCatching {
+                                tryFastHttpSniff(cleanUrl, cand, DownloadQuality.AUTO)
+                            }.getOrNull()
+                            if (res != null) results.add(res)
+                        }
+                    }
+                }.forEach { it.join() }
+            }
+        }
+
+        val combined = sortQualityLabels(
+            results.flatMap { it.detectedQualities } + fallbackLabels
+        )
+        DetectedEpisodeQualities(
+            qualities = combined,
+            bestStream = results.firstOrNull()
+        )
     }
 
     suspend fun extractWithFallback(
@@ -478,7 +678,7 @@ class WebViewStreamExtractor(private val context: Context) {
         primaryLecteur: ResolvedLecteur,
         targetQuality: DownloadQuality = DownloadQuality.AUTO,
         timeoutPerServerMs: Long = 5_000L,
-        maxCandidates: Int = 3,
+        maxCandidates: Int = 8,
         excludeLecteurIds: Set<String> = emptySet(),
         onAttempt: ((index: Int, total: Int, serverName: String) -> Unit)? = null
     ): StreamResult? {
@@ -556,18 +756,36 @@ class WebViewStreamExtractor(private val context: Context) {
             return parallelFastSniff
         }
 
-        // 3. Repli WebView optimisé (uniquement si les pré-détections HTTP ont échoué)
-        for ((idx, candidate) in orderedCandidates.withIndex()) {
-            onAttempt?.invoke(idx + 1, orderedCandidates.size, candidate.nomServeur)
-            val cleanUrl = normalizeUrl(candidate.urlIframe)
-            val captured = withTimeoutOrNull(timeoutPerServerMs) {
-                extractSingleServer(
-                    lecteur = candidate.copy(urlIframe = cleanUrl),
-                    targetQuality = targetQuality
-                )
+        // 3. Repli WebView multi-robots (3 WebViews simultanées par vague si la pré-détection HTTP a échoué)
+        for (batch in orderedCandidates.chunked(3)) {
+            onAttempt?.invoke(1, orderedCandidates.size, batch.joinToString(" / ") { it.nomServeur })
+            val batchWinner = withTimeoutOrNull(timeoutPerServerMs + 500L) {
+                coroutineScope {
+                    val winner = CompletableDeferred<StreamResult?>()
+                    val remaining = AtomicInteger(batch.size)
+                    val jobs = batch.map { candidate ->
+                        launch {
+                            val cleanUrl = normalizeUrl(candidate.urlIframe)
+                            val captured = withTimeoutOrNull(timeoutPerServerMs) {
+                                extractSingleServer(
+                                    lecteur = candidate.copy(urlIframe = cleanUrl),
+                                    targetQuality = targetQuality
+                                )
+                            }
+                            if (captured != null) {
+                                winner.complete(captured)
+                            } else if (remaining.decrementAndGet() == 0) {
+                                winner.complete(null)
+                            }
+                        }
+                    }
+                    val resolved = winner.await()
+                    jobs.forEach { it.cancel() }
+                    resolved
+                }
             }
-            if (captured != null) {
-                return captured
+            if (batchWinner != null) {
+                return batchWinner
             }
         }
         return null

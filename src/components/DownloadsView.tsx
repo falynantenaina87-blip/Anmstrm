@@ -80,6 +80,8 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
               const isDetecting = item.status === 'detecting';
               const isDownloading = item.status === 'downloading';
               const isQueued = item.status === 'queued';
+              const isPreDetecting = isQueued && item.preDetectStatus === 'detecting';
+              const isPreReady = isQueued && item.preDetectStatus === 'ready';
               const isPaused = item.status === 'paused';
               const isError = item.status === 'error';
               const isWaitingBytes = isDetecting || (isDownloading && item.progress <= 0);
@@ -88,11 +90,15 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
               const statusText = isCompleted
                 ? 'Prêt hors-ligne'
                 : isDetecting
-                ? 'Détection du flux… (0%)'
+                ? 'Détection multi-robots… (0%)'
                 : isDownloading
                 ? item.progress > 0
                   ? `Téléchargement ${item.progress}%`
                   : 'Connexion au flux… (0%)'
+                : isPreDetecting
+                ? 'Pré-détection du flux… (0%)'
+                : isPreReady
+                ? `En attente · Flux prêt${item.resolvedServerName ? ` (${item.resolvedServerName})` : ''}`
                 : isQueued
                 ? 'En attente (0%)'
                 : isPaused
@@ -103,6 +109,8 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                 ? 'text-emerald-400'
                 : isError
                 ? 'text-rose-400'
+                : isPreReady
+                ? 'text-sky-400'
                 : isWaitingBytes || isQueued
                 ? 'text-amber-300'
                 : 'text-zinc-300';
@@ -123,14 +131,28 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                       <span className="font-display font-bold text-sm text-rose-400">{monogram}</span>
                     </div>
                     <div className="space-y-1 flex-1 min-w-0">
-                      <div className={`flex items-center gap-2 text-xs font-semibold tabular-nums ${statusColor}`}>
-                        {isCompleted && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
-                        {(isDetecting || isDownloading) && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
-                        {isQueued && <Clock className="w-3.5 h-3.5 shrink-0" />}
+                      <div className={`flex items-center gap-2 text-xs font-semibold tabular-nums flex-wrap ${statusColor}`}>
+                        {(isCompleted || isPreReady) && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                        {(isDetecting || isDownloading || isPreDetecting) && (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        )}
+                        {isQueued && !isPreDetecting && !isPreReady && <Clock className="w-3.5 h-3.5 shrink-0" />}
                         <span>{statusText}</span>
                         {metaParts.length > 0 && (
                           <span className="text-zinc-400 font-normal">
                             · {metaParts.join(' · ')}
+                          </span>
+                        )}
+                        {item.detectedQualities && item.detectedQualities.length > 0 && (
+                          <span className="inline-flex items-center gap-1 ml-1">
+                            {item.detectedQualities.map(q => (
+                              <span
+                                key={`${item.id}-dq-${q}`}
+                                className="px-1.5 py-0.5 rounded bg-[#181B26] border border-white/10 text-[10px] font-bold text-zinc-200"
+                              >
+                                {q}
+                              </span>
+                            ))}
                           </span>
                         )}
                       </div>
@@ -147,14 +169,14 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
 
                       {!isCompleted && (
                         <div className="w-full max-w-md h-1.5 bg-zinc-900 rounded-full overflow-hidden mt-1.5">
-                          {isWaitingBytes ? (
+                          {isWaitingBytes || isPreDetecting ? (
                             <div className="h-full w-1/3 bg-rose-600/80 animate-pulse rounded-full" />
                           ) : (
                             <div
                               className={`h-full transition-all duration-300 ${
-                                isPaused ? 'bg-zinc-500' : 'bg-rose-600'
+                                isPaused ? 'bg-zinc-500' : isPreReady ? 'bg-sky-500/70' : 'bg-rose-600'
                               }`}
-                              style={{ width: `${item.progress}%` }}
+                              style={{ width: `${isPreReady && item.progress === 0 ? 8 : item.progress}%` }}
                             />
                           )}
                         </div>

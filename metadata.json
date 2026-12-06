@@ -1,6 +1,6 @@
 {
-  "name": "CineFlow Android & Web Streaming Suite",
-  "description": "Hybrid online & offline video streaming platform with Supabase backend, Android Kotlin Jetpack Compose source code, and HLS ExoPlayer simulation.",
+  "name": "Animstream — Streaming & Hors-Ligne Animés",
+  "description": "Regardez et téléchargez vos animés préférés en VF et VOSTFR sur Animstream, en ligne et hors connexion.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

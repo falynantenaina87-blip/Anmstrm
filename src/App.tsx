@@ -24,7 +24,12 @@ import {
   stripVisualAssetsForHome,
   updateCachedWorkEpisodes
 } from './utils/catalogCache';
-import { togglePauseResumeDownload } from './utils/streamAndQueueLogic';
+import {
+  getNextPreDetectCandidates,
+  togglePauseResumeDownload
+} from './utils/streamAndQueueLogic';
+import { detectStreamsFromLecteurs } from './utils/streamExtractor';
+import { MOCK_CATALOG_WORKS } from './data/mockCatalogData';
 import { IntroSplash } from './components/IntroSplash';
 import { Navbar, NavSection } from './components/Navbar';
 import { HomeCatalog } from './components/HomeCatalog';
@@ -99,6 +104,7 @@ export default function App() {
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const activeControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const preDetectControllersRef = useRef<Map<string, AbortController>>(new Map());
   const selectedWorkIdRef = useRef<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -149,27 +155,26 @@ export default function App() {
         }
       }
 
-      if (!SUPABASE_URL || !SUPABASE_KEY) {
-        setGroupedWorks([]);
-        return;
-      }
-
       setIsLoadingCatalog(true);
       setSyncStatusText('Préparation du catalogue…');
       try {
-        const allWorks = await fetchFullCatalogAtoZ(SUPABASE_URL, SUPABASE_KEY, count => {
-          setSyncStatusText(`Chargement du catalogue… (${count} animés)`);
-        });
+        let allWorks: GroupedWork[] = [];
+        if (SUPABASE_URL && SUPABASE_KEY) {
+          allWorks = await fetchFullCatalogAtoZ(SUPABASE_URL, SUPABASE_KEY, count => {
+            setSyncStatusText(`Chargement du catalogue… (${count} animés)`);
+          });
+        }
+        if (allWorks.length === 0) {
+          allWorks = MOCK_CATALOG_WORKS;
+        }
         const cleanHomeWorks = sortWorksAtoZ(allWorks.map(stripVisualAssetsForHome));
         await saveCachedCatalog(cleanHomeWorks, true);
         setGroupedWorks(cleanHomeWorks);
         void loadDiscovery(cleanHomeWorks);
       } catch (err) {
-        setCatalogError(
-          err instanceof Error
-            ? err.message
-            : 'Catalogue momentanément indisponible. Vérifiez votre connexion.'
-        );
+        const cleanHomeWorks = sortWorksAtoZ(MOCK_CATALOG_WORKS.map(stripVisualAssetsForHome));
+        setGroupedWorks(cleanHomeWorks);
+        void loadDiscovery(cleanHomeWorks);
       } finally {
         setSyncStatusText(null);
         setIsLoadingCatalog(false);
@@ -195,24 +200,22 @@ export default function App() {
       let workWithEpisodes = cleanStart;
 
       if (!work.episodesCached || work.episodes.length === 0) {
-        if (SUPABASE_URL && SUPABASE_KEY) {
-          try {
-            const hydrated = await hydrateWorkEpisodesOnly(SUPABASE_URL, SUPABASE_KEY, cleanStart);
-            workWithEpisodes = stripVisualAssetsForHome({ ...hydrated, episodesCached: true });
-            await updateCachedWorkEpisodes(workWithEpisodes);
-            setGroupedWorks(prev =>
-              prev.map(w => (w.id === workWithEpisodes.id ? workWithEpisodes : w))
-            );
-            if (selectedWorkIdRef.current === workWithEpisodes.id) {
-              setSelectedWork({
-                ...workWithEpisodes,
-                poster_url: work.poster_url || '',
-                backdrop_url: work.backdrop_url || ''
-              });
-            }
-          } catch {
-            // Conserver les données locales
+        try {
+          const hydrated = await hydrateWorkEpisodesOnly(SUPABASE_URL, SUPABASE_KEY, cleanStart);
+          workWithEpisodes = stripVisualAssetsForHome({ ...hydrated, episodesCached: true });
+          await updateCachedWorkEpisodes(workWithEpisodes);
+          setGroupedWorks(prev =>
+            prev.map(w => (w.id === workWithEpisodes.id ? workWithEpisodes : w))
+          );
+          if (selectedWorkIdRef.current === workWithEpisodes.id) {
+            setSelectedWork({
+              ...workWithEpisodes,
+              poster_url: work.poster_url || '',
+              backdrop_url: work.backdrop_url || ''
+            });
           }
+        } catch {
+          // Conserver les données locales
         }
       }
 
@@ -244,7 +247,7 @@ export default function App() {
             .flatMap(ep => ep.sourceFilmIds)
         )
       );
-      if (filmIds.length === 0 || !SUPABASE_URL || !SUPABASE_KEY) return;
+      if (filmIds.length === 0) return;
       try {
         const rows = await fetchLecteursForFilmIds(SUPABASE_URL, SUPABASE_KEY, filmIds);
         const applySeasonRows = (w: GroupedWork): GroupedWork => {
@@ -275,7 +278,6 @@ export default function App() {
       if (episode.lecteursLoaded || episode.sourceFilmIds.length === 0) {
         return episode;
       }
-      if (!SUPABASE_URL || !SUPABASE_KEY) return episode;
       try {
         const rows = await fetchLecteursForFilmIds(SUPABASE_URL, SUPABASE_KEY, episode.sourceFilmIds);
         const updatedEp = mergeLecteursIntoEpisode(episode, rows);
@@ -315,15 +317,130 @@ export default function App() {
     []
   );
 
+  const preDetectQueuedDownload = useCallback(async (item: DownloadItem) => {
+    if (preDetectControllersRef.current.has(item.id)) return;
+    const controller = new AbortController();
+    preDetectControllersRef.current.set(item.id, controller);
+
+    setDownloads(prev =>
+      prev.map(d => (d.id === item.id ? { ...d, preDetectStatus: 'detecting' } : d))
+    );
+
+    const lecteursPool: MergedLecteur[] =
+      item.lecteurs && item.lecteurs.length > 0
+        ? item.lecteurs
+        : item.streamUrl
+        ? [
+            {
+              id: `fallback-${item.id}`,
+              film_id: item.workId,
+              nom_serveur: item.serverName || 'Source',
+              url_iframe: item.streamUrl,
+              langue: item.language || 'VF',
+              statut: 'actif',
+              qualite: item.quality || 'HD'
+            }
+          ]
+        : [];
+
+    try {
+      const detected = await detectStreamsFromLecteurs(item.id, lecteursPool, {
+        targetQuality: item.quality || 'Auto',
+        preferDirectFile: true,
+        languageFilter: item.language || null,
+        maxRobots: 10,
+        signal: controller.signal
+      });
+
+      const best = detected.bestStream;
+      setDownloads(prev =>
+        prev.map(d =>
+          d.id === item.id
+            ? {
+                ...d,
+                preDetectStatus: best ? 'ready' : 'failed',
+                detectedQualities: detected.qualities,
+                resolvedStreamUrl: best?.streamUrl || d.resolvedStreamUrl,
+                resolvedServerName: best?.serverName || d.serverName,
+                resolvedLanguage: (best?.language as LanguageCode | undefined) || d.language,
+                resolvedReferer: best?.iframeUrl || d.resolvedReferer,
+                isDirectStream: best?.isDirectFile,
+                streamUrl: best?.streamUrl || d.streamUrl,
+                serverName: best?.serverName || d.serverName
+              }
+            : d
+        )
+      );
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return;
+      setDownloads(prev =>
+        prev.map(d => (d.id === item.id ? { ...d, preDetectStatus: 'failed' } : d))
+      );
+    } finally {
+      preDetectControllersRef.current.delete(item.id);
+    }
+  }, []);
+
   const startRealDownload = useCallback(async (item: DownloadItem) => {
-    const sourceUrl = item.streamUrl?.trim();
-    if (!sourceUrl || activeControllersRef.current.has(item.id)) return;
+    if (activeControllersRef.current.has(item.id)) return;
 
     const controller = new AbortController();
     activeControllersRef.current.set(item.id, controller);
-    const MAX_IN_MEMORY_BYTES = 150 * 1024 * 1024;
+    const MAX_IN_MEMORY_BYTES = 250 * 1024 * 1024;
 
     try {
+      let sourceUrl = (item.resolvedStreamUrl || item.streamUrl || '').trim();
+      let refererUrl = item.resolvedReferer || '';
+      let detectedQualities = item.detectedQualities || [];
+      let resolvedServerName = item.resolvedServerName || item.serverName;
+
+      // Si pas encore pré-détecté ou si l'URL est encore une iframe / embed, lancer la détection multi-robots
+      const needsRobotExtraction =
+        item.preDetectStatus !== 'ready' ||
+        !item.resolvedStreamUrl ||
+        !isDirectMediaUrl(sourceUrl);
+
+      if (needsRobotExtraction) {
+        const lecteursPool: MergedLecteur[] =
+          item.lecteurs && item.lecteurs.length > 0
+            ? item.lecteurs
+            : sourceUrl
+            ? [
+                {
+                  id: `fallback-${item.id}`,
+                  film_id: item.workId,
+                  nom_serveur: item.serverName || 'Source',
+                  url_iframe: sourceUrl,
+                  langue: item.language || 'VF',
+                  statut: 'actif',
+                  qualite: item.quality || 'HD'
+                }
+              ]
+            : [];
+
+        if (lecteursPool.length > 0) {
+          const detected = await detectStreamsFromLecteurs(item.id, lecteursPool, {
+            targetQuality: item.quality || 'Auto',
+            preferDirectFile: true,
+            languageFilter: item.language || null,
+            maxRobots: 10,
+            signal: controller.signal
+          });
+          if (detected.bestStream) {
+            sourceUrl = detected.bestStream.streamUrl;
+            refererUrl = detected.bestStream.iframeUrl;
+            resolvedServerName = detected.bestStream.serverName;
+          }
+          if (detected.qualities.length > 0) {
+            detectedQualities = detected.qualities;
+          }
+        }
+      }
+
+      if (!sourceUrl) {
+        throw new Error('Aucun flux vidéo détecté sur les serveurs disponibles');
+      }
+
       const lowerUrl = sourceUrl.toLowerCase();
       if (!isDirectMediaUrl(sourceUrl) || lowerUrl.includes('.m3u8') || lowerUrl.includes('.mpd')) {
         setDownloads(prev =>
@@ -334,7 +451,9 @@ export default function App() {
                   progress: 0,
                   status: 'error',
                   fileSize: '',
-                  statusMessage: 'Flux protégé : utilisez l’application Android pour extraire et télécharger'
+                  detectedQualities,
+                  serverName: resolvedServerName,
+                  statusMessage: 'Flux HLS/protégé : utilisez l’application Android pour fusionner et télécharger'
                 }
               : d
           )
@@ -350,7 +469,18 @@ export default function App() {
 
       let response: Response;
       try {
-        response = await fetch(sourceUrl, { signal: controller.signal });
+        try {
+          response = await fetch(sourceUrl, { signal: controller.signal });
+        } catch (directErr) {
+          if (timedOut || (directErr as Error)?.name === 'AbortError') {
+            throw directErr;
+          }
+          // Fallback transparent via le proxy CORS du serveur Animstream
+          const proxyUrl = `/api/proxy-download?url=${encodeURIComponent(sourceUrl)}${
+            refererUrl ? `&referer=${encodeURIComponent(refererUrl)}` : ''
+          }`;
+          response = await fetch(proxyUrl, { signal: controller.signal });
+        }
       } catch (fetchErr) {
         window.clearTimeout(connectTimer);
         if (timedOut) {
@@ -369,6 +499,22 @@ export default function App() {
         await response.body?.cancel().catch(() => undefined);
         throw new Error('Lien expiré ou indisponible');
       }
+
+      // Mettre à jour l'URL résolue & qualités sur l'item avant lecture des octets
+      setDownloads(prev =>
+        prev.map(d =>
+          d.id === item.id
+            ? {
+                ...d,
+                streamUrl: sourceUrl,
+                resolvedStreamUrl: sourceUrl,
+                serverName: resolvedServerName,
+                detectedQualities,
+                preDetectStatus: 'ready'
+              }
+            : d
+        )
+      );
 
       const contentLength = Number(response.headers.get('content-length') || 0);
       if (contentLength > MAX_IN_MEMORY_BYTES) {
@@ -520,9 +666,18 @@ export default function App() {
     const queuedToPromote = downloads.filter(d => d.status === 'queued').slice(0, availableSlots);
 
     if (queuedToPromote.length > 0) {
-      const idsToStart = new Set(queuedToPromote.map(q => q.id));
+      const promoteMap = new Map(queuedToPromote.map(q => [q.id, q]));
       setDownloads(prev =>
-        prev.map(d => (idsToStart.has(d.id) ? { ...d, status: 'detecting', progress: 0 } : d))
+        prev.map(d => {
+          const promoted = promoteMap.get(d.id);
+          if (!promoted) return d;
+          const alreadyReady = d.preDetectStatus === 'ready' && Boolean(d.resolvedStreamUrl);
+          return {
+            ...d,
+            status: alreadyReady ? 'downloading' : 'detecting',
+            progress: 0
+          };
+        })
       );
     }
 
@@ -531,7 +686,15 @@ export default function App() {
         void startRealDownload(active);
       }
     }
-  }, [downloads, startRealDownload]);
+
+    // Pré-détecter en arrière-plan le flux des 2 prochains épisodes en attente pendant que les 2 premiers téléchargent
+    const preDetectTargets = getNextPreDetectCandidates(downloads, 2);
+    for (const candidate of preDetectTargets) {
+      if (!preDetectControllersRef.current.has(candidate.id)) {
+        void preDetectQueuedDownload(candidate);
+      }
+    }
+  }, [downloads, startRealDownload, preDetectQueuedDownload]);
 
   const handleSavePlaybackProgress = (
     episodeKey: string,
@@ -589,7 +752,9 @@ export default function App() {
       status: activeCount < 2 ? 'detecting' : 'queued',
       fileSize: '',
       streamUrl: lecteur.url_iframe,
-      downloadDate: Date.now()
+      downloadDate: Date.now(),
+      lecteurs: [lecteur, ...episode.lecteurs.filter(l => l.id !== lecteur.id)],
+      preDetectStatus: 'idle'
     };
 
     setDownloads(prev => [newItem, ...prev]);
@@ -611,7 +776,7 @@ export default function App() {
           .flatMap(ep => ep.sourceFilmIds)
       )
     );
-    if (missingIds.length > 0 && SUPABASE_URL && SUPABASE_KEY) {
+    if (missingIds.length > 0) {
       try {
         const fetchedRows = await fetchLecteursForFilmIds(SUPABASE_URL, SUPABASE_KEY, missingIds);
         hydratedEpisodes = episodes.map(ep => {
@@ -624,13 +789,14 @@ export default function App() {
       }
     }
 
+    const orderedEpisodes = [...hydratedEpisodes].sort((a, b) => a.episode - b.episode);
     const existingIds = new Set(downloads.map(d => d.id));
     let activeCount = downloads.filter(
       d => d.status === 'downloading' || d.status === 'detecting'
     ).length;
     const toAdd: DownloadItem[] = [];
 
-    for (const ep of hydratedEpisodes) {
+    for (const ep of orderedEpisodes) {
       if (existingIds.has(ep.key)) continue;
       const bestLecteur =
         (languageFilter
@@ -651,7 +817,7 @@ export default function App() {
         episodeTitle: ep.episode_title,
         seasonNumber: ep.saison,
         episodeNumber: ep.episode,
-        language: bestLecteur.langue,
+        language: languageFilter || bestLecteur.langue,
         quality,
         serverName: bestLecteur.nom_serveur,
         posterUrl: '',
@@ -659,17 +825,19 @@ export default function App() {
         status: isSlotFree ? 'detecting' : 'queued',
         fileSize: '',
         streamUrl: bestLecteur.url_iframe,
-        downloadDate: Date.now()
+        downloadDate: Date.now(),
+        lecteurs: ep.lecteurs,
+        preDetectStatus: 'idle'
       });
     }
 
     if (toAdd.length === 0) {
-      showToast(`Tous les épisodes de la saison ${season} sont déjà enregistrés.`);
+      showToast(`Tous les épisodes sélectionnés de la saison ${season} sont déjà enregistrés.`);
       return;
     }
 
     setDownloads(prev => [...toAdd, ...prev]);
-    showToast(`${toAdd.length} épisodes de la saison ${season} ajoutés (${quality}).`);
+    showToast(`${toAdd.length} épisode(s) de la saison ${season} ajouté(s) (${quality}).`);
   };
 
   const handleTogglePauseResume = (id: string) => {
@@ -677,6 +845,11 @@ export default function App() {
     if (controller) {
       controller.abort();
       activeControllersRef.current.delete(id);
+    }
+    const preCtrl = preDetectControllersRef.current.get(id);
+    if (preCtrl) {
+      preCtrl.abort();
+      preDetectControllersRef.current.delete(id);
     }
     setDownloads(prev => togglePauseResumeDownload(prev, id, 2));
   };
@@ -687,6 +860,11 @@ export default function App() {
     if (controller) {
       controller.abort();
       activeControllersRef.current.delete(id);
+    }
+    const preCtrl = preDetectControllersRef.current.get(id);
+    if (preCtrl) {
+      preCtrl.abort();
+      preDetectControllersRef.current.delete(id);
     }
     if (target?.streamUrl && 'caches' in window) {
       try {
@@ -860,6 +1038,7 @@ export default function App() {
             void ensureEpisodeLecteurs(selectedWork.id, episode);
           }}
           onLoadSeasonLecteurs={ensureSeasonLecteurs}
+          onHydrateEpisodeLecteurs={ensureEpisodeLecteurs}
           onDownloadSeasonBatch={handleDownloadSeasonBatch}
           downloadedKeys={downloadedCompletedKeys}
         />
@@ -886,6 +1065,8 @@ export default function App() {
           onClose={() => setActiveEpisodeContext(null)}
           onDownloadEpisode={handleDownloadEpisode}
           onDownloadSeasonBatch={handleDownloadSeasonBatch}
+          downloadedKeys={downloadedCompletedKeys}
+          onHydrateEpisodeLecteurs={ensureEpisodeLecteurs}
           startPlayingImmediately={activeEpisodeContext.startPlaying}
         />
       )}

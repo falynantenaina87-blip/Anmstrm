@@ -302,7 +302,7 @@ class DownloadWorker(
                         primaryLecteur = primaryLecteur,
                         targetQuality = targetQuality,
                         timeoutPerServerMs = 5_000L,
-                        maxCandidates = 3,
+                        maxCandidates = 8,
                         excludeLecteurIds = failedLecteurIds,
                         onAttempt = { idx, total, serverName ->
                             runCatching<Unit> {
@@ -590,3 +590,92 @@ class DownloadWorker(
         }
     }
 }
+
+/**
+ * Worker de pré-détection en arrière-plan : détecte le flux vidéo et les qualités
+ * des 2 prochains épisodes en file d'attente pendant que les 2 premiers téléchargent.
+ */
+@OptIn(UnstableApi::class)
+class StreamPreDetectWorker(
+    appContext: Context,
+    workerParams: WorkerParameters
+) : CoroutineWorker(appContext, workerParams) {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    override suspend fun doWork(): Result {
+        val episodeKey = inputData.getString("EPISODE_KEY") ?: return Result.success()
+        val dao = AppDatabase.getDatabase(applicationContext).downloadDao()
+        val entity = dao.getDownloadById(episodeKey) ?: return Result.success()
+
+        if (entity.status != DownloadStatus.QUEUED.name || entity.preDetectStatus == "READY") {
+            return Result.success()
+        }
+
+        dao.updatePreDetectStatus(episodeKey, "DETECTING")
+
+        return try {
+            val targetQuality = DownloadQuality.fromLabel(entity.targetQuality)
+            val extractor = WebViewStreamExtractor(applicationContext)
+            val fallbackList = runCatching {
+                json.decodeFromString<List<ResolvedLecteur>>(entity.fallbackLecteursJson)
+            }.getOrDefault(emptyList())
+
+            val primaryLecteur = ResolvedLecteur(
+                id = entity.id,
+                filmId = entity.filmId,
+                nomServeur = entity.serverName,
+                urlIframe = entity.iframeUrl,
+                langue = LangueCode.fromRaw(entity.language),
+                statut = StatutLecteur.ACTIF,
+                qualite = entity.targetQuality
+            )
+            val allLecteurs = if (fallbackList.isNotEmpty()) fallbackList else listOf(primaryLecteur)
+            val pseudoEpisode = GroupedEpisode(
+                key = episodeKey,
+                titreSerie = entity.title,
+                saison = entity.seasonNumber,
+                episode = entity.episodeNumber,
+                cleTri = "${entity.seasonNumber.toString().padStart(3, '0')}|${entity.episodeNumber.toString().padStart(4, '0')}",
+                episodeTitle = entity.episodeTitle,
+                synopsis = "",
+                duration = "",
+                availableLanguages = allLecteurs.map { it.langue }.distinct(),
+                lecteurs = allLecteurs
+            )
+
+            val qualityInfo = extractor.detectAvailableQualities(pseudoEpisode, maxRobots = 8)
+            val extracted = extractor.extractWithFallback(
+                episode = pseudoEpisode,
+                primaryLecteur = primaryLecteur,
+                targetQuality = targetQuality,
+                timeoutPerServerMs = 5_000L,
+                maxCandidates = 8
+            ) ?: qualityInfo.bestStream
+
+            if (extracted != null && extracted.streamUrl.startsWith("http", ignoreCase = true)) {
+                val mergedQualities = (qualityInfo.qualities + extracted.detectedQualities)
+                    .distinct()
+                    .joinToString(",")
+                dao.updatePreDetectionResult(
+                    id = episodeKey,
+                    preDetectStatus = "READY",
+                    detectedQualities = mergedQualities,
+                    streamUrl = extracted.streamUrl.trim(),
+                    referer = extracted.referer,
+                    userAgent = extracted.userAgent,
+                    origin = extracted.origin,
+                    cookie = extracted.cookie
+                )
+            } else {
+                dao.updatePreDetectStatus(episodeKey, "FAILED")
+            }
+            Result.success()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            runCatching { dao.updatePreDetectStatus(episodeKey, "IDLE") }
+            Result.success()
+        }
+    }
+}
+

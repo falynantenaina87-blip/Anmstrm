@@ -31,6 +31,11 @@ import coil.request.ImageRequest
 import com.cineflow.app.data.model.DownloadQuality
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.GroupedWork
+import com.cineflow.app.data.model.LangueCode
+import com.cineflow.app.extractor.WebViewStreamExtractor
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 @Composable
 fun SeriesDetailScreen(
@@ -39,8 +44,9 @@ fun SeriesDetailScreen(
     onBack: () -> Unit,
     onSelectEpisode: (GroupedEpisode) -> Unit,
     onSeasonSelected: (Int) -> Unit = {},
-    onDownloadSeasonBatch: (season: Int, episodes: List<GroupedEpisode>, quality: DownloadQuality) -> Unit
+    onDownloadSeasonBatch: (season: Int, episodes: List<GroupedEpisode>, preferredLanguage: LangueCode?, quality: DownloadQuality) -> Unit
 ) {
+    val context = LocalContext.current
     var selectedSeason by remember(work.id) {
         mutableIntStateOf(work.seasons.firstOrNull() ?: 1)
     }
@@ -50,7 +56,9 @@ fun SeriesDetailScreen(
         }
     }
     var episodePage by remember(work.id, selectedSeason) { mutableIntStateOf(0) }
-    var showBatchQualityDialog by remember { mutableStateOf(false) }
+    var showBatchSelectionDialog by remember { mutableStateOf(false) }
+    val detectedQualitiesMap = remember(work.id) { mutableStateMapOf<String, List<String>>() }
+    val detectingEpisodeKeys = remember(work.id) { mutableStateMapOf<String, Boolean>() }
 
     val seasonEpisodes = remember(work, selectedSeason) {
         work.episodes.filter { it.saison == selectedSeason }.distinctBy { it.key }
@@ -64,14 +72,37 @@ fun SeriesDetailScreen(
         if (start < end) seasonEpisodes.subList(start, end) else emptyList()
     }
 
-    if (showBatchQualityDialog && seasonEpisodes.isNotEmpty()) {
-        DownloadQualityDialog(
-            title = "Qualité pour la saison $selectedSeason",
-            subtitle = "${work.titreSerie} • ${seasonEpisodes.size} épisode(s)",
-            onDismiss = { showBatchQualityDialog = false },
-            onConfirm = { quality ->
-                showBatchQualityDialog = false
-                onDownloadSeasonBatch(selectedSeason, seasonEpisodes, quality)
+    LaunchedEffect(visibleEpisodes) {
+        val extractor = WebViewStreamExtractor(context)
+        val semaphore = Semaphore(4)
+        visibleEpisodes.forEach { ep ->
+            if (!detectedQualitiesMap.containsKey(ep.key) && ep.lecteurs.isNotEmpty()) {
+                detectingEpisodeKeys[ep.key] = true
+                launch {
+                    semaphore.withPermit {
+                        val res = runCatching { extractor.detectAvailableQualities(ep, maxRobots = 8) }.getOrNull()
+                        detectedQualitiesMap[ep.key] = res?.qualities.orEmpty()
+                        detectingEpisodeKeys[ep.key] = false
+                    }
+                }
+            }
+        }
+    }
+
+    if (showBatchSelectionDialog && seasonEpisodes.isNotEmpty()) {
+        EpisodeDownloadSelectionDialog(
+            title = "${work.titreSerie} • Saison $selectedSeason",
+            episodes = seasonEpisodes,
+            downloadedKeys = downloadedEpisodeKeys,
+            initialQualitiesMap = detectedQualitiesMap.toMap(),
+            onQualitiesDetected = { epKey, qs ->
+                detectedQualitiesMap[epKey] = qs
+                detectingEpisodeKeys[epKey] = false
+            },
+            onDismiss = { showBatchSelectionDialog = false },
+            onConfirm = { chosenEpisodes, lang, quality ->
+                showBatchSelectionDialog = false
+                onDownloadSeasonBatch(selectedSeason, chosenEpisodes, lang, quality)
             }
         )
     }
@@ -289,7 +320,7 @@ fun SeriesDetailScreen(
                         )
 
                         OutlinedButton(
-                            onClick = { showBatchQualityDialog = true },
+                            onClick = { showBatchSelectionDialog = true },
                             shape = RoundedCornerShape(12.dp),
                             border = ButtonDefaults.outlinedButtonBorder(enabled = true)
                         ) {
@@ -369,6 +400,9 @@ fun SeriesDetailScreen(
                 EpisodeRowCard(
                     episode = episode,
                     isDownloaded = downloadedEpisodeKeys.contains(episode.key),
+                    isDetectingQualities = detectingEpisodeKeys[episode.key] == true ||
+                        (!detectedQualitiesMap.containsKey(episode.key) && (episode.lecteurs.isNotEmpty() || !episode.lecteursLoaded)),
+                    detectedQualities = detectedQualitiesMap[episode.key].orEmpty(),
                     onClick = { onSelectEpisode(episode) }
                 )
             }
@@ -380,6 +414,8 @@ fun SeriesDetailScreen(
 private fun EpisodeRowCard(
     episode: GroupedEpisode,
     isDownloaded: Boolean,
+    isDetectingQualities: Boolean,
+    detectedQualities: List<String>,
     onClick: () -> Unit
 ) {
     Surface(
@@ -412,8 +448,37 @@ private fun EpisodeRowCard(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (isDetectingQualities) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 1.6.dp,
+                            color = Color(0xFFFBBF24)
+                        )
+                    }
+                }
+
+                if (!isDetectingQualities && detectedQualities.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(5.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(detectedQualities) { q ->
+                            Surface(
+                                color = Color(0xFF181B26),
+                                shape = RoundedCornerShape(5.dp),
+                                modifier = Modifier.border(0.5.dp, Color(0xFF2E3448), RoundedCornerShape(5.dp))
+                            ) {
+                                Text(
+                                    text = q,
+                                    color = Color(0xFFE4E4E7),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))

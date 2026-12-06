@@ -125,6 +125,17 @@ export interface ConnectionStatus {
 
 export type DownloadQuality = 'Auto' | '1080p' | '720p' | '480p' | '360p' | '240p';
 
+export type PreDetectionStatus = 'idle' | 'detecting' | 'ready' | 'failed';
+
+export interface EpisodeQualityState {
+  status: 'idle' | 'detecting' | 'ready' | 'unavailable';
+  qualities: DownloadQuality[];
+  bestStreamUrl?: string;
+  resolvedServerName?: string;
+  resolvedLanguage?: LanguageCode;
+  isDirectFile?: boolean;
+}
+
 export interface DownloadItem {
   id: string;
   workId: string;
@@ -143,6 +154,14 @@ export interface DownloadItem {
   localPath?: string;
   streamUrl?: string;
   downloadDate: number | string;
+  lecteurs?: MergedLecteur[];
+  detectedQualities?: DownloadQuality[];
+  preDetectStatus?: PreDetectionStatus;
+  resolvedStreamUrl?: string;
+  resolvedServerName?: string;
+  resolvedLanguage?: LanguageCode;
+  resolvedReferer?: string;
+  isDirectStream?: boolean;
 }
 
 export interface PlaybackProgress {

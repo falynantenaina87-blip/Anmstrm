@@ -131,6 +131,7 @@ class DownloadQueueManager(private val context: Context) {
     fun pauseDownload(episodeKey: String) {
         scope.launch {
             runCatching { workManager.cancelUniqueWork("dl_$episodeKey") }
+            runCatching { workManager.cancelUniqueWork("predetect_$episodeKey") }
             runCatching { dao.updateStatusKeepProgress(episodeKey, DownloadStatus.PAUSED.name) }
             runCatching {
                 DownloadService.sendSetStopReason(
@@ -162,6 +163,7 @@ class DownloadQueueManager(private val context: Context) {
     fun deleteDownload(episodeKey: String) {
         scope.launch {
             runCatching { workManager.cancelUniqueWork("dl_$episodeKey") }
+            runCatching { workManager.cancelUniqueWork("predetect_$episodeKey") }
             CineFlowDownloadService.clearHeadersForDownload(episodeKey)
             runCatching {
                 DownloadService.sendRemoveDownload(
@@ -189,13 +191,36 @@ class DownloadQueueManager(private val context: Context) {
                 }
                 val slotsAvailable = (2 - activeCount).coerceAtLeast(0)
 
-                pending
-                    .filter { it.status == DownloadStatus.QUEUED.name }
-                    .take(slotsAvailable)
-                    .forEach { entity ->
-                        val request = OneTimeWorkRequestBuilder<DownloadWorker>()
-                            .setInputData(workDataOf("EPISODE_KEY" to entity.id))
-                            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                val queuedList = pending.filter { it.status == DownloadStatus.QUEUED.name }
+                val promoted = queuedList.take(slotsAvailable)
+                val promotedIds = promoted.map { it.id }.toSet()
+
+                promoted.forEach { entity ->
+                    val request = OneTimeWorkRequestBuilder<DownloadWorker>()
+                        .setInputData(workDataOf("EPISODE_KEY" to entity.id))
+                        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                        .setConstraints(
+                            Constraints.Builder()
+                                .setRequiredNetworkType(NetworkType.CONNECTED)
+                                .build()
+                        )
+                        .build()
+
+                    wm.enqueueUniqueWork(
+                        "dl_${entity.id}",
+                        if (forceReplace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+                        request
+                    )
+                }
+
+                // Pré-détection simultanée des 2 prochains épisodes en liste d'attente
+                queuedList
+                    .filter { !promotedIds.contains(it.id) }
+                    .take(2)
+                    .filter { it.preDetectStatus == "IDLE" || it.preDetectStatus.isBlank() }
+                    .forEach { queuedEntity ->
+                        val preDetectReq = OneTimeWorkRequestBuilder<StreamPreDetectWorker>()
+                            .setInputData(workDataOf("EPISODE_KEY" to queuedEntity.id))
                             .setConstraints(
                                 Constraints.Builder()
                                     .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -204,9 +229,9 @@ class DownloadQueueManager(private val context: Context) {
                             .build()
 
                         wm.enqueueUniqueWork(
-                            "dl_${entity.id}",
-                            if (forceReplace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
-                            request
+                            "predetect_${queuedEntity.id}",
+                            ExistingWorkPolicy.KEEP,
+                            preDetectReq
                         )
                     }
             }
