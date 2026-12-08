@@ -68,6 +68,7 @@ import com.cineflow.app.data.local.DownloadStatus
 import com.cineflow.app.data.local.DownloadedEpisodeEntity
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.GroupedWork
+import com.cineflow.app.data.model.LangueCode
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
 import com.cineflow.app.data.repository.DiscoverySpotlight
@@ -119,11 +120,13 @@ private fun AnimstreamApp() {
     val downloadedKeys = remember(downloads) {
         downloads.filter { it.status == DownloadStatus.COMPLETED.name }.map { it.id }.toSet()
     }
-    val downloadedLanguageMap = remember(downloads) {
+    val downloadedLanguageMap: Map<String, LangueCode> = remember(downloads) {
         downloads
             .filter { it.status == DownloadStatus.COMPLETED.name }
-            .associate {
-                it.id to (LangueCode.fromRaw(it.language).toDownloadLanguageOrNull() ?: LangueCode.fromRaw(it.language))
+            .associate { item: DownloadedEpisodeEntity ->
+                val rawLang = LangueCode.fromRaw(item.language)
+                val normalizedLang: LangueCode = rawLang.toDownloadLanguageOrNull() ?: rawLang
+                item.id to normalizedLang
             }
     }
 

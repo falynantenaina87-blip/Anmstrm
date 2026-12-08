@@ -24,6 +24,7 @@ import android.webkit.WebViewClient
 import androidx.core.os.HandlerCompat
 import com.cineflow.app.data.model.DownloadQuality
 import com.cineflow.app.data.model.GroupedEpisode
+import com.cineflow.app.data.model.LangueCode
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
 import com.cineflow.app.worker.CloudflareSessionStore
@@ -782,7 +783,7 @@ class WebViewStreamExtractor(private val context: Context) {
         maxRobots: Int = 12,
         languageFilter: LangueCode? = null
     ): DetectedEpisodeQualities = withContext(Dispatchers.IO) {
-        val strictLang = languageFilter?.toDownloadLanguageOrNull() ?: languageFilter
+        val strictLang: LangueCode? = languageFilter?.toDownloadLanguageOrNull() ?: languageFilter
         val langScoped = if (strictLang != null) {
             episode.lecteurs.filter { it.langue.matchesDownloadLanguage(strictLang) }
         } else {
@@ -853,7 +854,7 @@ class WebViewStreamExtractor(private val context: Context) {
         strictLanguage: LangueCode? = null,
         onAttempt: ((index: Int, total: Int, serverName: String) -> Unit)? = null
     ): StreamResult? {
-        val resolvedStrictLang = strictLanguage?.toDownloadLanguageOrNull() ?: strictLanguage
+        val resolvedStrictLang: LangueCode? = strictLanguage?.toDownloadLanguageOrNull() ?: strictLanguage
         val primaryNormalized = primaryLecteur.copy(urlIframe = normalizeUrl(primaryLecteur.urlIframe))
 
         val activeOthers = episode.lecteurs
