@@ -1,7 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { GroupedWork, GroupedEpisode, DownloadQuality, EpisodeQualityState, LanguageCode } from '../types';
+import {
+  GroupedWork,
+  GroupedEpisode,
+  DownloadLanguage,
+  DownloadQuality,
+  EpisodeQualityState,
+  LanguageCode
+} from '../types';
+import { DownloadQualityModal } from './DownloadQualityModal';
 import { DownloadSelectionModal } from './DownloadSelectionModal';
-import { probeEpisodesQualitiesPool } from '../utils/streamExtractor';
+import {
+  getEpisodeAvailableDownloadLanguages,
+  probeEpisodesQualitiesPool
+} from '../utils/streamExtractor';
 import { X, Play, Download, CheckCircle2, Layers, Loader2 } from 'lucide-react';
 
 interface DetailModalProps {
@@ -14,10 +25,11 @@ interface DetailModalProps {
     work: GroupedWork,
     season: number,
     episodes: GroupedEpisode[],
-    languageFilter?: LanguageCode | null,
+    languageFilter: DownloadLanguage,
     quality?: DownloadQuality
   ) => void;
   downloadedKeys: string[];
+  downloadedLanguageMap?: Record<string, LanguageCode | undefined>;
 }
 
 const EPISODES_PER_PAGE = 50;
@@ -29,17 +41,20 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   onLoadSeasonLecteurs,
   onHydrateEpisodeLecteurs,
   onDownloadSeasonBatch,
-  downloadedKeys
+  downloadedKeys,
+  downloadedLanguageMap
 }) => {
   const [selectedSeason, setSelectedSeason] = useState<number>(work.seasons[0] || 1);
   const [episodePage, setEpisodePage] = useState<number>(0);
   const [showSelectionModal, setShowSelectionModal] = useState(false);
+  const [quickDownloadEpisode, setQuickDownloadEpisode] = useState<GroupedEpisode | null>(null);
   const [episodeQualityMap, setEpisodeQualityMap] = useState<Record<string, EpisodeQualityState>>({});
 
   useEffect(() => {
     setSelectedSeason(work.seasons[0] || 1);
     setEpisodePage(0);
     setEpisodeQualityMap({});
+    setQuickDownloadEpisode(null);
   }, [work.id, work.seasons]);
 
   useEffect(() => {
@@ -324,9 +339,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     {!isDownloaded && (
                       <button
                         type="button"
-                        onClick={() =>
-                          onDownloadSeasonBatch(work, selectedSeason, [ep], null, 'Auto')
-                        }
+                        onClick={() => setQuickDownloadEpisode(ep)}
                         aria-label={`Télécharger ${ep.episode_title}`}
                         title={`Télécharger ${ep.code_episode || `Ép. ${ep.episode}`}`}
                         className="p-2.5 rounded-xl bg-[#181B26] hover:bg-zinc-800 border border-white/[0.08] text-zinc-300 hover:text-white transition-colors cursor-pointer"
@@ -351,12 +364,27 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         </div>
       </div>
 
+      {quickDownloadEpisode && (
+        <DownloadQualityModal
+          title="Télécharger l’épisode"
+          subtitle={`${work.titre_serie} • S${quickDownloadEpisode.saison} Ép.${quickDownloadEpisode.episode}`}
+          availableLanguages={getEpisodeAvailableDownloadLanguages(quickDownloadEpisode)}
+          onClose={() => setQuickDownloadEpisode(null)}
+          onConfirm={(quality, chosenLang) => {
+            const targetEp = quickDownloadEpisode;
+            setQuickDownloadEpisode(null);
+            onDownloadSeasonBatch(work, selectedSeason, [targetEp], chosenLang, quality);
+          }}
+        />
+      )}
+
       {showSelectionModal && (
         <DownloadSelectionModal
           work={work}
           season={selectedSeason}
           episodes={seasonEpisodes}
           downloadedKeys={downloadedKeys}
+          downloadedLanguageMap={downloadedLanguageMap}
           externalQualityMap={episodeQualityMap}
           onUpdateQualityMap={(epKey, state) =>
             setEpisodeQualityMap(prev => ({ ...prev, [epKey]: state }))

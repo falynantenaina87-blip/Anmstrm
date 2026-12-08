@@ -249,11 +249,17 @@ class DownloadWorker(
         return try {
             val targetQuality = DownloadQuality.fromLabel(entity.targetQuality)
             val extractor = WebViewStreamExtractor(applicationContext)
+            val strictLang = LangueCode.fromRaw(entity.language).toDownloadLanguageOrNull()
             val fallbackList = runCatching {
                 json.decodeFromString<List<ResolvedLecteur>>(entity.fallbackLecteursJson)
             }.getOrDefault(emptyList())
+            val scopedFallbackList = if (strictLang != null) {
+                fallbackList.filter { it.langue.matchesDownloadLanguage(strictLang) }
+            } else {
+                fallbackList
+            }
 
-            val primaryLecteur = ResolvedLecteur(
+            val rawPrimaryLecteur = ResolvedLecteur(
                 id = entity.id,
                 filmId = entity.filmId,
                 nomServeur = entity.serverName,
@@ -262,7 +268,24 @@ class DownloadWorker(
                 statut = StatutLecteur.ACTIF,
                 qualite = entity.targetQuality
             )
-            val allLecteurs = if (fallbackList.isNotEmpty()) fallbackList else listOf(primaryLecteur)
+            val primaryLecteur = if (strictLang == null || rawPrimaryLecteur.langue.matchesDownloadLanguage(strictLang)) {
+                rawPrimaryLecteur
+            } else {
+                scopedFallbackList.firstOrNull() ?: rawPrimaryLecteur
+            }
+
+            if (strictLang != null && scopedFallbackList.isEmpty() && !primaryLecteur.langue.matchesDownloadLanguage(strictLang)) {
+                dao.updateError(
+                    id = episodeKey,
+                    status = DownloadStatus.ERROR.name,
+                    progress = preservedProgress,
+                    errorMessage = "Aucune source ${strictLang.label} disponible pour cet épisode"
+                )
+                DownloadQueueManager.schedulePendingWork(applicationContext)
+                return Result.failure()
+            }
+
+            val allLecteurs = if (scopedFallbackList.isNotEmpty()) scopedFallbackList else listOf(primaryLecteur)
             val pseudoEpisode = GroupedEpisode(
                 key = episodeKey,
                 titreSerie = entity.title,
@@ -294,14 +317,16 @@ class DownloadWorker(
                 // Zéro latence au démarrage : faire confiance au lien frais sans pré-test bloquant (fallback automatique sur 401/403/404/410)
                 if (streamAttempt == 1 && preDetectedFresh) {
                     val matchedLecteur = allLecteurs.firstOrNull { it.id == preferredLecteurId } ?: primaryLecteur
-                    resolvedStream = StreamResult(
-                        streamUrl = entity.streamUrl,
-                        referer = entity.referer,
-                        userAgent = entity.userAgent,
-                        origin = entity.origin,
-                        cookie = entity.cookie,
-                        usedLecteur = matchedLecteur
-                    )
+                    if (strictLang == null || matchedLecteur.langue.matchesDownloadLanguage(strictLang)) {
+                        resolvedStream = StreamResult(
+                            streamUrl = entity.streamUrl,
+                            referer = entity.referer,
+                            userAgent = entity.userAgent,
+                            origin = entity.origin,
+                            cookie = entity.cookie,
+                            usedLecteur = matchedLecteur
+                        )
+                    }
                 }
 
                 if (resolvedStream == null) {
@@ -313,6 +338,7 @@ class DownloadWorker(
                         maxCandidates = 12,
                         excludeLecteurIds = failedLecteurIds,
                         preferredLecteurId = preferredLecteurId,
+                        strictLanguage = strictLang,
                         onAttempt = { idx, total, serverName ->
                             safeSetForegroundAsync(
                                 entity.title,
@@ -338,6 +364,10 @@ class DownloadWorker(
                 }
 
                 StreamFreshnessStore.recordExtraction(applicationContext, episodeKey, extracted.usedLecteur.id)
+                val actualLanguageLabel = strictLang?.label
+                    ?: extracted.usedLecteur.langue.toDownloadLanguageOrNull()?.label
+                    ?: extracted.usedLecteur.langue.label
+                val actualServerName = extracted.usedLecteur.nomServeur
 
                 val cleanStreamUrl = extracted.streamUrl.trim()
                 if (!cleanStreamUrl.startsWith("http://", ignoreCase = true) &&
@@ -368,7 +398,9 @@ class DownloadWorker(
                         referer = extracted.referer,
                         userAgent = extracted.userAgent,
                         origin = extracted.origin,
-                        cookie = extracted.cookie
+                        cookie = extracted.cookie,
+                        language = actualLanguageLabel,
+                        serverName = actualServerName
                     )
 
                     safeSetForeground(entity.title, "Connexion au flux (0%)…")
@@ -432,7 +464,9 @@ class DownloadWorker(
                             referer = extracted.referer,
                             userAgent = extracted.userAgent,
                             origin = extracted.origin,
-                            cookie = extracted.cookie
+                            cookie = extracted.cookie,
+                            language = actualLanguageLabel,
+                            serverName = actualServerName
                         )
                         dao.updateProgressAndSize(
                             id = episodeKey,
@@ -487,7 +521,9 @@ class DownloadWorker(
                         referer = extracted.referer,
                         userAgent = extracted.userAgent,
                         origin = extracted.origin,
-                        cookie = extracted.cookie
+                        cookie = extracted.cookie,
+                        language = actualLanguageLabel,
+                        serverName = actualServerName
                     )
 
                     safeSetForeground(entity.title, "Analyse de la playlist HLS…")
@@ -556,7 +592,9 @@ class DownloadWorker(
                             referer = extracted.referer,
                             userAgent = extracted.userAgent,
                             origin = extracted.origin,
-                            cookie = extracted.cookie
+                            cookie = extracted.cookie,
+                            language = actualLanguageLabel,
+                            serverName = actualServerName
                         )
                         dao.updateProgressAndSize(
                             id = episodeKey,
@@ -627,7 +665,9 @@ class DownloadWorker(
                     referer = extracted.referer,
                     userAgent = extracted.userAgent,
                     origin = extracted.origin,
-                    cookie = extracted.cookie
+                    cookie = extracted.cookie,
+                    language = actualLanguageLabel,
+                    serverName = actualServerName
                 )
 
                 safeSetForeground(entity.title, "Connexion au flux (0%)…")
@@ -873,11 +913,17 @@ class StreamPreDetectWorker(
         return try {
             val targetQuality = DownloadQuality.fromLabel(entity.targetQuality)
             val extractor = WebViewStreamExtractor(applicationContext)
+            val strictLang = LangueCode.fromRaw(entity.language).toDownloadLanguageOrNull()
             val fallbackList = runCatching {
                 json.decodeFromString<List<ResolvedLecteur>>(entity.fallbackLecteursJson)
             }.getOrDefault(emptyList())
+            val scopedFallbackList = if (strictLang != null) {
+                fallbackList.filter { it.langue.matchesDownloadLanguage(strictLang) }
+            } else {
+                fallbackList
+            }
 
-            val primaryLecteur = ResolvedLecteur(
+            val rawPrimaryLecteur = ResolvedLecteur(
                 id = entity.id,
                 filmId = entity.filmId,
                 nomServeur = entity.serverName,
@@ -886,7 +932,18 @@ class StreamPreDetectWorker(
                 statut = StatutLecteur.ACTIF,
                 qualite = entity.targetQuality
             )
-            val allLecteurs = if (fallbackList.isNotEmpty()) fallbackList else listOf(primaryLecteur)
+            val primaryLecteur = if (strictLang == null || rawPrimaryLecteur.langue.matchesDownloadLanguage(strictLang)) {
+                rawPrimaryLecteur
+            } else {
+                scopedFallbackList.firstOrNull() ?: rawPrimaryLecteur
+            }
+
+            if (strictLang != null && scopedFallbackList.isEmpty() && !primaryLecteur.langue.matchesDownloadLanguage(strictLang)) {
+                dao.updatePreDetectStatus(episodeKey, "FAILED")
+                return Result.success()
+            }
+
+            val allLecteurs = if (scopedFallbackList.isNotEmpty()) scopedFallbackList else listOf(primaryLecteur)
             val pseudoEpisode = GroupedEpisode(
                 key = episodeKey,
                 titreSerie = entity.title,
@@ -900,20 +957,31 @@ class StreamPreDetectWorker(
                 lecteurs = allLecteurs
             )
 
-            val qualityInfo = extractor.detectAvailableQualities(pseudoEpisode, maxRobots = 12)
+            val qualityInfo = extractor.detectAvailableQualities(
+                episode = pseudoEpisode,
+                maxRobots = 12,
+                languageFilter = strictLang
+            )
+            val bestFallback = qualityInfo.bestStream?.takeIf {
+                strictLang == null || it.usedLecteur.langue.matchesDownloadLanguage(strictLang)
+            }
             val extracted = extractor.extractWithFallback(
                 episode = pseudoEpisode,
                 primaryLecteur = primaryLecteur,
                 targetQuality = targetQuality,
                 timeoutPerServerMs = 8_500L,
-                maxCandidates = 12
-            ) ?: qualityInfo.bestStream
+                maxCandidates = 12,
+                strictLanguage = strictLang
+            ) ?: bestFallback
 
             if (extracted != null && extracted.streamUrl.startsWith("http", ignoreCase = true)) {
                 StreamFreshnessStore.recordExtraction(applicationContext, episodeKey, extracted.usedLecteur.id)
                 val mergedQualities = (qualityInfo.qualities + extracted.detectedQualities)
                     .distinct()
                     .joinToString(",")
+                val actualLanguageLabel = strictLang?.label
+                    ?: extracted.usedLecteur.langue.toDownloadLanguageOrNull()?.label
+                    ?: extracted.usedLecteur.langue.label
                 dao.updatePreDetectionResult(
                     id = episodeKey,
                     preDetectStatus = "READY",
@@ -922,7 +990,9 @@ class StreamPreDetectWorker(
                     referer = extracted.referer,
                     userAgent = extracted.userAgent,
                     origin = extracted.origin,
-                    cookie = extracted.cookie
+                    cookie = extracted.cookie,
+                    language = actualLanguageLabel,
+                    serverName = extracted.usedLecteur.nomServeur
                 )
             } else {
                 dao.updatePreDetectStatus(episodeKey, "FAILED")

@@ -21,9 +21,15 @@ import {
   togglePauseResumeDownload
 } from './streamAndQueueLogic';
 import {
+  clearDetectionCacheForEpisode,
+  detectStreamsFromLecteurs,
+  DOWNLOAD_LANGUAGES,
+  getEpisodeAvailableDownloadLanguages,
   hasExpiringTokenUrl,
   isLikelyDecoyUrl,
   isStreamEntryExpired,
+  lecteurMatchesDownloadLanguage,
+  normalizeDownloadLanguage,
   selectBestStreamForQuality
 } from './streamExtractor';
 import {
@@ -729,3 +735,152 @@ test('DirectDownloaderConfig and shouldRequeueWorker match Kotlin DirectDownload
   assert.equal(err instanceof RequeueBlockException, true);
   assert.equal(err.name, 'RequeueBlockException');
 });
+
+test('download language helpers restrict options strictly to VF and VOSTFR', () => {
+  assert.deepEqual(DOWNLOAD_LANGUAGES, ['VF', 'VOSTFR']);
+  assert.equal(normalizeDownloadLanguage('VF'), 'VF');
+  assert.equal(normalizeDownloadLanguage('VFF'), 'VF');
+  assert.equal(normalizeDownloadLanguage('VFQ'), 'VF');
+  assert.equal(normalizeDownloadLanguage('VOSTFR'), 'VOSTFR');
+  assert.equal(normalizeDownloadLanguage('MULTI'), null);
+  assert.equal(normalizeDownloadLanguage('VO'), null);
+
+  assert.equal(lecteurMatchesDownloadLanguage('VFF', 'VF'), true);
+  assert.equal(lecteurMatchesDownloadLanguage('VOSTFR', 'VF'), false);
+  assert.equal(lecteurMatchesDownloadLanguage('VF', 'VOSTFR'), false);
+  assert.equal(lecteurMatchesDownloadLanguage('VOSTFR', 'VOSTFR'), true);
+
+  const ep: GroupedEpisode = {
+    key: 'ep-langs-1',
+    titre_serie: 'Dandadan',
+    saison: 1,
+    episode: 1,
+    cle_tri: '001|0001',
+    episode_title: 'Ép 1',
+    synopsis: '',
+    duration: '24 min',
+    languages: ['VF', 'VOSTFR', 'VO'],
+    lecteursLoaded: true,
+    lecteurs: [
+      { id: 'l1', film_id: '1', nom_serveur: 'Sibnet', url_iframe: 'https://sibnet.ru/1', langue: 'VOSTFR', statut: 'actif', qualite: '1080p' },
+      { id: 'l2', film_id: '1', nom_serveur: 'VOE', url_iframe: 'https://voe.sx/2', langue: 'VFF', statut: 'actif', qualite: '720p' },
+      { id: 'l3', film_id: '1', nom_serveur: 'Raw', url_iframe: 'https://raw.example/3', langue: 'VO', statut: 'actif', qualite: '1080p' }
+    ],
+    sourceFilmIds: ['1']
+  };
+  assert.deepEqual(getEpisodeAvailableDownloadLanguages(ep), ['VF', 'VOSTFR']);
+});
+
+test('selectBestStreamForQuality strictly isolates VF and VOSTFR without cross-language fallback', () => {
+  const vostfrOnly = [
+    {
+      lecteurId: 'vostfr-1',
+      serverName: 'Sibnet',
+      language: 'VOSTFR',
+      iframeUrl: 'https://embed.example/vostfr',
+      streamUrl: 'https://cdn.example/vostfr_1080p.mp4',
+      qualities: ['1080p' as const],
+      isDirectFile: true,
+      isAdaptive: false,
+      reachable: true
+    }
+  ];
+
+  // Must NEVER fall back to VOSTFR when VF is requested
+  assert.equal(selectBestStreamForQuality(vostfrOnly, 'Auto', true, 'VF'), null);
+
+  const mixed = [
+    ...vostfrOnly,
+    {
+      lecteurId: 'vf-1',
+      serverName: 'VOE',
+      language: 'VF',
+      iframeUrl: 'https://embed.example/vf',
+      streamUrl: 'https://cdn.example/vf_720p.mp4',
+      qualities: ['720p' as const],
+      isDirectFile: true,
+      isAdaptive: false,
+      reachable: true
+    }
+  ];
+
+  const vfPicked = selectBestStreamForQuality(mixed, '1080p', true, 'VF');
+  const vostfrPicked = selectBestStreamForQuality(mixed, '1080p', true, 'VOSTFR');
+  assert.equal(vfPicked?.streamUrl, 'https://cdn.example/vf_720p.mp4');
+  assert.equal(vfPicked?.language, 'VF');
+  assert.equal(vostfrPicked?.streamUrl, 'https://cdn.example/vostfr_1080p.mp4');
+  assert.equal(vostfrPicked?.language, 'VOSTFR');
+});
+
+test('detectStreamsFromLecteurs partitions detectionCache by language so VF and VOSTFR switch links cleanly', async () => {
+  const epKey = 'test-cache-isolation-ep1';
+  clearDetectionCacheForEpisode(epKey);
+
+  const lecteurs: MergedLecteur[] = [
+    {
+      id: 'vostfr-srv',
+      film_id: '10',
+      nom_serveur: 'Sibnet',
+      url_iframe: 'https://embed.example/vostfr',
+      langue: 'VOSTFR',
+      statut: 'actif',
+      qualite: '1080p'
+    },
+    {
+      id: 'vf-srv',
+      film_id: '11',
+      nom_serveur: 'VOE',
+      url_iframe: 'https://embed.example/vf',
+      langue: 'VF',
+      statut: 'actif',
+      qualite: '720p'
+    }
+  ];
+
+  const originalFetch = globalThis.fetch;
+  const sentLanguagePayloads: string[][] = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body || '{}')) as {
+      candidates?: Array<{ id: string; nom_serveur: string; url_iframe: string; langue: string }>;
+    };
+    const cands = body.candidates || [];
+    sentLanguagePayloads.push(cands.map(c => c.langue));
+    const results = cands.map(c => ({
+      lecteurId: c.id,
+      serverName: c.nom_serveur,
+      language: c.langue,
+      iframeUrl: c.url_iframe,
+      streamUrl: `https://cdn.example/${c.langue.toLowerCase()}/video.mp4`,
+      qualities: [c.langue === 'VOSTFR' ? '1080p' : '720p'],
+      isDirectFile: true,
+      isAdaptive: false,
+      reachable: true
+    }));
+    return new Response(JSON.stringify({ results }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }) as typeof fetch;
+
+  try {
+    const vostfrRes = await detectStreamsFromLecteurs(epKey, lecteurs, {
+      languageFilter: 'VOSTFR',
+      preferDirectFile: true
+    });
+    assert.equal(vostfrRes.bestStream?.language, 'VOSTFR');
+    assert.equal(vostfrRes.bestStream?.streamUrl, 'https://cdn.example/vostfr/video.mp4');
+
+    const vfRes = await detectStreamsFromLecteurs(epKey, lecteurs, {
+      languageFilter: 'VF',
+      preferDirectFile: true
+    });
+    assert.equal(vfRes.bestStream?.language, 'VF');
+    assert.equal(vfRes.bestStream?.streamUrl, 'https://cdn.example/vf/video.mp4');
+
+    assert.deepEqual(sentLanguagePayloads, [['VOSTFR'], ['VF']]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearDetectionCacheForEpisode(epKey);
+  }
+});
+

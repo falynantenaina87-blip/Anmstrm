@@ -42,8 +42,8 @@ android {
         applicationId = "com.cineflow.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.4.0"
+        versionCode = 8
+        versionName = "1.4.1"
 
         buildConfigField("String", "SUPABASE_URL", readConfigLiteral("SUPABASE_URL"))
         buildConfigField("String", "SUPABASE_ANON_KEY", readConfigLiteral("SUPABASE_ANON_KEY"))

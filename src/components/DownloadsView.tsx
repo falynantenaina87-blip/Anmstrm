@@ -337,8 +337,9 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                 ? 'text-amber-300'
                 : 'text-zinc-300';
 
+              const displayLanguage = item.resolvedLanguage || item.language || null;
               const metaParts = [
-                item.language || null,
+                displayLanguage,
                 item.quality || null,
                 item.fileSize || null
               ].filter(Boolean);

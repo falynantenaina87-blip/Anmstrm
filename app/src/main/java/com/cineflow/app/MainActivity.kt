@@ -119,6 +119,13 @@ private fun AnimstreamApp() {
     val downloadedKeys = remember(downloads) {
         downloads.filter { it.status == DownloadStatus.COMPLETED.name }.map { it.id }.toSet()
     }
+    val downloadedLanguageMap = remember(downloads) {
+        downloads
+            .filter { it.status == DownloadStatus.COMPLETED.name }
+            .associate {
+                it.id to (LangueCode.fromRaw(it.language).toDownloadLanguageOrNull() ?: LangueCode.fromRaw(it.language))
+            }
+    }
 
     val prefs = remember { context.getSharedPreferences("cineflow_prefs", Context.MODE_PRIVATE) }
     var isListView by remember { mutableStateOf(prefs.getBoolean("list_view", true)) }
@@ -512,19 +519,21 @@ private fun AnimstreamApp() {
                     ServerSelectionScreen(
                         episode = activeEpisode,
                         seasonEpisodes = seasonEpisodes,
+                        downloadedKeys = downloadedKeys,
+                        downloadedLanguageMap = downloadedLanguageMap,
                         isLoadingLecteurs = isLoadingLecteurs,
                         onRefreshLecteurs = { refreshEpisodeLecteurs(activeWork.id, activeEpisode) },
                         onBack = { selectedEpisode = null },
                         onPlayStream = { lecteur ->
                             launchEpisodePlayback(activeWork, activeEpisode, lecteur)
                         },
-                        onDownloadEpisode = { lecteur, quality ->
-                            downloadQueueManager.enqueueEpisode(activeWork, activeEpisode, lecteur, quality)
-                            Toast.makeText(context, "Téléchargement ajouté (${quality.label})", Toast.LENGTH_SHORT).show()
+                        onDownloadEpisode = { lecteur, lang, quality ->
+                            downloadQueueManager.enqueueEpisode(activeWork, activeEpisode, lecteur, quality, lang)
+                            Toast.makeText(context, "Téléchargement ajouté (${lang.label} · ${quality.label})", Toast.LENGTH_SHORT).show()
                         },
                         onBatchDownloadSeason = { episodes, lang, quality ->
                             downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
-                            Toast.makeText(context, "${episodes.size} épisodes ajoutés (${quality.label})", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "${episodes.size} épisodes ajoutés (${lang.label} · ${quality.label})", Toast.LENGTH_SHORT).show()
                         }
                     )
                 }
@@ -533,6 +542,7 @@ private fun AnimstreamApp() {
                     SeriesDetailScreen(
                         work = activeWork,
                         downloadedEpisodeKeys = downloadedKeys,
+                        downloadedLanguageMap = downloadedLanguageMap,
                         onBack = { selectedWork = null },
                         onSelectEpisode = { episode ->
                             selectedEpisode = episode
@@ -550,7 +560,7 @@ private fun AnimstreamApp() {
                         },
                         onDownloadSeasonBatch = { _, episodes, lang, quality ->
                             downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
-                            Toast.makeText(context, "${episodes.size} épisode(s) ajouté(s) (${quality.label})", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "${episodes.size} épisode(s) ajouté(s) (${lang.label} · ${quality.label})", Toast.LENGTH_SHORT).show()
                         }
                     )
                 }

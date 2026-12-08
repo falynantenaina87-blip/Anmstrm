@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   DownloadItem,
+  DownloadLanguage,
   DownloadQuality,
   GroupedEpisode,
   GroupedWork,
@@ -10,7 +11,12 @@ import {
 } from '../types';
 import { DownloadQualityModal } from './DownloadQualityModal';
 import { DownloadSelectionModal } from './DownloadSelectionModal';
-import { probeEpisodesQualitiesPool } from '../utils/streamExtractor';
+import {
+  getEpisodeAvailableDownloadLanguages,
+  lecteurMatchesDownloadLanguage,
+  normalizeDownloadLanguage,
+  probeEpisodesQualitiesPool
+} from '../utils/streamExtractor';
 import {
   resolveFallbackChain,
   shouldOfferResume,
@@ -47,15 +53,21 @@ interface PlayerModalProps {
   onSaveProgress: (episodeKey: string, positionSec: number, durationSec: number) => void;
   onSelectEpisode: (episode: GroupedEpisode, startPlaying?: boolean) => void;
   onClose: () => void;
-  onDownloadEpisode: (episode: GroupedEpisode, lecteur: MergedLecteur, quality?: DownloadQuality) => void;
+  onDownloadEpisode: (
+    episode: GroupedEpisode,
+    lecteur: MergedLecteur,
+    quality?: DownloadQuality,
+    language?: DownloadLanguage
+  ) => void;
   onDownloadSeasonBatch: (
     work: GroupedWork,
     season: number,
     episodes: GroupedEpisode[],
-    languageFilter?: LanguageCode | null,
+    languageFilter: DownloadLanguage,
     quality?: DownloadQuality
   ) => void;
   downloadedKeys?: string[];
+  downloadedLanguageMap?: Record<string, LanguageCode | undefined>;
   onHydrateEpisodeLecteurs?: (workId: string, episode: GroupedEpisode) => Promise<GroupedEpisode>;
   startPlayingImmediately?: boolean;
   offlineIsHls?: boolean;
@@ -77,6 +89,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   onDownloadEpisode,
   onDownloadSeasonBatch,
   downloadedKeys = [],
+  downloadedLanguageMap,
   onHydrateEpisodeLecteurs,
   startPlayingImmediately = false,
   offlineIsHls = false
@@ -819,13 +832,29 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
 
       {pendingDownloadLecteur && (
         <DownloadQualityModal
-          title="Choisir la qualité"
+          title="Télécharger l’épisode"
           subtitle={`${work.titre_serie} • S${episode.saison} Ép.${episode.episode}`}
+          availableLanguages={getEpisodeAvailableDownloadLanguages(episode)}
+          initialLanguage={
+            normalizeDownloadLanguage(pendingDownloadLecteur.langue) ||
+            normalizeDownloadLanguage(selectedLang) ||
+            getEpisodeAvailableDownloadLanguages(episode)[0] ||
+            'VF'
+          }
           onClose={() => setPendingDownloadLecteur(null)}
-          onConfirm={quality => {
-            const target = pendingDownloadLecteur;
+          onConfirm={(quality, chosenLang) => {
+            const current = pendingDownloadLecteur;
             setPendingDownloadLecteur(null);
-            onDownloadEpisode(episode, target, quality);
+            const matchedLecteur =
+              (lecteurMatchesDownloadLanguage(current.langue, chosenLang)
+                ? current
+                : null) ||
+              episode.lecteurs.find(
+                l => l.statut === 'actif' && lecteurMatchesDownloadLanguage(l.langue, chosenLang)
+              ) ||
+              episode.lecteurs.find(l => lecteurMatchesDownloadLanguage(l.langue, chosenLang)) ||
+              current;
+            onDownloadEpisode(episode, matchedLecteur, quality, chosenLang);
           }}
         />
       )}
@@ -836,7 +865,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           season={episode.saison}
           episodes={seasonEpisodes}
           downloadedKeys={downloadedKeys}
-          initialLanguage={selectedLang}
+          downloadedLanguageMap={downloadedLanguageMap}
+          initialLanguage={normalizeDownloadLanguage(selectedLang)}
           onHydrateEpisodeLecteurs={
             onHydrateEpisodeLecteurs ? ep => onHydrateEpisodeLecteurs(work.id, ep) : undefined
           }

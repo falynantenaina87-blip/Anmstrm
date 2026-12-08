@@ -1,10 +1,62 @@
 import {
+  DownloadLanguage,
   DownloadQuality,
   EpisodeQualityState,
   GroupedEpisode,
   LanguageCode,
   MergedLecteur
 } from '../types';
+
+export const DOWNLOAD_LANGUAGES: DownloadLanguage[] = ['VF', 'VOSTFR'];
+
+export function normalizeDownloadLanguage(
+  lang?: LanguageCode | string | null
+): DownloadLanguage | null {
+  const upper = (lang || '').trim().toUpperCase();
+  if (upper === 'VF' || upper === 'FR' || upper === 'FRENCH' || upper === 'VFF' || upper === 'TRUEFRENCH' || upper === 'VFQ') {
+    return 'VF';
+  }
+  if (upper === 'VOSTFR' || upper === 'SUBFRENCH' || upper === 'VOST') {
+    return 'VOSTFR';
+  }
+  return null;
+}
+
+export function lecteurMatchesDownloadLanguage(
+  lecteurLang: LanguageCode | string | undefined | null,
+  targetLang: DownloadLanguage
+): boolean {
+  const upper = (lecteurLang || '').trim().toUpperCase();
+  if (targetLang === 'VF') {
+    return upper === 'VF' || upper === 'FR' || upper === 'FRENCH' || upper === 'VFF' || upper === 'TRUEFRENCH' || upper === 'VFQ';
+  }
+  return upper === 'VOSTFR' || upper === 'SUBFRENCH' || upper === 'VOST';
+}
+
+export function getEpisodeAvailableDownloadLanguages(
+  ep: Pick<GroupedEpisode, 'languages' | 'lecteurs' | 'lecteursLoaded'>
+): DownloadLanguage[] {
+  const activeLecteurs = ep.lecteurs.filter(l => l.statut === 'actif' && l.url_iframe.trim());
+  const sourceLangs: Array<LanguageCode | string> =
+    activeLecteurs.length > 0
+      ? activeLecteurs.map(l => l.langue)
+      : ep.lecteurs.length > 0
+      ? ep.lecteurs.map(l => l.langue)
+      : ep.languages;
+
+  const available: DownloadLanguage[] = [];
+  if (sourceLangs.some(l => lecteurMatchesDownloadLanguage(l, 'VF'))) {
+    available.push('VF');
+  }
+  if (sourceLangs.some(l => lecteurMatchesDownloadLanguage(l, 'VOSTFR'))) {
+    available.push('VOSTFR');
+  }
+  // If lecteurs are not hydrated yet and ep.languages is empty, allow choosing VF or VOSTFR
+  if (available.length === 0 && !ep.lecteursLoaded && sourceLangs.length === 0) {
+    return ['VF', 'VOSTFR'];
+  }
+  return available;
+}
 
 export interface RobotDetectedStream {
   lecteurId: string;
@@ -37,6 +89,22 @@ const TOKENIZED_STREAM_TTL_MS = 2 * 60 * 1000;
 const NON_TOKENIZED_FRESH_MS = 5 * 60 * 1000;
 const detectionCache = new Map<string, CacheEntry>();
 const inFlightDetections = new Map<string, Promise<EpisodeDetectionResult>>();
+
+function getDetectionCacheKey(
+  cacheKey: string,
+  languageFilter?: LanguageCode | DownloadLanguage | null
+): string {
+  return `${cacheKey}::${languageFilter || 'ALL'}`;
+}
+
+export function clearDetectionCacheForEpisode(episodeKey: string): void {
+  const prefix = `${episodeKey}::`;
+  for (const key of detectionCache.keys()) {
+    if (key === episodeKey || key.startsWith(prefix)) {
+      detectionCache.delete(key);
+    }
+  }
+}
 
 const EXPIRING_TOKEN_PATTERNS = [
   'token=',
@@ -147,27 +215,49 @@ function isAdaptiveUrl(url: string): boolean {
   return lower.includes('.m3u8') || lower.includes('.mpd');
 }
 
+function matchesStrictLanguage(
+  streamLanguage: string | undefined | null,
+  languageFilter?: LanguageCode | DownloadLanguage | null
+): boolean {
+  if (!languageFilter) return true;
+  const dlLang = normalizeDownloadLanguage(languageFilter);
+  if (dlLang) {
+    return lecteurMatchesDownloadLanguage(streamLanguage, dlLang);
+  }
+  return (streamLanguage || '').trim().toUpperCase() === String(languageFilter).trim().toUpperCase();
+}
+
 export function selectBestStreamForQuality(
   results: RobotDetectedStream[],
   targetQuality: DownloadQuality = 'Auto',
   preferDirectFile = false,
-  languageFilter?: LanguageCode | null
+  languageFilter?: LanguageCode | DownloadLanguage | null
 ): RobotDetectedStream | null {
   const cleanResults = results.filter(r => !isLikelyDecoyUrl(r.streamUrl));
   if (cleanResults.length === 0) return null;
 
-  const langPool =
-    languageFilter && cleanResults.some(r => r.language === languageFilter)
-      ? cleanResults.filter(r => r.language === languageFilter)
-      : cleanResults;
+  // Strict language isolation: never silently cross-fallback VF <-> VOSTFR
+  const langPool = languageFilter
+    ? cleanResults.filter(r => matchesStrictLanguage(r.language, languageFilter))
+    : cleanResults;
 
-  const pool =
-    preferDirectFile && langPool.some(r => r.isDirectFile)
-      ? langPool.filter(r => r.isDirectFile)
+  if (langPool.length === 0) return null;
+
+  const exactLangMatches = languageFilter
+    ? langPool.filter(r => (r.language || '').trim().toUpperCase() === String(languageFilter).trim().toUpperCase())
+    : langPool;
+  const orderedLangPool =
+    exactLangMatches.length > 0 && exactLangMatches.length < langPool.length
+      ? [...exactLangMatches, ...langPool.filter(r => !exactLangMatches.includes(r))]
       : langPool;
 
+  const pool =
+    preferDirectFile && orderedLangPool.some(r => r.isDirectFile)
+      ? orderedLangPool.filter(r => r.isDirectFile)
+      : orderedLangPool;
+
   if (targetQuality === 'Auto') {
-    return pool[0] || langPool[0] || cleanResults[0];
+    return pool[0] || orderedLangPool[0] || null;
   }
 
   const exactMatch = pool.find(r => r.qualities.includes(targetQuality));
@@ -179,17 +269,22 @@ export function selectBestStreamForQuality(
     const bBest = b.qualities.length > 0 ? Math.min(...b.qualities.map(q => Math.abs(QUALITY_ORDER[q] - targetRank))) : 99;
     return aBest - bBest;
   });
-  return scored[0] || cleanResults[0];
+  return scored[0] || pool[0] || null;
 }
 
 function buildFallbackFromLecteurs(
   lecteurs: MergedLecteur[],
   targetQuality: DownloadQuality,
   preferDirectFile: boolean,
-  languageFilter?: LanguageCode | null
+  languageFilter?: LanguageCode | DownloadLanguage | null
 ): EpisodeDetectionResult {
-  const active = lecteurs.filter(l => l.statut === 'actif' && l.url_iframe.trim());
-  const candidates = active.length > 0 ? active : lecteurs.filter(l => l.url_iframe.trim());
+  const active = lecteurs.filter(
+    l => l.statut === 'actif' && l.url_iframe.trim() && matchesStrictLanguage(l.langue, languageFilter)
+  );
+  const candidates =
+    active.length > 0
+      ? active
+      : lecteurs.filter(l => l.url_iframe.trim() && matchesStrictLanguage(l.langue, languageFilter));
 
   const results: RobotDetectedStream[] = candidates
     .filter(l => !isLikelyDecoyUrl(l.url_iframe))
@@ -201,7 +296,7 @@ function buildFallbackFromLecteurs(
       return {
         lecteurId: l.id,
         serverName: l.nom_serveur,
-        language: l.langue,
+        language: normalizeDownloadLanguage(l.langue) || l.langue,
         iframeUrl: url,
         streamUrl: url,
         qualities: qList.length > 0 ? qList : ['720p', '480p'],
@@ -221,8 +316,11 @@ function buildFallbackFromLecteurs(
   };
 }
 
-export function getCachedEpisodeQualities(episodeKey: string): EpisodeQualityState | null {
-  const entry = detectionCache.get(episodeKey);
+export function getCachedEpisodeQualities(
+  episodeKey: string,
+  languageFilter?: DownloadLanguage | LanguageCode | null
+): EpisodeQualityState | null {
+  const entry = detectionCache.get(getDetectionCacheKey(episodeKey, languageFilter));
   if (!entry || entry.expiresAt < Date.now()) {
     return null;
   }
@@ -242,7 +340,7 @@ export async function detectStreamsFromLecteurs(
   options: {
     targetQuality?: DownloadQuality;
     preferDirectFile?: boolean;
-    languageFilter?: LanguageCode | null;
+    languageFilter?: LanguageCode | DownloadLanguage | null;
     maxRobots?: number;
     signal?: AbortSignal;
     forceRefresh?: boolean;
@@ -257,8 +355,10 @@ export async function detectStreamsFromLecteurs(
     forceRefresh = false
   } = options;
 
+  const partitionedCacheKey = getDetectionCacheKey(cacheKey, languageFilter);
+
   if (!forceRefresh) {
-    const cached = detectionCache.get(cacheKey);
+    const cached = detectionCache.get(partitionedCacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       const best = selectBestStreamForQuality(
         cached.result.results,
@@ -266,19 +366,19 @@ export async function detectStreamsFromLecteurs(
         preferDirectFile,
         languageFilter
       );
-      const chosenUrl = best?.streamUrl || cached.result.bestStream?.streamUrl;
-      if (!preferDirectFile || !isStreamEntryExpired(cached.detectedAt, chosenUrl)) {
+      const chosenUrl = best?.streamUrl;
+      if (!preferDirectFile || (chosenUrl && !isStreamEntryExpired(cached.detectedAt, chosenUrl))) {
         return {
           ...cached.result,
-          bestStream: best || cached.result.bestStream
+          bestStream: best
         };
       }
     }
   } else {
-    detectionCache.delete(cacheKey);
+    detectionCache.delete(partitionedCacheKey);
   }
 
-  const inflightKey = `${cacheKey}::${languageFilter || 'ALL'}::${preferDirectFile ? 'D' : 'A'}::${forceRefresh ? 'R' : 'C'}`;
+  const inflightKey = `${partitionedCacheKey}::${preferDirectFile ? 'D' : 'A'}::${forceRefresh ? 'R' : 'C'}`;
   const existingFlight = inFlightDetections.get(inflightKey);
   if (existingFlight) {
     return existingFlight;
@@ -287,14 +387,32 @@ export async function detectStreamsFromLecteurs(
   const activeLecteurs = lecteurs.filter(
     l => l.statut === 'actif' && l.url_iframe.trim() && !isLikelyDecoyUrl(l.url_iframe)
   );
-  const orderedLecteurs = [
-    ...(languageFilter ? activeLecteurs.filter(l => l.langue === languageFilter) : []),
-    ...activeLecteurs.filter(l => !languageFilter || l.langue !== languageFilter)
-  ];
-  const fallbackPool =
-    orderedLecteurs.length > 0
-      ? orderedLecteurs
-      : lecteurs.filter(l => l.url_iframe.trim() && !isLikelyDecoyUrl(l.url_iframe));
+
+  let fallbackPool: MergedLecteur[];
+  if (languageFilter) {
+    const scopedActive = activeLecteurs.filter(l => matchesStrictLanguage(l.langue, languageFilter));
+    const exactActive = scopedActive.filter(
+      l => l.langue.trim().toUpperCase() === String(languageFilter).trim().toUpperCase()
+    );
+    const orderedScoped = [
+      ...exactActive,
+      ...scopedActive.filter(l => !exactActive.includes(l))
+    ];
+    fallbackPool =
+      orderedScoped.length > 0
+        ? orderedScoped
+        : lecteurs.filter(
+            l =>
+              l.url_iframe.trim() &&
+              !isLikelyDecoyUrl(l.url_iframe) &&
+              matchesStrictLanguage(l.langue, languageFilter)
+          );
+  } else {
+    fallbackPool =
+      activeLecteurs.length > 0
+        ? activeLecteurs
+        : lecteurs.filter(l => l.url_iframe.trim() && !isLikelyDecoyUrl(l.url_iframe));
+  }
 
   if (fallbackPool.length === 0) {
     return { qualities: [], results: [], bestStream: null, robotsUsed: 0 };
@@ -333,17 +451,17 @@ export async function detectStreamsFromLecteurs(
         };
 
         const rawServerResults = Array.isArray(data.results) ? data.results : [];
-        const serverResults = rawServerResults.filter(r => !isLikelyDecoyUrl(r.streamUrl));
+        const serverResults = rawServerResults.filter(
+          r => !isLikelyDecoyUrl(r.streamUrl) && matchesStrictLanguage(r.language, languageFilter)
+        );
         if (serverResults.length > 0) {
-          const qualities = sortQualitiesDesc(
-            Array.isArray(data.availableQualities) && data.availableQualities.length > 0
-              ? data.availableQualities
-              : serverResults.flatMap(r => r.qualities)
+          const qualities = sortQualitiesDesc(serverResults.flatMap(r => r.qualities));
+          const bestStream = selectBestStreamForQuality(
+            serverResults,
+            targetQuality,
+            preferDirectFile,
+            languageFilter
           );
-          const bestStream =
-            selectBestStreamForQuality(serverResults, targetQuality, preferDirectFile, languageFilter) ||
-            data.bestStream ||
-            serverResults[0];
 
           const finalResult: EpisodeDetectionResult = {
             qualities,
@@ -355,7 +473,7 @@ export async function detectStreamsFromLecteurs(
           const ttl = hasExpiringTokenUrl(bestStream?.streamUrl)
             ? TOKENIZED_STREAM_TTL_MS
             : DETECTION_TTL_MS;
-          detectionCache.set(cacheKey, {
+          detectionCache.set(partitionedCacheKey, {
             expiresAt: now + ttl,
             detectedAt: now,
             result: finalResult
@@ -381,7 +499,7 @@ export async function detectStreamsFromLecteurs(
       languageFilter
     );
     const now = Date.now();
-    detectionCache.set(cacheKey, {
+    detectionCache.set(partitionedCacheKey, {
       expiresAt: now + TOKENIZED_STREAM_TTL_MS,
       detectedAt: now,
       result: fallbackResult
@@ -401,7 +519,7 @@ export async function detectEpisodeStreamsAndQualities(
   options: {
     targetQuality?: DownloadQuality;
     preferDirectFile?: boolean;
-    languageFilter?: LanguageCode | null;
+    languageFilter?: LanguageCode | DownloadLanguage | null;
     maxRobots?: number;
     signal?: AbortSignal;
     hydrateLecteurs?: (ep: GroupedEpisode) => Promise<GroupedEpisode>;
@@ -418,17 +536,18 @@ export async function probeEpisodesQualitiesPool(
   episodes: GroupedEpisode[],
   options: {
     concurrency?: number;
+    languageFilter?: DownloadLanguage | LanguageCode | null;
     signal?: AbortSignal;
     hydrateLecteurs?: (ep: GroupedEpisode) => Promise<GroupedEpisode>;
     onEpisodeUpdate: (episodeKey: string, state: EpisodeQualityState) => void;
   }
 ): Promise<void> {
-  const { concurrency = 4, signal, hydrateLecteurs, onEpisodeUpdate } = options;
+  const { concurrency = 4, languageFilter = null, signal, hydrateLecteurs, onEpisodeUpdate } = options;
   if (episodes.length === 0) return;
 
   const toProbe: GroupedEpisode[] = [];
   for (const ep of episodes) {
-    const cached = getCachedEpisodeQualities(ep.key);
+    const cached = getCachedEpisodeQualities(ep.key, languageFilter);
     if (cached) {
       onEpisodeUpdate(ep.key, cached);
     } else {
@@ -447,6 +566,7 @@ export async function probeEpisodesQualitiesPool(
       const ep = toProbe[idx];
       try {
         const res = await detectEpisodeStreamsAndQualities(ep, {
+          languageFilter,
           maxRobots: 8,
           signal,
           hydrateLecteurs
@@ -462,9 +582,12 @@ export async function probeEpisodesQualitiesPool(
         });
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') return;
+        const scopedLecteurs = languageFilter
+          ? ep.lecteurs.filter(l => matchesStrictLanguage(l.langue, languageFilter))
+          : ep.lecteurs;
         onEpisodeUpdate(ep.key, {
           status: 'unavailable',
-          qualities: extractQualitiesFromLabel(ep.lecteurs.map(l => l.qualite).join(' '))
+          qualities: extractQualitiesFromLabel(scopedLecteurs.map(l => l.qualite).join(' '))
         });
       }
     }

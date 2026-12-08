@@ -39,10 +39,24 @@ import kotlinx.coroutines.sync.withPermit
 fun DownloadQualityDialog(
     title: String,
     subtitle: String? = null,
+    availableLanguages: List<LangueCode> = LangueCode.DOWNLOAD_LANGUAGES,
+    initialLanguage: LangueCode = LangueCode.VF,
     initialQuality: DownloadQuality = DownloadQuality.Q480,
     onDismiss: () -> Unit,
-    onConfirm: (DownloadQuality) -> Unit
+    onConfirm: (LangueCode, DownloadQuality) -> Unit
 ) {
+    val normalizedAvailable = remember(availableLanguages) {
+        availableLanguages.mapNotNull { it.toDownloadLanguageOrNull() }.distinct()
+    }
+    val resolvedDefaultLang = remember(initialLanguage, normalizedAvailable) {
+        val initNorm = initialLanguage.toDownloadLanguageOrNull()
+        when {
+            initNorm != null && (normalizedAvailable.isEmpty() || normalizedAvailable.contains(initNorm)) -> initNorm
+            normalizedAvailable.isNotEmpty() -> normalizedAvailable.first()
+            else -> LangueCode.VF
+        }
+    }
+    var pickedLanguage by remember(resolvedDefaultLang) { mutableStateOf(resolvedDefaultLang) }
     var pickedQuality by remember { mutableStateOf(initialQuality) }
 
     AlertDialog(
@@ -68,44 +82,89 @@ fun DownloadQualityDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DownloadQuality.entries.forEach { quality ->
-                    val selected = pickedQuality == quality
-                    Surface(
-                        color = if (selected) Color(0xFF171A24) else Color(0xFF08090C),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) Color(0xFFE11D48) else Color(0xFF242938),
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .clickable { pickedQuality = quality }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Langue du téléchargement",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LangueCode.DOWNLOAD_LANGUAGES.forEach { lang ->
+                        val supported = normalizedAvailable.isEmpty() || normalizedAvailable.contains(lang)
+                        val selected = pickedLanguage == lang
+                        FilterChip(
+                            selected = selected,
+                            enabled = supported,
+                            onClick = { if (supported) pickedLanguage = lang },
+                            label = {
                                 Text(
-                                    text = quality.label,
-                                    color = Color.White,
-                                    fontSize = 14.sp,
+                                    text = if (supported) lang.label else "${lang.label} (indispo)",
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Text(
-                                    text = quality.hint,
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 11.sp
+                            },
+                            modifier = Modifier.weight(1f),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Color(0xFFE11D48),
+                                selectedLabelColor = Color.White,
+                                containerColor = Color(0xFF08090C),
+                                labelColor = Color(0xFF94A3B8),
+                                disabledContainerColor = Color(0xFF08090C),
+                                disabledLabelColor = Color(0xFF475569)
+                            )
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Qualité vidéo",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DownloadQuality.entries.forEach { quality ->
+                        val selected = pickedQuality == quality
+                        Surface(
+                            color = if (selected) Color(0xFF171A24) else Color(0xFF08090C),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) Color(0xFFE11D48) else Color(0xFF242938),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable { pickedQuality = quality }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = quality.label,
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = quality.hint,
+                                        color = Color(0xFF94A3B8),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = { pickedQuality = quality },
+                                    colors = RadioButtonDefaults.colors(selectedColor = Color(0xFFE11D48))
                                 )
                             }
-                            RadioButton(
-                                selected = selected,
-                                onClick = { pickedQuality = quality },
-                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFFE11D48))
-                            )
                         }
                     }
                 }
@@ -113,11 +172,11 @@ fun DownloadQualityDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(pickedQuality) },
+                onClick = { onConfirm(pickedLanguage, pickedQuality) },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
                 shape = RoundedCornerShape(10.dp)
             ) {
-                Text("Télécharger (${pickedQuality.label})", fontWeight = FontWeight.Bold)
+                Text("Télécharger (${pickedLanguage.label} · ${pickedQuality.label})", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
@@ -133,47 +192,100 @@ fun EpisodeDownloadSelectionDialog(
     title: String,
     episodes: List<GroupedEpisode>,
     downloadedKeys: Set<String> = emptySet(),
+    downloadedLanguageMap: Map<String, LangueCode> = emptyMap(),
     initialQualitiesMap: Map<String, List<String>> = emptyMap(),
     initialLanguage: LangueCode? = null,
     initialQuality: DownloadQuality = DownloadQuality.Q480,
     onQualitiesDetected: (String, List<String>) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
-    onConfirm: (List<GroupedEpisode>, LangueCode?, DownloadQuality) -> Unit
+    onConfirm: (List<GroupedEpisode>, LangueCode, DownloadQuality) -> Unit
 ) {
     val context = LocalContext.current
     val sortedEpisodes = remember(episodes) { episodes.sortedBy { it.episode } }
-    val undownloaded = remember(sortedEpisodes, downloadedKeys) {
-        sortedEpisodes.filter { !downloadedKeys.contains(it.key) }.ifEmpty { sortedEpisodes }
+
+    val episodeLangSupport = remember(sortedEpisodes) {
+        sortedEpisodes.associate { ep ->
+            val supported = LangueCode.DOWNLOAD_LANGUAGES.filter { dl ->
+                ep.lecteurs.any { it.langue.matchesDownloadLanguage(dl) } ||
+                    ep.availableLanguages.any { it.matchesDownloadLanguage(dl) }
+            }
+            ep.key to supported
+        }
     }
-    var fromEpisodeNum by remember(sortedEpisodes) { mutableIntStateOf(undownloaded.firstOrNull()?.episode ?: 1) }
-    var toEpisodeNum by remember(sortedEpisodes) { mutableIntStateOf(undownloaded.lastOrNull()?.episode ?: 1) }
-    var selectedKeys by remember(sortedEpisodes, downloadedKeys) {
-        mutableStateOf(undownloaded.map { it.key }.toSet())
+    val availableDownloadLangs = remember(episodeLangSupport) {
+        LangueCode.DOWNLOAD_LANGUAGES.filter { dl ->
+            episodeLangSupport.values.any { dl in it }
+        }.ifEmpty { LangueCode.DOWNLOAD_LANGUAGES }
     }
-    var selectedLang by remember { mutableStateOf(initialLanguage) }
+    val defaultLang = remember(initialLanguage, availableDownloadLangs) {
+        val norm = initialLanguage?.toDownloadLanguageOrNull()
+        if (norm != null && availableDownloadLangs.contains(norm)) norm else availableDownloadLangs.first()
+    }
+
+    var selectedLang by remember(defaultLang) { mutableStateOf(defaultLang) }
     var selectedQuality by remember { mutableStateOf(initialQuality) }
+
+    fun isSameLangOffline(epKey: String, lang: LangueCode): Boolean {
+        if (!downloadedKeys.contains(epKey)) return false
+        val dlLang = downloadedLanguageMap[epKey]?.toDownloadLanguageOrNull()
+        return dlLang == null || dlLang == lang
+    }
+
+    fun isSupportedInLang(ep: GroupedEpisode, lang: LangueCode): Boolean {
+        val supported = episodeLangSupport[ep.key].orEmpty()
+        return supported.isEmpty() || supported.contains(lang)
+    }
+
+    val eligibleInitial = remember(sortedEpisodes, downloadedKeys, downloadedLanguageMap, selectedLang) {
+        sortedEpisodes.filter { ep ->
+            isSupportedInLang(ep, selectedLang) && !isSameLangOffline(ep.key, selectedLang)
+        }
+    }
+    var fromEpisodeNum by remember(sortedEpisodes) {
+        mutableIntStateOf(eligibleInitial.firstOrNull()?.episode ?: sortedEpisodes.firstOrNull()?.episode ?: 1)
+    }
+    var toEpisodeNum by remember(sortedEpisodes) {
+        mutableIntStateOf(eligibleInitial.lastOrNull()?.episode ?: sortedEpisodes.lastOrNull()?.episode ?: 1)
+    }
+    var selectedKeys by remember(sortedEpisodes, downloadedKeys, downloadedLanguageMap, selectedLang) {
+        val minEp = minOf(fromEpisodeNum, toEpisodeNum)
+        val maxEp = maxOf(fromEpisodeNum, toEpisodeNum)
+        mutableStateOf(
+            sortedEpisodes
+                .filter { ep ->
+                    ep.episode in minEp..maxEp &&
+                        isSupportedInLang(ep, selectedLang) &&
+                        !isSameLangOffline(ep.key, selectedLang)
+                }
+                .map { it.key }
+                .toSet()
+        )
+    }
     var fromMenuExpanded by remember { mutableStateOf(false) }
     var toMenuExpanded by remember { mutableStateOf(false) }
 
     val qualityMap = remember { mutableStateMapOf<String, List<String>>() }
     val detectingKeys = remember { mutableStateMapOf<String, Boolean>() }
 
-    LaunchedEffect(initialQualitiesMap) {
-        initialQualitiesMap.forEach { (k, v) -> qualityMap[k] = v }
-    }
-
-    LaunchedEffect(sortedEpisodes) {
+    LaunchedEffect(sortedEpisodes, selectedLang) {
         val extractor = WebViewStreamExtractor(context)
         val semaphore = Semaphore(4)
         sortedEpisodes.forEach { ep ->
-            if (!qualityMap.containsKey(ep.key) && ep.lecteurs.isNotEmpty()) {
-                detectingKeys[ep.key] = true
+            val cacheKey = "${selectedLang.name}::${ep.key}"
+            if (!qualityMap.containsKey(cacheKey) && ep.lecteurs.any { it.langue.matchesDownloadLanguage(selectedLang) }) {
+                detectingKeys[cacheKey] = true
                 launch {
                     semaphore.withPermit {
-                        val res = runCatching { extractor.detectAvailableQualities(ep, maxRobots = 8) }.getOrNull()
+                        val res = runCatching {
+                            extractor.detectAvailableQualities(
+                                episode = ep,
+                                maxRobots = 8,
+                                languageFilter = selectedLang
+                            )
+                        }.getOrNull()
                         val qs = res?.qualities.orEmpty()
-                        qualityMap[ep.key] = qs
-                        detectingKeys[ep.key] = false
+                        qualityMap[cacheKey] = qs
+                        detectingKeys[cacheKey] = false
                         onQualitiesDetected(ep.key, qs)
                     }
                 }
@@ -187,16 +299,21 @@ fun EpisodeDownloadSelectionDialog(
         val minEp = minOf(startNum, endNum)
         val maxEp = maxOf(startNum, endNum)
         selectedKeys = sortedEpisodes
-            .filter { it.episode in minEp..maxEp && !downloadedKeys.contains(it.key) }
+            .filter { ep ->
+                ep.episode in minEp..maxEp &&
+                    isSupportedInLang(ep, selectedLang) &&
+                    !isSameLangOffline(ep.key, selectedLang)
+            }
             .map { it.key }
             .toSet()
     }
 
-    val availableLangs = remember(sortedEpisodes) {
-        sortedEpisodes.flatMap { it.availableLanguages }.distinct()
-    }
-    val chosenList = remember(sortedEpisodes, selectedKeys) {
-        sortedEpisodes.filter { selectedKeys.contains(it.key) }
+    val chosenList = remember(sortedEpisodes, selectedKeys, selectedLang) {
+        sortedEpisodes.filter { ep ->
+            selectedKeys.contains(ep.key) &&
+                isSupportedInLang(ep, selectedLang) &&
+                !isSameLangOffline(ep.key, selectedLang)
+        }
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -296,7 +413,7 @@ fun EpisodeDownloadSelectionDialog(
                     }
                 }
 
-                // Qualités & Langue
+                // Qualités & Langue (uniquement VF et VOSTFR)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(DownloadQuality.entries) { q ->
                         val active = selectedQuality == q
@@ -314,34 +431,32 @@ fun EpisodeDownloadSelectionDialog(
                     }
                 }
 
-                if (availableLangs.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        item {
-                            FilterChip(
-                                selected = selectedLang == null,
-                                onClick = { selectedLang = null },
-                                label = { Text("Auto", fontSize = 11.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = Color(0xFFE11D48),
-                                    selectedLabelColor = Color.White,
-                                    containerColor = Color(0xFF08090C),
-                                    labelColor = Color(0xFF94A3B8)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LangueCode.DOWNLOAD_LANGUAGES.forEach { lang ->
+                        val supported = availableDownloadLangs.contains(lang)
+                        FilterChip(
+                            selected = selectedLang == lang,
+                            enabled = supported,
+                            onClick = { if (supported) selectedLang = lang },
+                            label = {
+                                Text(
+                                    text = if (supported) lang.label else "${lang.label} (indispo)",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Color(0xFFE11D48),
+                                selectedLabelColor = Color.White,
+                                containerColor = Color(0xFF08090C),
+                                labelColor = Color(0xFF94A3B8),
+                                disabledContainerColor = Color(0xFF08090C),
+                                disabledLabelColor = Color(0xFF475569)
                             )
-                        }
-                        items(availableLangs) { lang ->
-                            FilterChip(
-                                selected = selectedLang == lang,
-                                onClick = { selectedLang = lang },
-                                label = { Text(lang.label, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = Color(0xFFE11D48),
-                                    selectedLabelColor = Color.White,
-                                    containerColor = Color(0xFF08090C),
-                                    labelColor = Color(0xFF94A3B8)
-                                )
-                            )
-                        }
+                        )
                     }
                 }
 
@@ -355,10 +470,18 @@ fun EpisodeDownloadSelectionDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(sortedEpisodes, key = { it.key }) { ep ->
-                        val isOffline = downloadedKeys.contains(ep.key)
-                        val isChecked = selectedKeys.contains(ep.key)
-                        val isDetecting = detectingKeys[ep.key] == true || (!qualityMap.containsKey(ep.key) && ep.lecteurs.isNotEmpty())
-                        val qs = qualityMap[ep.key].orEmpty()
+                        val isSameOffline = isSameLangOffline(ep.key, selectedLang)
+                        val existingOtherLang = if (downloadedKeys.contains(ep.key) && !isSameOffline) {
+                            downloadedLanguageMap[ep.key]?.label
+                        } else null
+                        val isSupported = isSupportedInLang(ep, selectedLang)
+                        val canToggle = !isSameOffline && isSupported
+                        val isChecked = canToggle && selectedKeys.contains(ep.key)
+                        val cacheKey = "${selectedLang.name}::${ep.key}"
+                        val hasLangLecteurs = ep.lecteurs.any { it.langue.matchesDownloadLanguage(selectedLang) }
+                        val isDetecting = isSupported &&
+                            (detectingKeys[cacheKey] == true || (!qualityMap.containsKey(cacheKey) && hasLangLecteurs))
+                        val qs = qualityMap[cacheKey] ?: if (isSupported) initialQualitiesMap[ep.key].orEmpty() else emptyList()
 
                         Surface(
                             color = if (isChecked) Color(0xFF1F1420) else Color(0xFF08090C),
@@ -370,7 +493,7 @@ fun EpisodeDownloadSelectionDialog(
                                     color = if (isChecked) Color(0xFFE11D48) else Color(0xFF242938),
                                     shape = RoundedCornerShape(10.dp)
                                 )
-                                .clickable(enabled = !isOffline) {
+                                .clickable(enabled = canToggle) {
                                     selectedKeys = if (isChecked) selectedKeys - ep.key else selectedKeys + ep.key
                                 }
                         ) {
@@ -379,10 +502,12 @@ fun EpisodeDownloadSelectionDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Checkbox(
-                                    checked = isChecked || isOffline,
-                                    enabled = !isOffline,
+                                    checked = isChecked || isSameOffline,
+                                    enabled = canToggle,
                                     onCheckedChange = {
-                                        selectedKeys = if (isChecked) selectedKeys - ep.key else selectedKeys + ep.key
+                                        if (canToggle) {
+                                            selectedKeys = if (isChecked) selectedKeys - ep.key else selectedKeys + ep.key
+                                        }
                                     },
                                     colors = CheckboxDefaults.colors(
                                         checkedColor = Color(0xFFE11D48),
@@ -396,13 +521,13 @@ fun EpisodeDownloadSelectionDialog(
                                     ) {
                                         Text(
                                             text = ep.codeEpisode ?: "Ép. ${ep.episode}",
-                                            color = Color(0xFFF43F5E),
+                                            color = if (isSupported) Color(0xFFF43F5E) else Color(0xFF64748B),
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
                                             text = ep.episodeTitle,
-                                            color = Color.White,
+                                            color = if (isSupported) Color.White else Color(0xFF64748B),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
@@ -416,6 +541,25 @@ fun EpisodeDownloadSelectionDialog(
                                                 color = Color(0xFFFBBF24)
                                             )
                                         }
+                                    }
+                                    if (!isSupported) {
+                                        Text(
+                                            text = "Non dispo en ${selectedLang.label}",
+                                            color = Color(0xFF64748B),
+                                            fontSize = 10.sp
+                                        )
+                                    } else if (existingOtherLang != null) {
+                                        Text(
+                                            text = "Remplacera $existingOtherLang → ${selectedLang.label}",
+                                            color = Color(0xFFFBBF24),
+                                            fontSize = 10.sp
+                                        )
+                                    } else if (isSameOffline) {
+                                        Text(
+                                            text = "Déjà hors-ligne (${selectedLang.label})",
+                                            color = Color(0xFF34D399),
+                                            fontSize = 10.sp
+                                        )
                                     }
                                     if (!isDetecting && qs.isNotEmpty()) {
                                         Spacer(modifier = Modifier.height(3.dp))
@@ -460,7 +604,7 @@ fun EpisodeDownloadSelectionDialog(
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Text(
-                            text = "Télécharger (${chosenList.size} • ${selectedQuality.label})",
+                            text = "Télécharger (${chosenList.size} · ${selectedLang.label} · ${selectedQuality.label})",
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp
                         )
@@ -476,12 +620,14 @@ fun EpisodeDownloadSelectionDialog(
 fun ServerSelectionScreen(
     episode: GroupedEpisode,
     seasonEpisodes: List<GroupedEpisode>,
+    downloadedKeys: Set<String> = emptySet(),
+    downloadedLanguageMap: Map<String, LangueCode> = emptyMap(),
     isLoadingLecteurs: Boolean = false,
     onRefreshLecteurs: () -> Unit = {},
     onBack: () -> Unit,
     onPlayStream: (ResolvedLecteur) -> Unit,
-    onDownloadEpisode: (ResolvedLecteur, DownloadQuality) -> Unit,
-    onBatchDownloadSeason: (List<GroupedEpisode>, LangueCode?, DownloadQuality) -> Unit
+    onDownloadEpisode: (ResolvedLecteur, LangueCode, DownloadQuality) -> Unit,
+    onBatchDownloadSeason: (List<GroupedEpisode>, LangueCode, DownloadQuality) -> Unit
 ) {
     var selectedLanguage by remember(episode.key) {
         mutableStateOf<LangueCode?>(null)
@@ -502,13 +648,34 @@ fun ServerSelectionScreen(
     }
 
     pendingSingleQualityLecteur?.let { lecteurToDownload ->
+        val epDownloadLangs = remember(episode) {
+            LangueCode.DOWNLOAD_LANGUAGES.filter { dl ->
+                episode.lecteurs.any { it.langue.matchesDownloadLanguage(dl) } ||
+                    episode.availableLanguages.any { it.matchesDownloadLanguage(dl) }
+            }.ifEmpty { LangueCode.DOWNLOAD_LANGUAGES }
+        }
+        val initialDlLang = lecteurToDownload.langue.toDownloadLanguageOrNull()
+            ?: selectedLanguage?.toDownloadLanguageOrNull()
+            ?: epDownloadLangs.first()
+
         DownloadQualityDialog(
-            title = "Choisir la qualité",
+            title = "Langue et qualité",
             subtitle = "${episode.titreSerie} • S${episode.saison} Ép.${episode.episode}",
+            availableLanguages = epDownloadLangs,
+            initialLanguage = initialDlLang,
             onDismiss = { pendingSingleQualityLecteur = null },
-            onConfirm = { quality ->
+            onConfirm = { chosenLang, quality ->
                 pendingSingleQualityLecteur = null
-                onDownloadEpisode(lecteurToDownload, quality)
+                val targetLecteur = if (lecteurToDownload.langue.matchesDownloadLanguage(chosenLang)) {
+                    lecteurToDownload
+                } else {
+                    episode.lecteurs.firstOrNull {
+                        it.statut == StatutLecteur.ACTIF && it.langue.matchesDownloadLanguage(chosenLang)
+                    } ?: episode.lecteurs.firstOrNull {
+                        it.langue.matchesDownloadLanguage(chosenLang)
+                    } ?: lecteurToDownload
+                }
+                onDownloadEpisode(targetLecteur, chosenLang, quality)
             }
         )
     }
@@ -517,6 +684,8 @@ fun ServerSelectionScreen(
         EpisodeDownloadSelectionDialog(
             title = "${episode.titreSerie} • Saison ${episode.saison}",
             episodes = seasonEpisodes,
+            downloadedKeys = downloadedKeys,
+            downloadedLanguageMap = downloadedLanguageMap,
             initialLanguage = selectedLanguage,
             onDismiss = { showBatchQualityDialog = false },
             onConfirm = { chosenEpisodes, lang, quality ->

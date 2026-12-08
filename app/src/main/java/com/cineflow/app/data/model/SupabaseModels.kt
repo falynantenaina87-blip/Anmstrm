@@ -193,7 +193,24 @@ enum class LangueCode(val label: String, val priority: Int) {
     VO("VO", 5),
     INCONNUE("Inconnue", 6);
 
+    fun toDownloadLanguageOrNull(): LangueCode? = when (this) {
+        VF, VFF, VFQ -> VF
+        VOSTFR -> VOSTFR
+        else -> null
+    }
+
+    fun matchesDownloadLanguage(target: LangueCode): Boolean {
+        val normalizedTarget = target.toDownloadLanguageOrNull() ?: target
+        return when (normalizedTarget) {
+            VF -> this == VF || this == VFF || this == VFQ
+            VOSTFR -> this == VOSTFR
+            else -> this == normalizedTarget
+        }
+    }
+
     companion object {
+        val DOWNLOAD_LANGUAGES: List<LangueCode> = listOf(VF, VOSTFR)
+
         fun fromRaw(raw: String?): LangueCode {
             return when (raw?.trim()?.uppercase()) {
                 "VF", "FR", "FRENCH" -> VF

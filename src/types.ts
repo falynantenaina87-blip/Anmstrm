@@ -4,6 +4,8 @@ export type ServerStatus = 'actif' | 'mort';
 
 export type LanguageCode = 'VF' | 'MULTI' | 'VFF' | 'VFQ' | 'VOSTFR' | 'VO' | 'Inconnue';
 
+export type DownloadLanguage = 'VF' | 'VOSTFR';
+
 /**
  * Représente une ligne brute de la table `public.films` dans Supabase.
  * Plusieurs lignes peuvent exister pour le même épisode (ex: une ligne VF et une ligne VOSTFR).

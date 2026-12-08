@@ -41,10 +41,11 @@ import kotlinx.coroutines.sync.withPermit
 fun SeriesDetailScreen(
     work: GroupedWork,
     downloadedEpisodeKeys: Set<String>,
+    downloadedLanguageMap: Map<String, LangueCode> = emptyMap(),
     onBack: () -> Unit,
     onSelectEpisode: (GroupedEpisode) -> Unit,
     onSeasonSelected: (Int) -> Unit = {},
-    onDownloadSeasonBatch: (season: Int, episodes: List<GroupedEpisode>, preferredLanguage: LangueCode?, quality: DownloadQuality) -> Unit
+    onDownloadSeasonBatch: (season: Int, episodes: List<GroupedEpisode>, preferredLanguage: LangueCode, quality: DownloadQuality) -> Unit
 ) {
     val context = LocalContext.current
     var selectedSeason by remember(work.id) {
@@ -94,6 +95,7 @@ fun SeriesDetailScreen(
             title = "${work.titreSerie} • Saison $selectedSeason",
             episodes = seasonEpisodes,
             downloadedKeys = downloadedEpisodeKeys,
+            downloadedLanguageMap = downloadedLanguageMap,
             initialQualitiesMap = detectedQualitiesMap.toMap(),
             onQualitiesDetected = { epKey, qs ->
                 detectedQualitiesMap[epKey] = qs

@@ -26,38 +26,83 @@ class DownloadQueueManager(private val context: Context) {
     private val repository = SupabaseCatalogRepository()
     private val scope = CoroutineScope(Dispatchers.IO)
 
+    private fun clearEpisodeArtifacts(episodeKey: String) {
+        runCatching { Http.cancelEpisodeCalls(episodeKey) }
+        runCatching { workManager.cancelUniqueWork("dl_$episodeKey") }
+        runCatching { workManager.cancelUniqueWork("predetect_$episodeKey") }
+        CineFlowDownloadService.clearHeadersForDownload(episodeKey)
+        StreamFreshnessStore.clear(context, episodeKey)
+        HlsDownloader.deleteFiles(context, episodeKey)
+        DirectDownloader.deleteFiles(context, episodeKey)
+        runCatching {
+            DownloadService.sendRemoveDownload(
+                context, CineFlowDownloadService::class.java, episodeKey, false
+            )
+        }
+    }
+
     fun enqueueEpisode(
         work: GroupedWork,
         episode: GroupedEpisode,
         lecteur: ResolvedLecteur,
-        targetQuality: DownloadQuality = DownloadQuality.AUTO
+        targetQuality: DownloadQuality = DownloadQuality.AUTO,
+        preferredLanguage: LangueCode? = null
     ) {
         scope.launch {
             runCatching {
+                val targetLang = preferredLanguage?.toDownloadLanguageOrNull()
+                    ?: lecteur.langue.toDownloadLanguageOrNull()
+                    ?: lecteur.langue
+
+                val matchingAll = episode.lecteurs.filter { it.langue.matchesDownloadLanguage(targetLang) }
+                val activeMatching = matchingAll.filter { it.statut == StatutLecteur.ACTIF }
+                val scopedServers = (if (activeMatching.isNotEmpty()) activeMatching else matchingAll)
+                    .sortedBy { if (it.langue == targetLang) 0 else 1 }
+
+                val chosenLecteur = if (lecteur.langue.matchesDownloadLanguage(targetLang)) {
+                    lecteur
+                } else {
+                    scopedServers.firstOrNull() ?: return@runCatching
+                }
+
+                val finalServers = if (scopedServers.any { it.id == chosenLecteur.id }) {
+                    scopedServers
+                } else {
+                    listOf(chosenLecteur) + scopedServers
+                }
+
+                val existing = dao.getDownloadById(episode.key)
+                val existingLang = existing?.let {
+                    LangueCode.fromRaw(it.language).toDownloadLanguageOrNull() ?: LangueCode.fromRaw(it.language)
+                }
+                val isLanguageSwitch = existing != null && existingLang != targetLang
+                if (isLanguageSwitch) {
+                    clearEpisodeArtifacts(episode.key)
+                }
+
                 val activeServersJson = runCatching {
-                    Json.encodeToString(
-                        episode.lecteurs.filter { it.statut == StatutLecteur.ACTIF }
-                    )
+                    Json.encodeToString(finalServers)
                 }.getOrDefault("[]")
+
                 dao.insertDownload(
                     DownloadedEpisodeEntity(
                         id = episode.key,
-                        filmId = lecteur.filmId,
+                        filmId = chosenLecteur.filmId,
                         title = work.titreSerie,
                         episodeTitle = episode.episodeTitle,
                         seasonNumber = episode.saison,
                         episodeNumber = episode.episode,
-                        language = lecteur.langue.label,
-                        serverName = lecteur.nomServeur,
+                        language = targetLang.label,
+                        serverName = chosenLecteur.nomServeur,
                         posterUrl = "",
-                        iframeUrl = lecteur.urlIframe,
+                        iframeUrl = chosenLecteur.urlIframe,
                         fallbackLecteursJson = activeServersJson,
                         targetQuality = targetQuality.label,
                         progress = 0,
                         status = DownloadStatus.QUEUED.name
                     )
                 )
-                scheduleNextIfSlotFree()
+                scheduleNextIfSlotFree(forceReplace = isLanguageSwitch)
             }
         }
     }
@@ -65,11 +110,13 @@ class DownloadQueueManager(private val context: Context) {
     fun enqueueSeasonBatch(
         work: GroupedWork,
         episodes: List<GroupedEpisode>,
-        preferredLanguage: LangueCode? = null,
+        preferredLanguage: LangueCode = LangueCode.VF,
         targetQuality: DownloadQuality = DownloadQuality.AUTO
     ) {
         scope.launch {
             runCatching {
+                val targetLang = preferredLanguage.toDownloadLanguageOrNull() ?: preferredLanguage
+
                 val missingIds = episodes
                     .filter { !it.lecteursLoaded && it.lecteurs.isEmpty() }
                     .flatMap { it.sourceFilmIds }
@@ -87,18 +134,33 @@ class DownloadQueueManager(private val context: Context) {
                     episodes
                 }
 
+                var hasReplacedExisting = false
                 val entitiesToInsert = hydratedEpisodes.mapNotNull { ep ->
-                    val active = ep.lecteurs.filter { it.statut == StatutLecteur.ACTIF }
-                    val langFiltered = if (preferredLanguage != null) {
-                        active.filter { it.langue == preferredLanguage }.ifEmpty { active }
-                    } else {
-                        active
+                    val matchingAll = ep.lecteurs.filter { it.langue.matchesDownloadLanguage(targetLang) }
+                    val activeMatching = matchingAll.filter { it.statut == StatutLecteur.ACTIF }
+                    val langFiltered = (if (activeMatching.isNotEmpty()) activeMatching else matchingAll)
+                        .sortedBy { if (it.langue == targetLang) 0 else 1 }
+
+                    if (langFiltered.isEmpty()) return@mapNotNull null
+
+                    val existing = dao.getDownloadById(ep.key)
+                    if (existing != null) {
+                        val existingLang = LangueCode.fromRaw(existing.language).toDownloadLanguageOrNull()
+                            ?: LangueCode.fromRaw(existing.language)
+                        if (existingLang == targetLang && existing.status == DownloadStatus.COMPLETED.name) {
+                            return@mapNotNull null
+                        }
+                        if (existingLang != targetLang) {
+                            clearEpisodeArtifacts(ep.key)
+                            hasReplacedExisting = true
+                        }
                     }
+
                     val chosen = (if (targetQuality != DownloadQuality.AUTO) {
                         langFiltered.firstOrNull { it.qualite.contains(targetQuality.label, ignoreCase = true) }
-                    } else null) ?: langFiltered.firstOrNull() ?: return@mapNotNull null
+                    } else null) ?: langFiltered.first()
 
-                    val activeServersJson = runCatching { Json.encodeToString(active) }.getOrDefault("[]")
+                    val scopedServersJson = runCatching { Json.encodeToString(langFiltered) }.getOrDefault("[]")
 
                     DownloadedEpisodeEntity(
                         id = ep.key,
@@ -107,11 +169,11 @@ class DownloadQueueManager(private val context: Context) {
                         episodeTitle = ep.episodeTitle,
                         seasonNumber = ep.saison,
                         episodeNumber = ep.episode,
-                        language = chosen.langue.label,
+                        language = targetLang.label,
                         serverName = chosen.nomServeur,
                         posterUrl = "",
                         iframeUrl = chosen.urlIframe,
-                        fallbackLecteursJson = activeServersJson,
+                        fallbackLecteursJson = scopedServersJson,
                         targetQuality = targetQuality.label,
                         progress = 0,
                         status = DownloadStatus.QUEUED.name
@@ -123,7 +185,7 @@ class DownloadQueueManager(private val context: Context) {
                         dao.insertDownloads(batch)
                     }
                 }
-                scheduleNextIfSlotFree()
+                scheduleNextIfSlotFree(forceReplace = hasReplacedExisting)
             }
         }
     }
@@ -206,17 +268,7 @@ class DownloadQueueManager(private val context: Context) {
 
     fun deleteDownload(episodeKey: String) {
         scope.launch {
-            runCatching { Http.cancelEpisodeCalls(episodeKey) }
-            runCatching { workManager.cancelUniqueWork("dl_$episodeKey") }
-            runCatching { workManager.cancelUniqueWork("predetect_$episodeKey") }
-            CineFlowDownloadService.clearHeadersForDownload(episodeKey)
-            StreamFreshnessStore.clear(context, episodeKey)
-            HlsDownloader.deleteFiles(context, episodeKey)
-            runCatching {
-                DownloadService.sendRemoveDownload(
-                    context, CineFlowDownloadService::class.java, episodeKey, false
-                )
-            }
+            clearEpisodeArtifacts(episodeKey)
             runCatching { dao.deleteDownload(episodeKey) }
             runCatching { scheduleNextIfSlotFree() }
         }

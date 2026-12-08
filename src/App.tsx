@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DownloadLanguage,
   DownloadQuality,
   GroupedEpisode,
   GroupedWork,
@@ -32,8 +33,11 @@ import {
   togglePauseResumeDownload
 } from './utils/streamAndQueueLogic';
 import {
+  clearDetectionCacheForEpisode,
   detectStreamsFromLecteurs,
-  isStreamEntryExpired
+  isStreamEntryExpired,
+  lecteurMatchesDownloadLanguage,
+  normalizeDownloadLanguage
 } from './utils/streamExtractor';
 import {
   assembleOfflineMedia,
@@ -353,33 +357,52 @@ export default function App() {
       prev.map(d => (d.id === item.id ? { ...d, preDetectStatus: 'detecting' } : d))
     );
 
-    const lecteursPool: MergedLecteur[] =
-      item.lecteurs && item.lecteurs.length > 0
-        ? item.lecteurs
-        : item.streamUrl
-        ? [
-            {
-              id: `fallback-${item.id}`,
-              film_id: item.workId,
-              nom_serveur: item.serverName || 'Source',
-              url_iframe: item.streamUrl,
-              langue: item.language || 'VF',
-              statut: 'actif',
-              qualite: item.quality || 'HD'
-            }
-          ]
-        : [];
+    const strictLang = normalizeDownloadLanguage(item.language);
+    const hasStoredLecteurs = Boolean(item.lecteurs && item.lecteurs.length > 0);
+    const lecteursPool: MergedLecteur[] = hasStoredLecteurs
+      ? strictLang
+        ? item.lecteurs!.filter(l => lecteurMatchesDownloadLanguage(l.langue, strictLang))
+        : item.lecteurs!
+      : item.streamUrl
+      ? [
+          {
+            id: `fallback-${item.id}`,
+            film_id: item.workId,
+            nom_serveur: item.serverName || 'Source',
+            url_iframe: item.streamUrl,
+            langue: strictLang || item.language || 'VF',
+            statut: 'actif',
+            qualite: item.quality || 'HD'
+          }
+        ]
+      : [];
+
+    if (lecteursPool.length === 0) {
+      preDetectControllersRef.current.delete(item.id);
+      setDownloads(prev =>
+        prev.map(d => (d.id === item.id ? { ...d, preDetectStatus: 'failed' } : d))
+      );
+      return;
+    }
 
     try {
       const detected = await detectStreamsFromLecteurs(item.id, lecteursPool, {
         targetQuality: item.quality || 'Auto',
         preferDirectFile: true,
-        languageFilter: item.language || null,
+        languageFilter: strictLang,
         maxRobots: 10,
         signal: controller.signal
       });
 
-      const best = detected.bestStream;
+      const best =
+        detected.bestStream &&
+        (!strictLang || lecteurMatchesDownloadLanguage(detected.bestStream.language, strictLang))
+          ? detected.bestStream
+          : null;
+      const resolvedLang = best
+        ? ((normalizeDownloadLanguage(best.language) || strictLang || best.language) as LanguageCode)
+        : undefined;
+
       setDownloads(prev =>
         prev.map(d =>
           d.id === item.id
@@ -390,7 +413,8 @@ export default function App() {
                 detectedQualities: detected.qualities,
                 resolvedStreamUrl: best?.streamUrl || d.resolvedStreamUrl,
                 resolvedServerName: best?.serverName || d.serverName,
-                resolvedLanguage: (best?.language as LanguageCode | undefined) || d.language,
+                language: strictLang || resolvedLang || d.language,
+                resolvedLanguage: resolvedLang || d.resolvedLanguage || d.language,
                 resolvedReferer: best?.iframeUrl || d.resolvedReferer,
                 isDirectStream: best?.isDirectFile,
                 streamUrl: best?.streamUrl || d.streamUrl,
@@ -419,27 +443,45 @@ export default function App() {
     try {
       await requestPersistentHeavyStorage();
 
+      const strictLang = normalizeDownloadLanguage(item.language);
       let sourceUrl = (item.resolvedStreamUrl || item.streamUrl || '').trim();
       let refererUrl = item.resolvedReferer || '';
       let detectedQualities = item.detectedQualities || [];
       let resolvedServerName = item.resolvedServerName || item.serverName;
+      let resolvedLanguage: LanguageCode =
+        (strictLang || normalizeDownloadLanguage(item.resolvedLanguage || item.language) || item.language || 'VF') as LanguageCode;
 
-      const lecteursPool: MergedLecteur[] =
-        item.lecteurs && item.lecteurs.length > 0
-          ? item.lecteurs
-          : sourceUrl
-          ? [
-              {
-                id: `fallback-${item.id}`,
-                film_id: item.workId,
-                nom_serveur: item.serverName || 'Source',
-                url_iframe: sourceUrl,
-                langue: item.language || 'VF',
-                statut: 'actif',
-                qualite: item.quality || 'HD'
-              }
-            ]
-          : [];
+      const preDetectedMismatch = Boolean(
+        strictLang &&
+          item.resolvedLanguage &&
+          !lecteurMatchesDownloadLanguage(item.resolvedLanguage, strictLang)
+      );
+      if (preDetectedMismatch) {
+        sourceUrl = '';
+      }
+
+      const hasStoredLecteurs = Boolean(item.lecteurs && item.lecteurs.length > 0);
+      const lecteursPool: MergedLecteur[] = hasStoredLecteurs
+        ? strictLang
+          ? item.lecteurs!.filter(l => lecteurMatchesDownloadLanguage(l.langue, strictLang))
+          : item.lecteurs!
+        : sourceUrl
+        ? [
+            {
+              id: `fallback-${item.id}`,
+              film_id: item.workId,
+              nom_serveur: item.serverName || 'Source',
+              url_iframe: sourceUrl,
+              langue: strictLang || item.language || 'VF',
+              statut: 'actif',
+              qualite: item.quality || 'HD'
+            }
+          ]
+        : [];
+
+      if (strictLang && lecteursPool.length === 0) {
+        throw new Error(`Aucune source ${strictLang} disponible pour cet épisode`);
+      }
 
       const preDetectedExpired =
         item.preDetectStatus === 'ready' &&
@@ -450,15 +492,24 @@ export default function App() {
         const detected = await detectStreamsFromLecteurs(item.id, lecteursPool, {
           targetQuality: item.quality || 'Auto',
           preferDirectFile: true,
-          languageFilter: item.language || null,
+          languageFilter: strictLang,
           maxRobots: 12,
           signal: controller.signal,
           forceRefresh
         });
-        if (detected.bestStream) {
+        if (
+          detected.bestStream &&
+          (!strictLang || lecteurMatchesDownloadLanguage(detected.bestStream.language, strictLang))
+        ) {
           sourceUrl = detected.bestStream.streamUrl;
           refererUrl = detected.bestStream.iframeUrl;
           resolvedServerName = detected.bestStream.serverName;
+          resolvedLanguage = (normalizeDownloadLanguage(detected.bestStream.language) ||
+            strictLang ||
+            resolvedLanguage) as LanguageCode;
+        } else if (strictLang) {
+          sourceUrl = '';
+          throw new Error(`Aucune source ${strictLang} détectée sur les serveurs disponibles`);
         }
         if (detected.qualities.length > 0) {
           detectedQualities = detected.qualities;
@@ -466,17 +517,22 @@ export default function App() {
       };
 
       const needsRobotExtraction =
+        preDetectedMismatch ||
         item.preDetectStatus !== 'ready' ||
         !item.resolvedStreamUrl ||
         !isDirectMediaUrl(sourceUrl) ||
         preDetectedExpired;
 
       if (needsRobotExtraction) {
-        await extractFreshStream(preDetectedExpired);
+        await extractFreshStream(preDetectedExpired || preDetectedMismatch);
       }
 
       if (!sourceUrl) {
-        throw new Error('Aucun flux vidéo détecté sur les serveurs disponibles');
+        throw new Error(
+          strictLang
+            ? `Aucun flux vidéo ${strictLang} détecté sur les serveurs disponibles`
+            : 'Aucun flux vidéo détecté sur les serveurs disponibles'
+        );
       }
 
       const isTokenExpirationError = (err: unknown): boolean => {
@@ -518,6 +574,9 @@ export default function App() {
                       resolvedStreamUrl: sourceUrl,
                       resolvedReferer: refererUrl,
                       serverName: resolvedServerName,
+                      resolvedServerName,
+                      language: strictLang || resolvedLanguage,
+                      resolvedLanguage,
                       detectedQualities,
                       preDetectStatus: 'ready',
                       preDetectedAt: Date.now(),
@@ -582,6 +641,9 @@ export default function App() {
                     resolvedStreamUrl: sourceUrl,
                     resolvedReferer: refererUrl,
                     serverName: resolvedServerName,
+                    resolvedServerName,
+                    language: strictLang || resolvedLanguage,
+                    resolvedLanguage,
                     detectedQualities,
                     preDetectStatus: 'ready',
                     preDetectedAt: Date.now(),
@@ -736,21 +798,61 @@ export default function App() {
     });
   };
 
-  const handleDownloadEpisode = (
+  const handleDownloadEpisode = async (
     episode: GroupedEpisode,
     lecteur: MergedLecteur,
-    quality: DownloadQuality = 'Auto'
+    quality: DownloadQuality = 'Auto',
+    chosenLanguage?: DownloadLanguage
   ) => {
     const parentWork = groupedWorks.find(w => w.titre_serie === episode.titre_serie);
     if (!parentWork) return;
 
-    if (downloads.some(d => d.id === episode.key)) {
+    const targetLang: DownloadLanguage =
+      chosenLanguage || normalizeDownloadLanguage(lecteur.langue) || 'VF';
+
+    const matchingLecteurs = episode.lecteurs.filter(l =>
+      lecteurMatchesDownloadLanguage(l.langue, targetLang)
+    );
+    const activeMatching = matchingLecteurs.filter(l => l.statut === 'actif');
+    const pool = activeMatching.length > 0 ? activeMatching : matchingLecteurs;
+    const orderedScopedLecteurs = [
+      ...(lecteurMatchesDownloadLanguage(lecteur.langue, targetLang) ? [lecteur] : []),
+      ...pool.filter(l => l.id !== lecteur.id)
+    ].sort((a, b) => (a.langue === targetLang ? 0 : 1) - (b.langue === targetLang ? 0 : 1));
+
+    const primaryLecteur = orderedScopedLecteurs[0];
+    if (!primaryLecteur) {
+      showToast(`Aucune source ${targetLang} disponible pour cet épisode.`);
+      return;
+    }
+
+    const existing = downloads.find(d => d.id === episode.key);
+    const existingLang = existing
+      ? normalizeDownloadLanguage(existing.resolvedLanguage || existing.language)
+      : null;
+
+    if (existing && existingLang === targetLang) {
       showToast('Cet épisode est déjà dans votre file de téléchargement.');
       return;
     }
 
+    if (existing) {
+      const controller = activeControllersRef.current.get(episode.key);
+      if (controller) {
+        controller.abort();
+        activeControllersRef.current.delete(episode.key);
+      }
+      const preCtrl = preDetectControllersRef.current.get(episode.key);
+      if (preCtrl) {
+        preCtrl.abort();
+        preDetectControllersRef.current.delete(episode.key);
+      }
+      clearDetectionCacheForEpisode(episode.key);
+      await deleteOfflineMedia(episode.key, existing.streamUrl);
+    }
+
     const activeCount = downloads.filter(
-      d => d.status === 'downloading' || d.status === 'detecting'
+      d => d.id !== episode.key && (d.status === 'downloading' || d.status === 'detecting')
     ).length;
 
     const newItem: DownloadItem = {
@@ -760,28 +862,33 @@ export default function App() {
       episodeTitle: episode.episode_title,
       seasonNumber: episode.saison,
       episodeNumber: episode.episode,
-      language: lecteur.langue,
+      language: targetLang,
+      resolvedLanguage: targetLang,
       quality,
-      serverName: lecteur.nom_serveur,
+      serverName: primaryLecteur.nom_serveur,
       posterUrl: '',
       progress: 0,
       status: activeCount < 2 ? 'detecting' : 'queued',
       fileSize: '',
-      streamUrl: lecteur.url_iframe,
+      streamUrl: primaryLecteur.url_iframe,
       downloadDate: Date.now(),
-      lecteurs: [lecteur, ...episode.lecteurs.filter(l => l.id !== lecteur.id)],
+      lecteurs: orderedScopedLecteurs,
       preDetectStatus: 'idle'
     };
 
-    setDownloads(prev => [newItem, ...prev]);
-    showToast(`« ${episode.episode_title} » ajouté (${quality}).`);
+    setDownloads(prev => [newItem, ...prev.filter(d => d.id !== episode.key)]);
+    showToast(
+      existing
+        ? `« ${episode.episode_title} » remplacé en ${targetLang} (${quality}).`
+        : `« ${episode.episode_title} » ajouté (${targetLang} · ${quality}).`
+    );
   };
 
   const handleDownloadSeasonBatch = async (
     work: GroupedWork,
     season: number,
     episodes: GroupedEpisode[],
-    languageFilter?: LanguageCode | null,
+    languageFilter: DownloadLanguage,
     quality: DownloadQuality = 'Auto'
   ) => {
     let hydratedEpisodes = episodes;
@@ -806,22 +913,53 @@ export default function App() {
     }
 
     const orderedEpisodes = [...hydratedEpisodes].sort((a, b) => a.episode - b.episode);
-    const existingIds = new Set(downloads.map(d => d.id));
+    const existingById = new Map(downloads.map(d => [d.id, d]));
+    const replacedIds = new Set<string>();
     let activeCount = downloads.filter(
       d => d.status === 'downloading' || d.status === 'detecting'
     ).length;
     const toAdd: DownloadItem[] = [];
+    let skippedUnavailable = 0;
 
     for (const ep of orderedEpisodes) {
-      if (existingIds.has(ep.key)) continue;
-      const bestLecteur =
-        (languageFilter
-          ? ep.lecteurs.find(l => l.statut === 'actif' && l.langue === languageFilter)
-          : undefined) ||
-        ep.lecteurs.find(l => l.statut === 'actif') ||
-        ep.lecteurs[0];
+      const matchingLecteurs = ep.lecteurs.filter(l =>
+        lecteurMatchesDownloadLanguage(l.langue, languageFilter)
+      );
+      const activeMatching = matchingLecteurs.filter(l => l.statut === 'actif');
+      const scopedLecteurs = (activeMatching.length > 0 ? activeMatching : matchingLecteurs).sort(
+        (a, b) => (a.langue === languageFilter ? 0 : 1) - (b.langue === languageFilter ? 0 : 1)
+      );
+      const bestLecteur = scopedLecteurs[0];
+      if (!bestLecteur) {
+        skippedUnavailable++;
+        continue;
+      }
 
-      if (!bestLecteur) continue;
+      const existing = existingById.get(ep.key);
+      if (existing) {
+        const existingLang = normalizeDownloadLanguage(
+          existing.resolvedLanguage || existing.language
+        );
+        if (existingLang === languageFilter) {
+          continue;
+        }
+        const controller = activeControllersRef.current.get(ep.key);
+        if (controller) {
+          controller.abort();
+          activeControllersRef.current.delete(ep.key);
+        }
+        const preCtrl = preDetectControllersRef.current.get(ep.key);
+        if (preCtrl) {
+          preCtrl.abort();
+          preDetectControllersRef.current.delete(ep.key);
+        }
+        clearDetectionCacheForEpisode(ep.key);
+        await deleteOfflineMedia(ep.key, existing.streamUrl);
+        replacedIds.add(ep.key);
+        if (existing.status === 'downloading' || existing.status === 'detecting') {
+          activeCount = Math.max(0, activeCount - 1);
+        }
+      }
 
       const isSlotFree = activeCount < 2;
       if (isSlotFree) activeCount++;
@@ -833,7 +971,8 @@ export default function App() {
         episodeTitle: ep.episode_title,
         seasonNumber: ep.saison,
         episodeNumber: ep.episode,
-        language: languageFilter || bestLecteur.langue,
+        language: languageFilter,
+        resolvedLanguage: languageFilter,
         quality,
         serverName: bestLecteur.nom_serveur,
         posterUrl: '',
@@ -842,18 +981,27 @@ export default function App() {
         fileSize: '',
         streamUrl: bestLecteur.url_iframe,
         downloadDate: Date.now(),
-        lecteurs: ep.lecteurs,
+        lecteurs: scopedLecteurs,
         preDetectStatus: 'idle'
       });
     }
 
     if (toAdd.length === 0) {
-      showToast(`Tous les épisodes sélectionnés de la saison ${season} sont déjà enregistrés.`);
+      if (skippedUnavailable > 0) {
+        showToast(`Aucune source ${languageFilter} disponible pour les épisodes sélectionnés.`);
+      } else {
+        showToast(
+          `Tous les épisodes sélectionnés de la saison ${season} sont déjà enregistrés en ${languageFilter}.`
+        );
+      }
       return;
     }
 
-    setDownloads(prev => [...toAdd, ...prev]);
-    showToast(`${toAdd.length} épisode(s) de la saison ${season} ajouté(s) (${quality}).`);
+    setDownloads(prev => [...toAdd, ...prev.filter(d => !replacedIds.has(d.id))]);
+    const suffix = skippedUnavailable > 0 ? ` · ${skippedUnavailable} sans ${languageFilter}` : '';
+    showToast(
+      `${toAdd.length} épisode(s) de la saison ${season} ajouté(s) (${languageFilter} · ${quality}${suffix}).`
+    );
   };
 
   const handleTogglePauseResume = (id: string) => {
@@ -917,6 +1065,7 @@ export default function App() {
     const playlistEpisodes: GroupedEpisode[] = playlistDownloads.map(d => {
       const sNum = d.seasonNumber || 1;
       const eNum = d.episodeNumber || 1;
+      const offlineLang = d.resolvedLanguage || d.language || 'VF';
       return {
         key: d.id,
         titre_serie: d.title,
@@ -926,7 +1075,7 @@ export default function App() {
         episode_title: d.episodeTitle || d.title,
         synopsis: '',
         duration: 'Hors-ligne',
-        languages: d.language ? [d.language] : ['VF'],
+        languages: [offlineLang],
         lecteurs:
           d.id === item.id && updatedItem.streamUrl
             ? [
@@ -935,7 +1084,7 @@ export default function App() {
                   film_id: d.workId,
                   nom_serveur: d.serverName || 'Hors-ligne',
                   url_iframe: updatedItem.streamUrl,
-                  langue: d.language || 'VF',
+                  langue: offlineLang,
                   statut: 'actif',
                   qualite: 'HD'
                 }
@@ -945,6 +1094,7 @@ export default function App() {
       };
     });
 
+    const activeOfflineLang = item.resolvedLanguage || item.language || 'VF';
     const activeOfflineEp =
       playlistEpisodes.find(e => e.key === item.id) || {
         key: item.id,
@@ -957,7 +1107,7 @@ export default function App() {
         episode_title: item.episodeTitle || item.title,
         synopsis: '',
         duration: 'Hors-ligne',
-        languages: item.language ? [item.language] : ['VF'],
+        languages: [activeOfflineLang],
         lecteurs: updatedItem.streamUrl
           ? [
               {
@@ -965,7 +1115,7 @@ export default function App() {
                 film_id: item.workId,
                 nom_serveur: item.serverName || 'Hors-ligne',
                 url_iframe: updatedItem.streamUrl,
-                langue: item.language || 'VF',
+                langue: activeOfflineLang,
                 statut: 'actif',
                 qualite: 'HD'
               }
@@ -1013,6 +1163,16 @@ export default function App() {
   const downloadedCompletedKeys = downloads
     .filter(d => d.status === 'completed')
     .map(d => d.id);
+
+  const downloadedLanguageMap = useMemo(() => {
+    const map: Record<string, LanguageCode | undefined> = {};
+    for (const d of downloads) {
+      if (d.status === 'completed') {
+        map[d.id] = d.resolvedLanguage || d.language;
+      }
+    }
+    return map;
+  }, [downloads]);
 
   const activeDownloadItem = activeEpisodeContext
     ? downloads.find(d => d.id === activeEpisodeContext.episode.key)
@@ -1083,6 +1243,7 @@ export default function App() {
           onHydrateEpisodeLecteurs={ensureEpisodeLecteurs}
           onDownloadSeasonBatch={handleDownloadSeasonBatch}
           downloadedKeys={downloadedCompletedKeys}
+          downloadedLanguageMap={downloadedLanguageMap}
         />
       )}
 
@@ -1120,6 +1281,7 @@ export default function App() {
           onDownloadEpisode={handleDownloadEpisode}
           onDownloadSeasonBatch={handleDownloadSeasonBatch}
           downloadedKeys={downloadedCompletedKeys}
+          downloadedLanguageMap={downloadedLanguageMap}
           onHydrateEpisodeLecteurs={ensureEpisodeLecteurs}
           startPlayingImmediately={activeEpisodeContext.startPlaying}
           offlineIsHls={activeEpisodeContext.offlineIsHls}

@@ -779,11 +779,18 @@ class WebViewStreamExtractor(private val context: Context) {
 
     suspend fun detectAvailableQualities(
         episode: GroupedEpisode,
-        maxRobots: Int = 12
+        maxRobots: Int = 12,
+        languageFilter: LangueCode? = null
     ): DetectedEpisodeQualities = withContext(Dispatchers.IO) {
-        val candidates = episode.lecteurs
+        val strictLang = languageFilter?.toDownloadLanguageOrNull() ?: languageFilter
+        val langScoped = if (strictLang != null) {
+            episode.lecteurs.filter { it.langue.matchesDownloadLanguage(strictLang) }
+        } else {
+            episode.lecteurs
+        }
+        val candidates = langScoped
             .filter { it.statut == StatutLecteur.ACTIF && it.urlIframe.isNotBlank() }
-            .ifEmpty { episode.lecteurs.filter { it.urlIframe.isNotBlank() } }
+            .ifEmpty { langScoped.filter { it.urlIframe.isNotBlank() } }
             .take(maxRobots)
 
         if (candidates.isEmpty()) {
@@ -843,8 +850,10 @@ class WebViewStreamExtractor(private val context: Context) {
         maxCandidates: Int = 12,
         excludeLecteurIds: Set<String> = emptySet(),
         preferredLecteurId: String = "",
+        strictLanguage: LangueCode? = null,
         onAttempt: ((index: Int, total: Int, serverName: String) -> Unit)? = null
     ): StreamResult? {
+        val resolvedStrictLang = strictLanguage?.toDownloadLanguageOrNull() ?: strictLanguage
         val primaryNormalized = primaryLecteur.copy(urlIframe = normalizeUrl(primaryLecteur.urlIframe))
 
         val activeOthers = episode.lecteurs
@@ -852,24 +861,37 @@ class WebViewStreamExtractor(private val context: Context) {
                 it.id != primaryNormalized.id &&
                     !excludeLecteurIds.contains(it.id) &&
                     it.urlIframe.isNotBlank() &&
-                    decoyKeywords.none { kw -> it.urlIframe.contains(kw, ignoreCase = true) }
+                    decoyKeywords.none { kw -> it.urlIframe.contains(kw, ignoreCase = true) } &&
+                    (resolvedStrictLang == null || it.langue.matchesDownloadLanguage(resolvedStrictLang))
             }
             .filter { it.statut == StatutLecteur.ACTIF }
 
-        val sameLanguage = activeOthers.filter { it.langue == primaryNormalized.langue }
+        val sameLanguage = activeOthers
+            .filter {
+                if (resolvedStrictLang != null) it.langue.matchesDownloadLanguage(resolvedStrictLang)
+                else it.langue == primaryNormalized.langue
+            }
             .sortedByDescending { c ->
                 val prefBoost = if (preferredLecteurId.isNotBlank() && c.id == preferredLecteurId) 10 else 0
+                val exactBoost = if (resolvedStrictLang != null && c.langue == resolvedStrictLang) 3 else 0
                 val qh = parseQualityHeight(c.qualite)
                 val qBoost = if (targetQuality != DownloadQuality.AUTO && qh != null && qh == targetQuality.maxHeight) 1 else 0
-                prefBoost + qBoost
+                prefBoost + exactBoost + qBoost
             }
-        val otherLanguages = activeOthers.filter { it.langue != primaryNormalized.langue }
+        val otherLanguages = if (resolvedStrictLang == null) {
+            activeOthers.filter { it.langue != primaryNormalized.langue }
+        } else {
+            emptyList()
+        }
+
+        val primaryAllowed = resolvedStrictLang == null || primaryNormalized.langue.matchesDownloadLanguage(resolvedStrictLang)
 
         val orderedCandidates = buildList {
             if (preferredLecteurId.isNotBlank()) {
                 activeOthers.firstOrNull { it.id == preferredLecteurId }?.let { add(it) }
             }
-            if (primaryNormalized.urlIframe.isNotBlank() &&
+            if (primaryAllowed &&
+                primaryNormalized.urlIframe.isNotBlank() &&
                 !excludeLecteurIds.contains(primaryNormalized.id) &&
                 none { it.urlIframe == primaryNormalized.urlIframe }
             ) {

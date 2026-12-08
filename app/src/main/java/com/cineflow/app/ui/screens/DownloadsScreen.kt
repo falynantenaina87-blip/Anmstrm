@@ -549,7 +549,7 @@ private fun DownloadItemCard(
                         isDownloading -> "Téléchargement ${item.progress}% • ${item.language} • $qualityTag$sizeSuffix"
                         isPreDetecting -> "Pré-détection du flux… (0%) • ${item.language} • $qualityTag"
                         isPreReady -> "En attente · Flux prêt • ${item.language} • $qualityTag"
-                        isPaused -> "En pause (${item.progress}%) • $qualityTag$sizeSuffix"
+                        isPaused -> "En pause (${item.progress}%) • ${item.language} • $qualityTag$sizeSuffix"
                         isError -> item.errorMessage.ifBlank { "Échec • Appuyez sur Reprendre" }
                         else -> "En file d'attente (0%) • ${item.language} • $qualityTag"
                     }

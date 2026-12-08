@@ -179,7 +179,7 @@ interface DownloadDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDownloads(episodes: List<DownloadedEpisodeEntity>)
 
-    @Query("UPDATE downloaded_episodes SET status = :status, progress = :progress, streamUrl = :streamUrl, localFilePath = :localPath, referer = :referer, userAgent = :userAgent, origin = :origin, cookie = :cookie, errorMessage = '' WHERE id = :id")
+    @Query("UPDATE downloaded_episodes SET status = :status, progress = :progress, streamUrl = :streamUrl, localFilePath = :localPath, referer = :referer, userAgent = :userAgent, origin = :origin, cookie = :cookie, language = CASE WHEN :language != '' THEN :language ELSE language END, serverName = CASE WHEN :serverName != '' THEN :serverName ELSE serverName END, errorMessage = '' WHERE id = :id")
     suspend fun updateDownloadState(
         id: String,
         status: String,
@@ -189,7 +189,9 @@ interface DownloadDao {
         referer: String = "",
         userAgent: String = "",
         origin: String = "",
-        cookie: String = ""
+        cookie: String = "",
+        language: String = "",
+        serverName: String = ""
     )
 
     @Query("UPDATE downloaded_episodes SET status = :status, progress = :progress, errorMessage = '' WHERE id = :id")
@@ -210,7 +212,7 @@ interface DownloadDao {
     @Query("UPDATE downloaded_episodes SET preDetectStatus = :preDetectStatus WHERE id = :id")
     suspend fun updatePreDetectStatus(id: String, preDetectStatus: String)
 
-    @Query("UPDATE downloaded_episodes SET preDetectStatus = :preDetectStatus, detectedQualities = :detectedQualities, streamUrl = :streamUrl, referer = :referer, userAgent = :userAgent, origin = :origin, cookie = :cookie WHERE id = :id")
+    @Query("UPDATE downloaded_episodes SET preDetectStatus = :preDetectStatus, detectedQualities = :detectedQualities, streamUrl = :streamUrl, referer = :referer, userAgent = :userAgent, origin = :origin, cookie = :cookie, language = CASE WHEN :language != '' THEN :language ELSE language END, serverName = CASE WHEN :serverName != '' THEN :serverName ELSE serverName END WHERE id = :id")
     suspend fun updatePreDetectionResult(
         id: String,
         preDetectStatus: String,
@@ -219,7 +221,9 @@ interface DownloadDao {
         referer: String,
         userAgent: String,
         origin: String,
-        cookie: String
+        cookie: String,
+        language: String = "",
+        serverName: String = ""
     )
 
     @Query("DELETE FROM downloaded_episodes WHERE id = :id")
