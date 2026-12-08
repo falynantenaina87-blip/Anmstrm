@@ -42,8 +42,8 @@ android {
         applicationId = "com.cineflow.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.3.0"
+        versionCode = 7
+        versionName = "1.4.0"
 
         buildConfigField("String", "SUPABASE_URL", readConfigLiteral("SUPABASE_URL"))
         buildConfigField("String", "SUPABASE_ANON_KEY", readConfigLiteral("SUPABASE_ANON_KEY"))
@@ -136,4 +136,5 @@ dependencies {
     implementation(libs.androidx.media3.datasource)
     implementation(libs.androidx.media3.database)
     implementation(libs.coil.compose)
+    implementation(libs.okhttp)
 }

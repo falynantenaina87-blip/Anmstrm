@@ -559,47 +559,65 @@ private fun AnimstreamApp() {
                     Scaffold(
                         containerColor = ObsidianBg,
                         bottomBar = {
-                            NavigationBar(containerColor = Color(0xFF0D0F16)) {
-                                NavigationBarItem(
-                                    selected = activeTab == "catalog",
-                                    onClick = { activeTab = "catalog" },
-                                    icon = { Icon(CineFlowIcons.Movie, contentDescription = null) },
-                                    label = { Text("Animés") },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = CrimsonBright,
-                                        selectedTextColor = Color.White,
-                                        indicatorColor = ObsidianSurfaceMuted,
-                                        unselectedIconColor = TextSubtle,
-                                        unselectedTextColor = TextMuted
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF0D0F16))
+                                    .navigationBarsPadding(),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                NavigationBar(
+                                    containerColor = Color(0xFF0D0F16),
+                                    windowInsets = WindowInsets(0, 0, 0, 0)
+                                ) {
+                                    NavigationBarItem(
+                                        selected = activeTab == "catalog",
+                                        onClick = { activeTab = "catalog" },
+                                        icon = { Icon(CineFlowIcons.Movie, contentDescription = null) },
+                                        label = { Text("Animés") },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = CrimsonBright,
+                                            selectedTextColor = Color.White,
+                                            indicatorColor = ObsidianSurfaceMuted,
+                                            unselectedIconColor = TextSubtle,
+                                            unselectedTextColor = TextMuted
+                                        )
                                     )
-                                )
-                                NavigationBarItem(
-                                    selected = activeTab == "downloads",
-                                    onClick = { activeTab = "downloads" },
-                                    icon = {
-                                        BadgedBox(
-                                            badge = {
-                                                val activeDl = downloads.count {
-                                                    it.status == DownloadStatus.DOWNLOADING.name ||
-                                                        it.status == DownloadStatus.DETECTING.name ||
-                                                        it.status == DownloadStatus.QUEUED.name
+                                    NavigationBarItem(
+                                        selected = activeTab == "downloads",
+                                        onClick = { activeTab = "downloads" },
+                                        icon = {
+                                            BadgedBox(
+                                                badge = {
+                                                    val activeDl = downloads.count {
+                                                        it.status == DownloadStatus.DOWNLOADING.name ||
+                                                            it.status == DownloadStatus.DETECTING.name ||
+                                                            it.status == DownloadStatus.QUEUED.name
+                                                    }
+                                                    if (activeDl > 0) {
+                                                        Badge(containerColor = CrimsonAccent) { Text("$activeDl", color = Color.White) }
+                                                    }
                                                 }
-                                                if (activeDl > 0) {
-                                                    Badge(containerColor = CrimsonAccent) { Text("$activeDl", color = Color.White) }
-                                                }
+                                            ) {
+                                                Icon(CineFlowIcons.Download, contentDescription = null)
                                             }
-                                        ) {
-                                            Icon(CineFlowIcons.Download, contentDescription = null)
-                                        }
-                                    },
-                                    label = { Text("Hors-ligne") },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = CrimsonBright,
-                                        selectedTextColor = Color.White,
-                                        indicatorColor = ObsidianSurfaceMuted,
-                                        unselectedIconColor = TextSubtle,
-                                        unselectedTextColor = TextMuted
+                                        },
+                                        label = { Text("Hors-ligne") },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = CrimsonBright,
+                                            selectedTextColor = Color.White,
+                                            indicatorColor = ObsidianSurfaceMuted,
+                                            unselectedIconColor = TextSubtle,
+                                            unselectedTextColor = TextMuted
+                                        )
                                     )
+                                }
+                                Text(
+                                    text = "v${BuildConfig.VERSION_NAME}",
+                                    color = TextSubtle,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(bottom = 4.dp)
                                 )
                             }
                         }

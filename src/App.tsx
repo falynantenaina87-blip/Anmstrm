@@ -1023,7 +1023,7 @@ export default function App() {
       : activeDownloadItem;
 
   return (
-    <div className="min-h-screen bg-[#08090C] text-zinc-100 font-sans antialiased selection:bg-rose-600 selection:text-white">
+    <div className="min-h-screen flex flex-col bg-[#08090C] text-zinc-100 font-sans antialiased selection:bg-rose-600 selection:text-white">
       {showIntro && <IntroSplash onFinish={() => setShowIntro(false)} />}
 
       <Navbar
@@ -1034,7 +1034,7 @@ export default function App() {
         downloadsCount={downloads.length}
       />
 
-      <main className="max-w-7xl mx-auto px-4 lg:px-8 py-8">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 lg:px-8 py-8">
         {activeSection !== 'downloads' ? (
           <HomeCatalog
             works={groupedWorks}
@@ -1061,6 +1061,12 @@ export default function App() {
           />
         )}
       </main>
+
+      <footer className="w-full border-t border-white/[0.06] py-4 px-4 lg:px-8 text-center">
+        <span className="text-xs font-medium text-zinc-500 tracking-wide">
+          v{__APP_VERSION__}
+        </span>
+      </footer>
 
       {selectedWork && !activeEpisodeContext && (
         <DetailModal

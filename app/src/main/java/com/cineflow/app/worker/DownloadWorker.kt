@@ -36,8 +36,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import kotlin.coroutines.resume
 
 @OptIn(UnstableApi::class)
@@ -93,38 +91,6 @@ class DownloadWorker(
             val kbPerSec = (bytesPerSec / 1024.0).toInt().coerceAtLeast(1)
             "$kbPerSec Ko/s"
         }
-    }
-
-    private suspend fun isStreamUrlStillReachable(
-        url: String,
-        referer: String,
-        userAgent: String,
-        origin: String,
-        cookie: String
-    ): Boolean = withContext(Dispatchers.IO) {
-        if (url.isBlank()) return@withContext false
-        runCatching {
-            val cfCookie = CloudflareSessionStore.getCookie(applicationContext, url)
-            val cfUa = CloudflareSessionStore.getUserAgent(applicationContext, url)
-            val effectiveUa = userAgent.ifBlank { cfUa }
-            val effectiveCookie = listOf(cookie, cfCookie).filter { it.isNotBlank() }.distinct().joinToString("; ")
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 5_500
-                readTimeout = 5_500
-                instanceFollowRedirects = true
-                setRequestProperty("Range", "bytes=0-1023")
-                setRequestProperty("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8")
-                if (effectiveUa.isNotBlank()) setRequestProperty("User-Agent", effectiveUa)
-                if (referer.isNotBlank()) setRequestProperty("Referer", referer)
-                if (origin.isNotBlank()) setRequestProperty("Origin", origin)
-                if (effectiveCookie.isNotBlank()) setRequestProperty("Cookie", effectiveCookie)
-            }
-            val code = conn.responseCode
-            val contentType = conn.contentType?.lowercase().orEmpty()
-            conn.disconnect()
-            (code in 200..299 || code == 206) && !contentType.contains("text/html")
-        }.getOrDefault(false)
     }
 
     private suspend fun buildQualityAwareDownloadRequest(
@@ -311,7 +277,6 @@ class DownloadWorker(
             )
 
             val failedLecteurIds = mutableSetOf<String>()
-            val manager = CineFlowDownloadService.getDownloadManager(applicationContext)
             val maxStreamAttempts = 3
             var sameServerRefreshedOnce = false
 
@@ -323,18 +288,11 @@ class DownloadWorker(
                 val preferredLecteurId = StreamFreshnessStore.getPreferredLecteurId(applicationContext, episodeKey)
 
                 val preDetectedFresh = entity.streamUrl.isNotBlank() &&
+                    entity.streamUrl.startsWith("http", ignoreCase = true) &&
                     !StreamFreshnessStore.isLikelyExpired(applicationContext, episodeKey, entity.streamUrl)
 
-                if (streamAttempt == 1 &&
-                    preDetectedFresh &&
-                    isStreamUrlStillReachable(
-                        url = entity.streamUrl,
-                        referer = entity.referer,
-                        userAgent = entity.userAgent,
-                        origin = entity.origin,
-                        cookie = entity.cookie
-                    )
-                ) {
+                // Zéro latence au démarrage : faire confiance au lien frais sans pré-test bloquant (fallback automatique sur 401/403/404/410)
+                if (streamAttempt == 1 && preDetectedFresh) {
                     val matchedLecteur = allLecteurs.firstOrNull { it.id == preferredLecteurId } ?: primaryLecteur
                     resolvedStream = StreamResult(
                         streamUrl = entity.streamUrl,
@@ -519,6 +477,132 @@ class DownloadWorker(
                     return Result.failure()
                 }
 
+                if (DirectDownloader.isHlsStream(cleanStreamUrl)) {
+                    dao.updateDownloadState(
+                        id = episodeKey,
+                        status = DownloadStatus.DOWNLOADING.name,
+                        progress = preservedProgress,
+                        streamUrl = cleanStreamUrl,
+                        localPath = DirectDownloader.getTargetFile(applicationContext, episodeKey).absolutePath,
+                        referer = extracted.referer,
+                        userAgent = extracted.userAgent,
+                        origin = extracted.origin,
+                        cookie = extracted.cookie
+                    )
+
+                    safeSetForeground(entity.title, "Analyse de la playlist HLS…")
+
+                    var hlsFailover = false
+                    var lastHlsError: Throwable? = null
+                    var lastHlsReportAt = 0L
+                    var lastHlsPct = preservedProgress
+
+                    try {
+                        val result = HlsDownloader.download(
+                            context = applicationContext,
+                            episodeKey = episodeKey,
+                            m3u8Url = cleanStreamUrl,
+                            headers = VideoHttpHeaders(
+                                referer = extracted.referer,
+                                userAgent = extracted.userAgent,
+                                origin = extracted.origin,
+                                cookie = extracted.cookie
+                            ),
+                            targetQuality = targetQuality,
+                            onPhaseMerging = {
+                                DownloadQueueManager.schedulePendingWork(applicationContext)
+                            }
+                        ) { pct, bytes, totalBytes, speedBps ->
+                            val dbRow = dao.getDownloadById(episodeKey)
+                            if (dbRow == null || dbRow.status == DownloadStatus.PAUSED.name) {
+                                throw CancellationException("Paused")
+                            }
+                            val now = System.currentTimeMillis()
+                            if (pct != lastHlsPct || now - lastHlsReportAt >= 500L) {
+                                lastHlsPct = pct
+                                lastHlsReportAt = now
+                                val speedLabel = if (speedBps > 0L) formatTransferSpeed(speedBps, 1_000L) else ""
+                                val sizeLabel = CineFlowDownloadService.formatFileSize(
+                                    if (totalBytes > 0L) totalBytes else bytes
+                                )
+                                val combinedMeta = listOf(speedLabel, sizeLabel)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" • ")
+                                dao.updateProgressAndSize(
+                                    id = episodeKey,
+                                    status = DownloadStatus.DOWNLOADING.name,
+                                    progress = pct,
+                                    fileSize = combinedMeta
+                                )
+                                val notifLabel = when {
+                                    pct >= 99 -> "Fusion finale HLS…"
+                                    pct > 0 && speedLabel.isNotBlank() -> "Téléchargement $pct% • $speedLabel"
+                                    pct > 0 -> "Téléchargement $pct%"
+                                    combinedMeta.isNotBlank() -> "Téléchargement… $combinedMeta"
+                                    else -> "Connexion au flux HLS…"
+                                }
+                                safeSetForeground(entity.title, notifLabel)
+                            }
+                        }
+
+                        CineFlowDownloadService.clearHeadersForDownload(episodeKey)
+                        StreamFreshnessStore.clear(applicationContext, episodeKey)
+                        dao.updateDownloadState(
+                            id = episodeKey,
+                            status = DownloadStatus.COMPLETED.name,
+                            progress = 100,
+                            streamUrl = cleanStreamUrl,
+                            localPath = result.outputFile.absolutePath,
+                            referer = extracted.referer,
+                            userAgent = extracted.userAgent,
+                            origin = extracted.origin,
+                            cookie = extracted.cookie
+                        )
+                        dao.updateProgressAndSize(
+                            id = episodeKey,
+                            status = DownloadStatus.COMPLETED.name,
+                            progress = 100,
+                            fileSize = CineFlowDownloadService.formatFileSize(result.totalBytes)
+                        )
+                        DownloadQueueManager.schedulePendingWork(applicationContext)
+                        return Result.success()
+                    } catch (ce: CancellationException) {
+                        val dbRow = runCatching { dao.getDownloadById(episodeKey) }.getOrNull()
+                        if (dbRow?.status == DownloadStatus.PAUSED.name) {
+                            return Result.success()
+                        }
+                        throw ce
+                    } catch (err: Throwable) {
+                        lastHlsError = err
+                        val isAuthOrExpired = err is HttpStatusException && err.code in listOf(401, 403, 404, 410)
+                        if (streamAttempt < maxStreamAttempts && (isAuthOrExpired || allLecteurs.any { !failedLecteurIds.contains(it.id) })) {
+                            if (isAuthOrExpired && !sameServerRefreshedOnce) {
+                                sameServerRefreshedOnce = true
+                            } else {
+                                failedLecteurIds.add(extracted.usedLecteur.id)
+                            }
+                            delay(400L)
+                            hlsFailover = true
+                        }
+                    }
+
+                    if (hlsFailover) {
+                        continue
+                    }
+
+                    CineFlowDownloadService.clearHeadersForDownload(episodeKey)
+                    dao.updateError(
+                        id = episodeKey,
+                        status = DownloadStatus.ERROR.name,
+                        progress = lastHlsPct,
+                        errorMessage = lastHlsError?.localizedMessage ?: "Échec du téléchargement HLS"
+                    )
+                    DownloadQueueManager.schedulePendingWork(applicationContext)
+                    return Result.failure()
+                }
+
+                // Flux DASH (.mpd) : conservé via Media3 DownloadManager
+                val manager = CineFlowDownloadService.getDownloadManager(applicationContext)
                 CineFlowDownloadService.registerHeadersForUrl(
                     url = cleanStreamUrl,
                     referer = extracted.referer,

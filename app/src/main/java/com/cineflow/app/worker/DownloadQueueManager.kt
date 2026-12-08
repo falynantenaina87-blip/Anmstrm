@@ -130,6 +130,7 @@ class DownloadQueueManager(private val context: Context) {
 
     fun pauseDownload(episodeKey: String) {
         scope.launch {
+            runCatching { Http.cancelEpisodeCalls(episodeKey) }
             runCatching { workManager.cancelUniqueWork("dl_$episodeKey") }
             runCatching { workManager.cancelUniqueWork("predetect_$episodeKey") }
             runCatching { dao.updateStatusKeepProgress(episodeKey, DownloadStatus.PAUSED.name) }
@@ -146,6 +147,20 @@ class DownloadQueueManager(private val context: Context) {
             runCatching {
                 val directFile = DirectDownloader.getCompletedFileIfExists(context, episodeKey)
                 if (directFile != null) {
+                    val row = dao.getDownloadById(episodeKey)
+                    if (row != null) {
+                        dao.updateDownloadState(
+                            id = episodeKey,
+                            status = DownloadStatus.COMPLETED.name,
+                            progress = 100,
+                            streamUrl = row.streamUrl,
+                            localPath = directFile.absolutePath,
+                            referer = row.referer,
+                            userAgent = row.userAgent,
+                            origin = row.origin,
+                            cookie = row.cookie
+                        )
+                    }
                     dao.updateProgressAndSize(
                         id = episodeKey,
                         status = DownloadStatus.COMPLETED.name,
@@ -191,11 +206,12 @@ class DownloadQueueManager(private val context: Context) {
 
     fun deleteDownload(episodeKey: String) {
         scope.launch {
+            runCatching { Http.cancelEpisodeCalls(episodeKey) }
             runCatching { workManager.cancelUniqueWork("dl_$episodeKey") }
             runCatching { workManager.cancelUniqueWork("predetect_$episodeKey") }
             CineFlowDownloadService.clearHeadersForDownload(episodeKey)
             StreamFreshnessStore.clear(context, episodeKey)
-            DirectDownloader.deleteFiles(context, episodeKey)
+            HlsDownloader.deleteFiles(context, episodeKey)
             runCatching {
                 DownloadService.sendRemoveDownload(
                     context, CineFlowDownloadService::class.java, episodeKey, false
@@ -217,8 +233,10 @@ class DownloadQueueManager(private val context: Context) {
                 val dao = AppDatabase.getDatabase(appContext).downloadDao()
                 val wm = WorkManager.getInstance(appContext)
                 val pending = dao.getPendingDownloads()
+                // Pendant la fusion locale HLS, le slot réseau est libre pour enchaîner le suivant
                 val activeCount = pending.count {
-                    it.status == DownloadStatus.DOWNLOADING.name || it.status == DownloadStatus.DETECTING.name
+                    (it.status == DownloadStatus.DOWNLOADING.name || it.status == DownloadStatus.DETECTING.name) &&
+                        !HlsDownloader.isMerging(it.id)
                 }
                 val slotsAvailable = (2 - activeCount).coerceAtLeast(0)
 

@@ -122,7 +122,7 @@ class ExoPlayerActivity : ComponentActivity() {
 
             val hasLocalDiskFile = isOffline && videoUrl.isNotBlank() &&
                 !videoUrl.startsWith("http", ignoreCase = true) &&
-                File(videoUrl.removePrefix("file://")).exists()
+                File(videoUrl.removePrefix("file://")).let { it.exists() && it.length() > 0L }
 
             val offlineDownload = if (isOffline && !hasLocalDiskFile && currentEpisodeKey.isNotBlank()) {
                 runCatching { CineFlowDownloadService.getExistingDownload(this, currentEpisodeKey) }.getOrNull()
@@ -308,7 +308,7 @@ class ExoPlayerActivity : ComponentActivity() {
 
         val isLocalDiskFile = isOffline && url.isNotBlank() &&
             !url.startsWith("http", ignoreCase = true) &&
-            File(url.removePrefix("file://")).exists()
+            File(url.removePrefix("file://")).let { it.exists() && it.length() > 0L }
 
         val dataSourceFactory = if (isOffline && !isLocalDiskFile) {
             val resilientUpstream = DefaultDataSource.Factory(
