@@ -76,13 +76,20 @@ class DownloadQueueManager(private val context: Context) {
                     LangueCode.fromRaw(it.language).toDownloadLanguageOrNull() ?: LangueCode.fromRaw(it.language)
                 }
                 val isLanguageSwitch = existing != null && existingLang != targetLang
-                if (isLanguageSwitch) {
+                val isQualitySwitch = existing != null &&
+                    existing.status != DownloadStatus.COMPLETED.name &&
+                    existing.targetQuality != targetQuality.label
+                if (isLanguageSwitch || isQualitySwitch) {
                     clearEpisodeArtifacts(episode.key)
                 }
 
                 val activeServersJson = runCatching {
                     Json.encodeToString(finalServers)
                 }.getOrDefault("[]")
+
+                val cachedStream = if (!isQualitySwitch) {
+                    StreamFreshnessStore.getFreshCachedStream(context, episode.key, targetLang.label)
+                } else null
 
                 dao.insertDownload(
                     DownloadedEpisodeEntity(
@@ -98,11 +105,18 @@ class DownloadQueueManager(private val context: Context) {
                         iframeUrl = chosenLecteur.urlIframe,
                         fallbackLecteursJson = activeServersJson,
                         targetQuality = targetQuality.label,
+                        streamUrl = cachedStream?.streamUrl.orEmpty(),
+                        referer = cachedStream?.referer.orEmpty(),
+                        userAgent = cachedStream?.userAgent.orEmpty(),
+                        origin = cachedStream?.origin.orEmpty(),
+                        cookie = cachedStream?.cookie.orEmpty(),
                         progress = 0,
-                        status = DownloadStatus.QUEUED.name
+                        status = DownloadStatus.QUEUED.name,
+                        preDetectStatus = if (cachedStream != null) "READY" else "IDLE",
+                        detectedQualities = cachedStream?.detectedQualities?.joinToString(",").orEmpty()
                     )
                 )
-                scheduleNextIfSlotFree(forceReplace = isLanguageSwitch)
+                scheduleNextIfSlotFree(forceReplace = isLanguageSwitch || isQualitySwitch)
             }
         }
     }
@@ -150,13 +164,16 @@ class DownloadQueueManager(private val context: Context) {
                         if (existingLang == targetLang && existing.status == DownloadStatus.COMPLETED.name) {
                             return@mapNotNull null
                         }
-                        if (existingLang != targetLang) {
+                        if (existingLang != targetLang || existing.targetQuality != targetQuality.label) {
                             clearEpisodeArtifacts(ep.key)
                             hasReplacedExisting = true
                         }
                     }
 
-                    val chosen = (if (targetQuality != DownloadQuality.AUTO) {
+                    val cachedStream = StreamFreshnessStore.getFreshCachedStream(context, ep.key, targetLang.label)
+                    val chosen = cachedStream?.let { cs ->
+                        langFiltered.firstOrNull { it.id == cs.lecteurId }
+                    } ?: (if (targetQuality != DownloadQuality.AUTO) {
                         langFiltered.firstOrNull { it.qualite.contains(targetQuality.label, ignoreCase = true) }
                     } else null) ?: langFiltered.first()
 
@@ -175,8 +192,15 @@ class DownloadQueueManager(private val context: Context) {
                         iframeUrl = chosen.urlIframe,
                         fallbackLecteursJson = scopedServersJson,
                         targetQuality = targetQuality.label,
+                        streamUrl = cachedStream?.streamUrl.orEmpty(),
+                        referer = cachedStream?.referer.orEmpty(),
+                        userAgent = cachedStream?.userAgent.orEmpty(),
+                        origin = cachedStream?.origin.orEmpty(),
+                        cookie = cachedStream?.cookie.orEmpty(),
                         progress = 0,
-                        status = DownloadStatus.QUEUED.name
+                        status = DownloadStatus.QUEUED.name,
+                        preDetectStatus = if (cachedStream != null) "READY" else "IDLE",
+                        detectedQualities = cachedStream?.detectedQualities?.joinToString(",").orEmpty()
                     )
                 }
 

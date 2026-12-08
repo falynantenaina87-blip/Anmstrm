@@ -113,10 +113,29 @@ object CloudflareSessionStore {
  * Suit l'âge des liens pré-détectés et le serveur gagnant par épisode sans modifier le schéma Room.
  * Permet de rafraîchir automatiquement tout lien expiré (token/expires/403) en moins d'une seconde.
  */
+data class CachedStreamEntry(
+    val streamUrl: String,
+    val referer: String = "",
+    val userAgent: String = "",
+    val origin: String = "",
+    val cookie: String = "",
+    val lecteurId: String = "",
+    val language: String = "",
+    val detectedQualities: List<String> = emptyList(),
+    val qualityDetails: List<DetectedQualityInfo> = emptyList(),
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
 object StreamFreshnessStore {
     private const val PREFS_NAME = "animstream_stream_freshness"
     private val memTimestamps = ConcurrentHashMap<String, Long>()
     private val memLecteurIds = ConcurrentHashMap<String, String>()
+    private val memCachedStreams = ConcurrentHashMap<String, CachedStreamEntry>()
+
+    private fun cacheKey(episodeKey: String, languageLabel: String?): String {
+        val normLang = languageLabel?.trim()?.uppercase().orEmpty()
+        return if (normLang.isBlank()) episodeKey else "${episodeKey}__$normLang"
+    }
 
     fun hasExpiringTokenUrl(url: String): Boolean {
         val lower = url.lowercase()
@@ -129,6 +148,13 @@ object StreamFreshnessStore {
             lower.contains("e=") ||
             lower.contains("st=") ||
             lower.contains("get_video")
+    }
+
+    fun isTimestampExpired(timestampMs: Long, streamUrl: String): Boolean {
+        if (timestampMs <= 0L || streamUrl.isBlank()) return true
+        val ageMs = System.currentTimeMillis() - timestampMs
+        val maxFreshMs = if (hasExpiringTokenUrl(streamUrl)) 120_000L else 300_000L
+        return ageMs > maxFreshMs
     }
 
     fun recordExtraction(context: Context, episodeKey: String, lecteurId: String) {
@@ -147,6 +173,90 @@ object StreamFreshnessStore {
         }
     }
 
+    fun saveCachedStream(
+        context: Context,
+        episodeKey: String,
+        languageLabel: String?,
+        entry: CachedStreamEntry
+    ) {
+        if (episodeKey.isBlank() || entry.streamUrl.isBlank()) return
+        val key = cacheKey(episodeKey, languageLabel)
+        memCachedStreams[key] = entry
+        recordExtraction(context, episodeKey, entry.lecteurId)
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("url_$key", entry.streamUrl)
+                .putString("ref_$key", entry.referer)
+                .putString("ua_$key", entry.userAgent)
+                .putString("org_$key", entry.origin)
+                .putString("ck_$key", entry.cookie)
+                .putString("lid_$key", entry.lecteurId)
+                .putString("lng_$key", entry.language)
+                .putString("qs_$key", entry.detectedQualities.joinToString(","))
+                .putLong("cts_$key", entry.timestampMs)
+                .apply()
+        }
+    }
+
+    fun getFreshCachedStream(
+        context: Context,
+        episodeKey: String,
+        languageLabel: String?
+    ): CachedStreamEntry? {
+        if (episodeKey.isBlank()) return null
+        val key = cacheKey(episodeKey, languageLabel)
+        val mem = memCachedStreams[key]
+        if (mem != null) {
+            if (!isTimestampExpired(mem.timestampMs, mem.streamUrl)) return mem
+            memCachedStreams.remove(key)
+            return null
+        }
+
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val url = prefs.getString("url_$key", "").orEmpty()
+        val ts = prefs.getLong("cts_$key", 0L)
+        if (url.isBlank() || isTimestampExpired(ts, url)) return null
+
+        val restored = CachedStreamEntry(
+            streamUrl = url,
+            referer = prefs.getString("ref_$key", "").orEmpty(),
+            userAgent = prefs.getString("ua_$key", "").orEmpty(),
+            origin = prefs.getString("org_$key", "").orEmpty(),
+            cookie = prefs.getString("ck_$key", "").orEmpty(),
+            lecteurId = prefs.getString("lid_$key", "").orEmpty(),
+            language = prefs.getString("lng_$key", "").orEmpty(),
+            detectedQualities = prefs.getString("qs_$key", "").orEmpty()
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() },
+            timestampMs = ts
+        )
+        memCachedStreams[key] = restored
+        return restored
+    }
+
+    fun invalidateCachedStream(context: Context, episodeKey: String, languageLabel: String? = null) {
+        if (episodeKey.isBlank()) return
+        val keys = if (languageLabel.isNullOrBlank()) {
+            listOf(episodeKey, cacheKey(episodeKey, "VF"), cacheKey(episodeKey, "VOSTFR"))
+        } else {
+            listOf(cacheKey(episodeKey, languageLabel))
+        }
+        val editor = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        keys.forEach { k ->
+            memCachedStreams.remove(k)
+            editor.remove("url_$k")
+                .remove("ref_$k")
+                .remove("ua_$k")
+                .remove("org_$k")
+                .remove("ck_$k")
+                .remove("lid_$k")
+                .remove("lng_$k")
+                .remove("qs_$k")
+                .remove("cts_$k")
+        }
+        editor.apply()
+    }
+
     fun isLikelyExpired(context: Context, episodeKey: String, streamUrl: String): Boolean {
         if (episodeKey.isBlank() || streamUrl.isBlank()) return true
         val ts = memTimestamps[episodeKey] ?: runCatching {
@@ -154,9 +264,7 @@ object StreamFreshnessStore {
                 .getLong("ts_$episodeKey", 0L)
         }.getOrDefault(0L)
         if (ts <= 0L) return hasExpiringTokenUrl(streamUrl)
-        val ageMs = System.currentTimeMillis() - ts
-        val maxFreshMs = if (hasExpiringTokenUrl(streamUrl)) 120_000L else 300_000L
-        return ageMs > maxFreshMs
+        return isTimestampExpired(ts, streamUrl)
     }
 
     fun getPreferredLecteurId(context: Context, episodeKey: String): String {
@@ -173,6 +281,7 @@ object StreamFreshnessStore {
         if (episodeKey.isBlank()) return
         memTimestamps.remove(episodeKey)
         memLecteurIds.remove(episodeKey)
+        invalidateCachedStream(context, episodeKey, null)
         runCatching {
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()

@@ -31,6 +31,8 @@ import com.cineflow.app.data.model.LangueCode
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
 import com.cineflow.app.extractor.WebViewStreamExtractor
+import com.cineflow.app.worker.DetectedQualityInfo
+import com.cineflow.app.worker.HlsParser
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -194,9 +196,11 @@ fun EpisodeDownloadSelectionDialog(
     downloadedKeys: Set<String> = emptySet(),
     downloadedLanguageMap: Map<String, LangueCode> = emptyMap(),
     initialQualitiesMap: Map<String, List<String>> = emptyMap(),
+    initialQualityDetailsMap: Map<String, List<DetectedQualityInfo>> = emptyMap(),
     initialLanguage: LangueCode? = null,
     initialQuality: DownloadQuality = DownloadQuality.Q480,
     onQualitiesDetected: (String, List<String>) -> Unit = { _, _ -> },
+    onQualityDetailsDetected: (String, List<DetectedQualityInfo>) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onConfirm: (List<GroupedEpisode>, LangueCode, DownloadQuality) -> Unit
 ) {
@@ -224,6 +228,7 @@ fun EpisodeDownloadSelectionDialog(
 
     var selectedLang by remember(defaultLang) { mutableStateOf(defaultLang) }
     var selectedQuality by remember { mutableStateOf(initialQuality) }
+    var userPickedQuality by remember { mutableStateOf(false) }
 
     fun isSameLangOffline(epKey: String, lang: LangueCode): Boolean {
         if (!downloadedKeys.contains(epKey)) return false
@@ -265,11 +270,12 @@ fun EpisodeDownloadSelectionDialog(
     var toMenuExpanded by remember { mutableStateOf(false) }
 
     val qualityMap = remember { mutableStateMapOf<String, List<String>>() }
+    val qualityDetailsMap = remember { mutableStateMapOf<String, List<DetectedQualityInfo>>() }
     val detectingKeys = remember { mutableStateMapOf<String, Boolean>() }
 
     LaunchedEffect(sortedEpisodes, selectedLang) {
         val extractor = WebViewStreamExtractor(context)
-        val semaphore = Semaphore(4)
+        val semaphore = Semaphore(3)
         sortedEpisodes.forEach { ep ->
             val cacheKey = "${selectedLang.name}::${ep.key}"
             if (!qualityMap.containsKey(cacheKey) && ep.lecteurs.any { it.langue.matchesDownloadLanguage(selectedLang) }) {
@@ -284,11 +290,73 @@ fun EpisodeDownloadSelectionDialog(
                             )
                         }.getOrNull()
                         val qs = res?.qualities.orEmpty()
+                        val details = res?.qualityDetails.orEmpty()
                         qualityMap[cacheKey] = qs
+                        qualityDetailsMap[cacheKey] = details
                         detectingKeys[cacheKey] = false
                         onQualitiesDetected(ep.key, qs)
+                        onQualityDetailsDetected(ep.key, details)
                     }
                 }
+            }
+        }
+    }
+
+    val supportedWithLecteurs = remember(sortedEpisodes, selectedLang) {
+        sortedEpisodes.filter { ep ->
+            isSupportedInLang(ep, selectedLang) &&
+                ep.lecteurs.any { it.langue.matchesDownloadLanguage(selectedLang) }
+        }
+    }
+    val anyDetecting = supportedWithLecteurs.any { ep ->
+        val cacheKey = "${selectedLang.name}::${ep.key}"
+        detectingKeys[cacheKey] == true || !qualityMap.containsKey(cacheKey)
+    }
+    val detectedLabelSet = remember(sortedEpisodes, selectedLang, qualityMap.toMap(), initialQualitiesMap) {
+        val set = linkedSetOf<String>()
+        sortedEpisodes.forEach { ep ->
+            if (!isSupportedInLang(ep, selectedLang)) return@forEach
+            val cacheKey = "${selectedLang.name}::${ep.key}"
+            val qs = qualityMap[cacheKey] ?: initialQualitiesMap[ep.key].orEmpty()
+            set.addAll(qs)
+        }
+        set.toSet()
+    }
+    val avgEstimatedBytesByLabel = remember(sortedEpisodes, selectedLang, qualityDetailsMap.toMap(), initialQualityDetailsMap) {
+        val buckets = linkedMapOf<String, MutableList<Long>>()
+        sortedEpisodes.forEach { ep ->
+            if (!isSupportedInLang(ep, selectedLang)) return@forEach
+            val cacheKey = "${selectedLang.name}::${ep.key}"
+            val details = qualityDetailsMap[cacheKey] ?: initialQualityDetailsMap[ep.key].orEmpty()
+            details.forEach { d ->
+                if (d.estimatedSizeBytes > 0L) {
+                    buckets.getOrPut(d.label) { mutableListOf() }.add(d.estimatedSizeBytes)
+                }
+            }
+        }
+        buckets.mapValues { (_, list) -> if (list.isNotEmpty()) list.average().toLong() else 0L }
+    }
+    val selectableQualities = remember(anyDetecting, detectedLabelSet, selectedQuality) {
+        if (anyDetecting || detectedLabelSet.isEmpty()) {
+            DownloadQuality.entries
+        } else {
+            val matching = DownloadQuality.entries.filter { q ->
+                q == DownloadQuality.AUTO ||
+                    detectedLabelSet.contains(q.label) ||
+                    (userPickedQuality && q == selectedQuality)
+            }
+            if (matching.size > 1) matching else DownloadQuality.entries
+        }
+    }
+
+    LaunchedEffect(anyDetecting, detectedLabelSet) {
+        if (!anyDetecting && detectedLabelSet.isNotEmpty() && !userPickedQuality) {
+            if (selectedQuality != DownloadQuality.AUTO && !detectedLabelSet.contains(selectedQuality.label)) {
+                val availableHeights = DownloadQuality.entries
+                    .filter { it != DownloadQuality.AUTO && detectedLabelSet.contains(it.label) }
+                selectedQuality = availableHeights
+                    .minByOrNull { kotlin.math.abs(it.maxHeight - selectedQuality.maxHeight) }
+                    ?: DownloadQuality.AUTO
             }
         }
     }
@@ -413,19 +481,32 @@ fun EpisodeDownloadSelectionDialog(
                     }
                 }
 
-                // Qualités & Langue (uniquement VF et VOSTFR)
+                // Qualités réellement détectées (Auto + résolutions détectées avec taille estimée)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(DownloadQuality.entries) { q ->
+                    items(selectableQualities) { q ->
                         val active = selectedQuality == q
+                        val isDetected = q == DownloadQuality.AUTO || detectedLabelSet.contains(q.label)
+                        val avgBytes = avgEstimatedBytesByLabel[q.label] ?: 0L
+                        val estText = if (avgBytes > 0L) " · ${HlsParser.formatEstimatedSize(avgBytes)}" else ""
                         FilterChip(
                             selected = active,
-                            onClick = { selectedQuality = q },
-                            label = { Text(q.label, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                            enabled = isDetected || anyDetecting || detectedLabelSet.isEmpty(),
+                            onClick = {
+                                userPickedQuality = true
+                                selectedQuality = q
+                            },
+                            label = {
+                                Text(
+                                    text = "${q.label}$estText",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = Color(0xFFE11D48),
                                 selectedLabelColor = Color.White,
                                 containerColor = Color(0xFF08090C),
-                                labelColor = Color(0xFF94A3B8)
+                                labelColor = if (isDetected) Color(0xFFE4E4E7) else Color(0xFF64748B)
                             )
                         )
                     }
@@ -482,6 +563,14 @@ fun EpisodeDownloadSelectionDialog(
                         val isDetecting = isSupported &&
                             (detectingKeys[cacheKey] == true || (!qualityMap.containsKey(cacheKey) && hasLangLecteurs))
                         val qs = qualityMap[cacheKey] ?: if (isSupported) initialQualitiesMap[ep.key].orEmpty() else emptyList()
+                        val details = qualityDetailsMap[cacheKey] ?: if (isSupported) initialQualityDetailsMap[ep.key].orEmpty() else emptyList()
+                        val badgeItems = if (details.isNotEmpty()) {
+                            details.map { d ->
+                                d.label to (if (d.sizeLabel.isNotBlank()) "${d.label} (${d.sizeLabel})" else d.label)
+                            }
+                        } else {
+                            qs.map { q -> q to q }
+                        }
 
                         Surface(
                             color = if (isChecked) Color(0xFF1F1420) else Color(0xFF08090C),
@@ -561,17 +650,24 @@ fun EpisodeDownloadSelectionDialog(
                                             fontSize = 10.sp
                                         )
                                     }
-                                    if (!isDetecting && qs.isNotEmpty()) {
+                                    if (!isDetecting && badgeItems.isNotEmpty()) {
                                         Spacer(modifier = Modifier.height(3.dp))
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            qs.forEach { qLabel ->
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            items(badgeItems) { (rawLabel, displayLabel) ->
+                                                val isPicked = selectedQuality != DownloadQuality.AUTO &&
+                                                    rawLabel.equals(selectedQuality.label, ignoreCase = true)
                                                 Surface(
-                                                    color = Color(0xFF181B26),
-                                                    shape = RoundedCornerShape(4.dp)
+                                                    color = if (isPicked) Color(0xFF3B1322) else Color(0xFF181B26),
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    modifier = if (isPicked) {
+                                                        Modifier.border(0.8.dp, Color(0xFFE11D48), RoundedCornerShape(4.dp))
+                                                    } else {
+                                                        Modifier
+                                                    }
                                                 ) {
                                                     Text(
-                                                        text = qLabel,
-                                                        color = Color(0xFFE4E4E7),
+                                                        text = displayLabel,
+                                                        color = if (isPicked) Color.White else Color(0xFFE4E4E7),
                                                         fontSize = 9.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)

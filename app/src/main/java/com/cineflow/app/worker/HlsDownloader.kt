@@ -12,10 +12,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import okhttp3.Call
 import java.io.File
 import java.io.IOException
-import java.net.URI
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -32,46 +30,9 @@ data class HlsDownloadResult(
     val totalBytes: Long
 )
 
-private data class HlsVariant(
-    val url: String,
-    val height: Int,
-    val bandwidth: Long
-)
-
-private data class HlsByteRange(
-    val length: Long,
-    val offset: Long
-)
-
-private data class HlsKeySpec(
-    val method: String,
-    val keyUrl: String,
-    val explicitIv: ByteArray?
-)
-
-private data class HlsInitMap(
-    val url: String,
-    val byteRange: HlsByteRange?
-)
-
-private data class HlsSegment(
-    val index: Int,
-    val mediaSequence: Long,
-    val url: String,
-    val byteRange: HlsByteRange?,
-    val keySpec: HlsKeySpec?
-)
-
-private data class HlsMediaPlaylist(
-    val mediaUrl: String,
-    val initMap: HlsInitMap?,
-    val segments: List<HlsSegment>,
-    val isFmp4: Boolean
-)
-
 /**
  * Moteur de téléchargement HLS (.m3u8) parallèle maison :
- * - Parse la playlist master selon targetQuality sans DownloadHelper sur le thread principal
+ * - Parse la playlist master via HlsParser selon targetQuality sans DownloadHelper sur le thread principal
  * - Télécharge les segments avec 8 workers OkHttp (tampon 128 Ko), support EXT-X-MAP (fMP4) & AES-128
  * - Watchdog 15s / 8s (<20 Ko/s quand global >= 300 Ko/s) + réduction 8->4->2->1 uniquement sur 429/503
  * - Fusionne en .mp4 / .ts dans filesDir/direct_downloads/ tout en libérant le slot réseau pendant la fusion
@@ -106,10 +67,11 @@ object HlsDownloader {
             if (!exists()) mkdirs()
         }
 
-    private fun resolveUri(baseUrl: String, relativeOrAbsolute: String): String {
-        val clean = relativeOrAbsolute.trim()
-        if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) return clean
-        return runCatching { URI(baseUrl).resolve(clean).toString() }.getOrDefault(clean)
+    private fun sequenceIv(mediaSeq: Long): ByteArray {
+        val buf = ByteBuffer.allocate(16)
+        buf.putLong(0L)
+        buf.putLong(mediaSeq)
+        return buf.array()
     }
 
     private fun fetchText(
@@ -151,165 +113,6 @@ object HlsDownloader {
         }
     }
 
-    private fun parseMasterVariants(masterText: String, masterUrl: String): List<HlsVariant> {
-        val lines = masterText.lineSequence().map { it.trim() }.toList()
-        val variants = mutableListOf<HlsVariant>()
-        var i = 0
-        while (i < lines.size) {
-            val line = lines[i]
-            if (line.startsWith("#EXT-X-STREAM-INF:", ignoreCase = true)) {
-                val bwMatch = Regex("BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE).find(line)
-                val avgBwMatch = Regex("AVERAGE-BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE).find(line)
-                val resMatch = Regex("RESOLUTION=\\d+x(\\d+)", RegexOption.IGNORE_CASE).find(line)
-
-                val bandwidth = (bwMatch?.groupValues?.getOrNull(1)?.toLongOrNull()
-                    ?: avgBwMatch?.groupValues?.getOrNull(1)?.toLongOrNull()
-                    ?: 0L)
-                val height = resMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-
-                var j = i + 1
-                while (j < lines.size && (lines[j].isEmpty() || lines[j].startsWith("#"))) {
-                    j++
-                }
-                if (j < lines.size) {
-                    variants.add(
-                        HlsVariant(
-                            url = resolveUri(masterUrl, lines[j]),
-                            height = height,
-                            bandwidth = bandwidth
-                        )
-                    )
-                    i = j
-                }
-            }
-            i++
-        }
-        return variants
-    }
-
-    private fun selectBestVariant(variants: List<HlsVariant>, targetQuality: DownloadQuality): HlsVariant? {
-        if (variants.isEmpty()) return null
-        if (targetQuality == DownloadQuality.AUTO || targetQuality.maxHeight == Int.MAX_VALUE) {
-            return variants.maxWithOrNull(compareBy<HlsVariant>({ it.height }, { it.bandwidth }))
-        }
-        val maxH = targetQuality.maxHeight
-        val underOrEqual = variants.filter { it.height in 1..maxH }
-        if (underOrEqual.isNotEmpty()) {
-            return underOrEqual.maxWithOrNull(compareBy<HlsVariant>({ it.height }, { it.bandwidth }))
-        }
-        val withHeight = variants.filter { it.height > 0 }
-        if (withHeight.isNotEmpty()) {
-            return withHeight.minWithOrNull(compareBy<HlsVariant>({ it.height }, { -it.bandwidth }))
-        }
-        return variants.maxByOrNull { it.bandwidth }
-    }
-
-    private fun parseByteRange(rawSpec: String, lastEndOffset: Long?): HlsByteRange? {
-        val clean = rawSpec.trim().removeSurrounding("\"")
-        val parts = clean.split("@")
-        val length = parts.getOrNull(0)?.trim()?.toLongOrNull() ?: return null
-        val explicitOffset = parts.getOrNull(1)?.trim()?.toLongOrNull()
-        val offset = explicitOffset ?: (lastEndOffset ?: 0L)
-        return HlsByteRange(length = length, offset = offset)
-    }
-
-    private fun parseHexIv(raw: String): ByteArray? {
-        val hex = raw.trim().removePrefix("0x").removePrefix("0X")
-        if (hex.isEmpty() || hex.length > 32) return null
-        val padded = hex.padStart(32, '0')
-        return ByteArray(16) { idx ->
-            padded.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
-        }
-    }
-
-    private fun sequenceIv(mediaSeq: Long): ByteArray {
-        val buf = ByteBuffer.allocate(16)
-        buf.putLong(0L)
-        buf.putLong(mediaSeq)
-        return buf.array()
-    }
-
-    private fun parseMediaPlaylist(mediaText: String, mediaUrl: String): HlsMediaPlaylist {
-        val lines = mediaText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        var mediaSequenceBase = 0L
-        var initMap: HlsInitMap? = null
-        var currentKey: HlsKeySpec? = null
-        var pendingByteRange: HlsByteRange? = null
-        var lastSegmentRangeEnd: Long? = null
-        val segments = mutableListOf<HlsSegment>()
-
-        for (line in lines) {
-            when {
-                line.startsWith("#EXT-X-MEDIA-SEQUENCE:", ignoreCase = true) -> {
-                    mediaSequenceBase = line.substringAfter(":").trim().toLongOrNull() ?: 0L
-                }
-                line.startsWith("#EXT-X-MAP:", ignoreCase = true) -> {
-                    val uriMatch = Regex("URI=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(line)
-                    val brMatch = Regex("BYTERANGE=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(line)
-                    val mapUri = uriMatch?.groupValues?.getOrNull(1)
-                    if (!mapUri.isNullOrBlank()) {
-                        val mapRange = brMatch?.groupValues?.getOrNull(1)?.let { parseByteRange(it, null) }
-                        initMap = HlsInitMap(
-                            url = resolveUri(mediaUrl, mapUri),
-                            byteRange = mapRange
-                        )
-                    }
-                }
-                line.startsWith("#EXT-X-KEY:", ignoreCase = true) -> {
-                    val method = Regex("METHOD=([^,]+)", RegexOption.IGNORE_CASE)
-                        .find(line)?.groupValues?.getOrNull(1)?.trim()?.uppercase().orEmpty()
-                    if (method == "NONE" || method.isEmpty()) {
-                        currentKey = null
-                    } else if (method == "AES-128") {
-                        val keyUri = Regex("URI=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
-                            .find(line)?.groupValues?.getOrNull(1).orEmpty()
-                        val ivRaw = Regex("IV=(0x[0-9a-fA-F]+)", RegexOption.IGNORE_CASE)
-                            .find(line)?.groupValues?.getOrNull(1)
-                        if (keyUri.isNotBlank()) {
-                            currentKey = HlsKeySpec(
-                                method = method,
-                                keyUrl = resolveUri(mediaUrl, keyUri),
-                                explicitIv = ivRaw?.let(::parseHexIv)
-                            )
-                        }
-                    } else {
-                        throw IOException("Chiffrement HLS non supporté ($method)")
-                    }
-                }
-                line.startsWith("#EXT-X-BYTERANGE:", ignoreCase = true) -> {
-                    val parsed = parseByteRange(line.substringAfter(":"), lastSegmentRangeEnd)
-                    if (parsed != null) {
-                        pendingByteRange = parsed
-                        lastSegmentRangeEnd = parsed.offset + parsed.length
-                    }
-                }
-                line.startsWith("#") -> Unit
-                else -> {
-                    val idx = segments.size
-                    segments.add(
-                        HlsSegment(
-                            index = idx,
-                            mediaSequence = mediaSequenceBase + idx,
-                            url = resolveUri(mediaUrl, line),
-                            byteRange = pendingByteRange,
-                            keySpec = currentKey
-                        )
-                    )
-                    pendingByteRange = null
-                }
-            }
-        }
-
-        val firstSegUrl = segments.firstOrNull()?.url?.lowercase().orEmpty()
-        val isFmp4 = initMap != null || firstSegUrl.contains(".m4s") || firstSegUrl.contains(".mp4")
-        return HlsMediaPlaylist(
-            mediaUrl = mediaUrl,
-            initMap = initMap,
-            segments = segments,
-            isFmp4 = isFmp4
-        )
-    }
-
     private fun resolveMediaPlaylist(
         context: Context,
         episodeKey: String,
@@ -320,18 +123,18 @@ object HlsDownloader {
         var currentUrl = m3u8Url
         var currentText = fetchText(context, episodeKey, currentUrl, headers)
 
-        // Jusqu'à 2 niveaux de master playlist imbriqués
+        // Jusqu'à 2 niveaux de master playlist imbriqués via HlsParser
         repeat(2) {
-            if (!currentText.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
+            if (!HlsParser.isMasterPlaylist(currentText)) {
                 return@repeat
             }
-            val variants = parseMasterVariants(currentText, currentUrl)
-            val chosen = selectBestVariant(variants, targetQuality) ?: return@repeat
+            val variants = HlsParser.parseMaster(currentText, currentUrl)
+            val chosen = HlsParser.selectBestVariant(variants, targetQuality) ?: return@repeat
             currentUrl = chosen.url
             currentText = fetchText(context, episodeKey, currentUrl, headers)
         }
 
-        return parseMediaPlaylist(currentText, currentUrl)
+        return HlsParser.parseMedia(currentText, currentUrl)
     }
 
     private fun fetchKeyBytes(

@@ -310,12 +310,33 @@ class DownloadWorker(
                 var resolvedStream: StreamResult? = null
                 val preferredLecteurId = StreamFreshnessStore.getPreferredLecteurId(applicationContext, episodeKey)
 
-                val preDetectedFresh = entity.streamUrl.isNotBlank() &&
+                val freshCached = if (streamAttempt == 1) {
+                    StreamFreshnessStore.getFreshCachedStream(applicationContext, episodeKey, strictLang?.label)
+                } else null
+
+                val preDetectedFresh = freshCached == null &&
+                    entity.streamUrl.isNotBlank() &&
                     entity.streamUrl.startsWith("http", ignoreCase = true) &&
                     !StreamFreshnessStore.isLikelyExpired(applicationContext, episodeKey, entity.streamUrl)
 
-                // Zéro latence au démarrage : faire confiance au lien frais sans pré-test bloquant (fallback automatique sur 401/403/404/410)
-                if (streamAttempt == 1 && preDetectedFresh) {
+                // Zéro latence au démarrage : réutiliser le flux frais en cache / pré-détecté sans pré-test bloquant (repli auto sur 401/403/404/410)
+                if (streamAttempt == 1 && freshCached != null) {
+                    val matchedLecteur = allLecteurs.firstOrNull { it.id == freshCached.lecteurId }
+                        ?: allLecteurs.firstOrNull { it.id == preferredLecteurId }
+                        ?: primaryLecteur
+                    if (strictLang == null || matchedLecteur.langue.matchesDownloadLanguage(strictLang)) {
+                        resolvedStream = StreamResult(
+                            streamUrl = freshCached.streamUrl,
+                            referer = freshCached.referer,
+                            userAgent = freshCached.userAgent,
+                            origin = freshCached.origin,
+                            cookie = freshCached.cookie,
+                            usedLecteur = matchedLecteur,
+                            detectedQualities = freshCached.detectedQualities,
+                            qualityDetails = freshCached.qualityDetails
+                        )
+                    }
+                } else if (streamAttempt == 1 && preDetectedFresh) {
                     val matchedLecteur = allLecteurs.firstOrNull { it.id == preferredLecteurId } ?: primaryLecteur
                     if (strictLang == null || matchedLecteur.langue.matchesDownloadLanguage(strictLang)) {
                         resolvedStream = StreamResult(
@@ -485,6 +506,9 @@ class DownloadWorker(
                     } catch (err: Throwable) {
                         lastDirectError = err
                         val isAuthOrExpired = err is HttpStatusException && err.code in listOf(401, 403, 404, 410)
+                        if (isAuthOrExpired) {
+                            StreamFreshnessStore.invalidateCachedStream(applicationContext, episodeKey, strictLang?.label)
+                        }
                         if (streamAttempt < maxStreamAttempts && (isAuthOrExpired || allLecteurs.any { !failedLecteurIds.contains(it.id) })) {
                             if (isAuthOrExpired && !sameServerRefreshedOnce) {
                                 sameServerRefreshedOnce = true
@@ -613,6 +637,9 @@ class DownloadWorker(
                     } catch (err: Throwable) {
                         lastHlsError = err
                         val isAuthOrExpired = err is HttpStatusException && err.code in listOf(401, 403, 404, 410)
+                        if (isAuthOrExpired) {
+                            StreamFreshnessStore.invalidateCachedStream(applicationContext, episodeKey, strictLang?.label)
+                        }
                         if (streamAttempt < maxStreamAttempts && (isAuthOrExpired || allLecteurs.any { !failedLecteurIds.contains(it.id) })) {
                             if (isAuthOrExpired && !sameServerRefreshedOnce) {
                                 sameServerRefreshedOnce = true
@@ -965,14 +992,14 @@ class StreamPreDetectWorker(
             val bestFallback = qualityInfo.bestStream?.takeIf {
                 strictLang == null || it.usedLecteur.langue.matchesDownloadLanguage(strictLang)
             }
-            val extracted = extractor.extractWithFallback(
+            val extracted = bestFallback ?: extractor.extractWithFallback(
                 episode = pseudoEpisode,
                 primaryLecteur = primaryLecteur,
                 targetQuality = targetQuality,
                 timeoutPerServerMs = 8_500L,
                 maxCandidates = 12,
                 strictLanguage = strictLang
-            ) ?: bestFallback
+            )
 
             if (extracted != null && extracted.streamUrl.startsWith("http", ignoreCase = true)) {
                 StreamFreshnessStore.recordExtraction(applicationContext, episodeKey, extracted.usedLecteur.id)

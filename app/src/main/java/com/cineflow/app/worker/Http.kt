@@ -83,8 +83,13 @@ object Http {
         headers: VideoHttpHeaders = VideoHttpHeaders(),
         rangeHeader: String? = null
     ): Request {
-        val cfCookie = CloudflareSessionStore.getCookie(context, url)
-        val cfUa = CloudflareSessionStore.getUserAgent(context, url)
+        val cfCookie = listOf(
+            CloudflareSessionStore.getCookie(context, url),
+            if (headers.referer.isNotBlank()) CloudflareSessionStore.getCookie(context, headers.referer) else ""
+        ).filter { it.isNotBlank() }.distinct().joinToString("; ")
+        val cfUa = CloudflareSessionStore.getUserAgent(context, url).ifBlank {
+            if (headers.referer.isNotBlank()) CloudflareSessionStore.getUserAgent(context, headers.referer) else ""
+        }
         val effectiveUa = headers.userAgent.ifBlank { cfUa }.ifBlank { DEFAULT_UA }
         val effectiveCookie = listOf(headers.cookie, cfCookie)
             .filter { it.isNotBlank() }

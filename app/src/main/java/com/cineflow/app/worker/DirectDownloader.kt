@@ -75,10 +75,15 @@ object DirectDownloader {
 
     fun isAdaptiveStream(url: String): Boolean {
         val lower = url.lowercase()
-        return lower.contains(".m3u8") || lower.contains(".mpd")
+        return isHlsStream(lower) || isDashStream(lower)
     }
 
-    fun isHlsStream(url: String): Boolean = url.lowercase().contains(".m3u8")
+    fun isHlsStream(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains(".m3u8") ||
+            lower.contains("master.txt") ||
+            lower.contains("playlist.txt")
+    }
 
     fun isDashStream(url: String): Boolean = url.lowercase().contains(".mpd")
 

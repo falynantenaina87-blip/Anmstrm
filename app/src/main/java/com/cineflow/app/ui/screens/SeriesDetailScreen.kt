@@ -33,6 +33,7 @@ import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.GroupedWork
 import com.cineflow.app.data.model.LangueCode
 import com.cineflow.app.extractor.WebViewStreamExtractor
+import com.cineflow.app.worker.DetectedQualityInfo
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -59,6 +60,7 @@ fun SeriesDetailScreen(
     var episodePage by remember(work.id, selectedSeason) { mutableIntStateOf(0) }
     var showBatchSelectionDialog by remember { mutableStateOf(false) }
     val detectedQualitiesMap = remember(work.id) { mutableStateMapOf<String, List<String>>() }
+    val detectedQualityDetailsMap = remember(work.id) { mutableStateMapOf<String, List<DetectedQualityInfo>>() }
     val detectingEpisodeKeys = remember(work.id) { mutableStateMapOf<String, Boolean>() }
 
     val seasonEpisodes = remember(work, selectedSeason) {
@@ -75,7 +77,7 @@ fun SeriesDetailScreen(
 
     LaunchedEffect(visibleEpisodes) {
         val extractor = WebViewStreamExtractor(context)
-        val semaphore = Semaphore(4)
+        val semaphore = Semaphore(3)
         visibleEpisodes.forEach { ep ->
             if (!detectedQualitiesMap.containsKey(ep.key) && ep.lecteurs.isNotEmpty()) {
                 detectingEpisodeKeys[ep.key] = true
@@ -83,6 +85,7 @@ fun SeriesDetailScreen(
                     semaphore.withPermit {
                         val res = runCatching { extractor.detectAvailableQualities(ep, maxRobots = 8) }.getOrNull()
                         detectedQualitiesMap[ep.key] = res?.qualities.orEmpty()
+                        detectedQualityDetailsMap[ep.key] = res?.qualityDetails.orEmpty()
                         detectingEpisodeKeys[ep.key] = false
                     }
                 }
@@ -97,9 +100,13 @@ fun SeriesDetailScreen(
             downloadedKeys = downloadedEpisodeKeys,
             downloadedLanguageMap = downloadedLanguageMap,
             initialQualitiesMap = detectedQualitiesMap.toMap(),
+            initialQualityDetailsMap = detectedQualityDetailsMap.toMap(),
             onQualitiesDetected = { epKey, qs ->
                 detectedQualitiesMap[epKey] = qs
                 detectingEpisodeKeys[epKey] = false
+            },
+            onQualityDetailsDetected = { epKey, details ->
+                detectedQualityDetailsMap[epKey] = details
             },
             onDismiss = { showBatchSelectionDialog = false },
             onConfirm = { chosenEpisodes, lang, quality ->
@@ -405,6 +412,7 @@ fun SeriesDetailScreen(
                     isDetectingQualities = detectingEpisodeKeys[episode.key] == true ||
                         (!detectedQualitiesMap.containsKey(episode.key) && (episode.lecteurs.isNotEmpty() || !episode.lecteursLoaded)),
                     detectedQualities = detectedQualitiesMap[episode.key].orEmpty(),
+                    detectedQualityDetails = detectedQualityDetailsMap[episode.key].orEmpty(),
                     onClick = { onSelectEpisode(episode) }
                 )
             }
@@ -418,8 +426,19 @@ private fun EpisodeRowCard(
     isDownloaded: Boolean,
     isDetectingQualities: Boolean,
     detectedQualities: List<String>,
+    detectedQualityDetails: List<DetectedQualityInfo> = emptyList(),
     onClick: () -> Unit
 ) {
+    val qualityBadges = remember(detectedQualities, detectedQualityDetails) {
+        if (detectedQualityDetails.isNotEmpty()) {
+            detectedQualityDetails.map { d ->
+                if (d.sizeLabel.isNotBlank()) "${d.label} (${d.sizeLabel})" else d.label
+            }
+        } else {
+            detectedQualities
+        }
+    }
+
     Surface(
         onClick = onClick,
         color = Color(0xFF11131B),
@@ -462,10 +481,10 @@ private fun EpisodeRowCard(
                     }
                 }
 
-                if (!isDetectingQualities && detectedQualities.isNotEmpty()) {
+                if (!isDetectingQualities && qualityBadges.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(5.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(detectedQualities) { q ->
+                        items(qualityBadges) { q ->
                             Surface(
                                 color = Color(0xFF181B26),
                                 shape = RoundedCornerShape(5.dp),
