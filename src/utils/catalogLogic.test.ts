@@ -31,6 +31,12 @@ import {
   parseHlsMasterBestVariant,
   parseHlsMediaPlaylist
 } from './heavyOfflineStorage';
+import {
+  DirectDownloaderConfig,
+  RequeueBlockException,
+  shouldRequeueWorker,
+  WorkerState
+} from './directDownloader';
 import { DownloadItem, GroupedEpisode, RawFilmRow, RawLecteurRow, MergedLecteur } from '../types';
 
 test('normalizeLanguage maps variants to canonical codes', () => {
@@ -657,4 +663,69 @@ test('groupDownloadsByAnimePlaylists separates each anime into its own sorted pl
   assert.deepEqual(playlists[2].items.map(i => i.id), ['spy3-2', 'spy3-10']);
   assert.equal(playlists[2].completedCount, 1);
   assert.equal(playlists[2].errorCount, 1);
+});
+
+test('DirectDownloaderConfig and shouldRequeueWorker match Kotlin DirectDownloader thresholds', () => {
+  assert.equal(DirectDownloaderConfig.BLOCK, 3 * 1024 * 1024);
+  assert.equal(DirectDownloaderConfig.WORKERS, 8);
+  assert.equal(DirectDownloaderConfig.BUF, 128 * 1024);
+  assert.equal(DirectDownloaderConfig.STALL_IDLE_MS, 15_000);
+  assert.equal(DirectDownloaderConfig.STALL_SLOW_WINDOW_MS, 8_000);
+  assert.equal(DirectDownloaderConfig.MIN_GLOBAL_SPEED_FOR_SLOW_CHECK, 300_000);
+  assert.equal(DirectDownloaderConfig.SLOW_WORKER_THRESHOLD_BPS, 20_000);
+
+  const now = 1_700_000_000_000;
+  const idleWorker: WorkerState = {
+    lastProgressAt: now - 15_000,
+    windowStartMs: now - 15_000,
+    windowBytes: 0,
+    currentSpeedBps: 50_000
+  };
+  assert.equal(
+    shouldRequeueWorker(
+      idleWorker,
+      50_000,
+      now,
+      DirectDownloaderConfig.STALL_IDLE_MS,
+      DirectDownloaderConfig.STALL_SLOW_WINDOW_MS,
+      DirectDownloaderConfig.MIN_GLOBAL_SPEED_FOR_SLOW_CHECK,
+      DirectDownloaderConfig.SLOW_WORKER_THRESHOLD_BPS
+    ),
+    true
+  );
+
+  const slowWorker: WorkerState = {
+    lastProgressAt: now - 1_000,
+    windowStartMs: now - 8_500,
+    windowBytes: 40_000,
+    currentSpeedBps: 15_000
+  };
+  assert.equal(
+    shouldRequeueWorker(
+      slowWorker,
+      450_000,
+      now,
+      DirectDownloaderConfig.STALL_IDLE_MS,
+      DirectDownloaderConfig.STALL_SLOW_WINDOW_MS,
+      DirectDownloaderConfig.MIN_GLOBAL_SPEED_FOR_SLOW_CHECK,
+      DirectDownloaderConfig.SLOW_WORKER_THRESHOLD_BPS
+    ),
+    true
+  );
+  assert.equal(
+    shouldRequeueWorker(
+      slowWorker,
+      200_000,
+      now,
+      DirectDownloaderConfig.STALL_IDLE_MS,
+      DirectDownloaderConfig.STALL_SLOW_WINDOW_MS,
+      DirectDownloaderConfig.MIN_GLOBAL_SPEED_FOR_SLOW_CHECK,
+      DirectDownloaderConfig.SLOW_WORKER_THRESHOLD_BPS
+    ),
+    false
+  );
+
+  const err = new RequeueBlockException('stalled');
+  assert.equal(err instanceof RequeueBlockException, true);
+  assert.equal(err.name, 'RequeueBlockException');
 });

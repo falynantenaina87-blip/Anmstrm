@@ -13,7 +13,6 @@ import {
   smartSearchWorks
 } from '../utils/catalogLogic';
 import { sortWorksAtoZ, stripVisualAssetsForHome } from '../utils/catalogCache';
-import { MOCK_CATALOG_WORKS } from '../data/mockCatalogData';
 
 const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p';
 
@@ -283,18 +282,6 @@ export async function fetchSingleWorkTmdbPoster(
     }
   }
 
-  if (!poster || !backdrop) {
-    const mockMatch = MOCK_CATALOG_WORKS.find(
-      m => m.id === work.id || m.titre_serie.toLowerCase() === work.titre_serie.toLowerCase()
-    );
-    if (mockMatch) {
-      poster = poster || mockMatch.poster_url;
-      backdrop = backdrop || mockMatch.backdrop_url;
-      synopsis = synopsis || mockMatch.synopsis;
-      rating = rating || mockMatch.rating;
-    }
-  }
-
   if (!poster && !backdrop && !synopsis) return work;
   return {
     ...work,
@@ -522,7 +509,6 @@ export interface CatalogPageResult {
 
 /**
  * Synchronise tous les animés disponibles de A à Z depuis Supabase (zéro affiche sur l'accueil).
- * Si Supabase n'est pas configuré ou indisponible, bascule de manière transparente sur le catalogue mock local.
  */
 export async function fetchFullCatalogAtoZ(
   supabaseUrl: string,
@@ -532,7 +518,7 @@ export async function fetchFullCatalogAtoZ(
   const baseUrl = normalizeSupabaseUrl(supabaseUrl);
   const anonKey = supabaseAnonKey.trim();
   if (!baseUrl || !anonKey) {
-    return sortWorksAtoZ(MOCK_CATALOG_WORKS.map(stripVisualAssetsForHome));
+    return [];
   }
 
   let accumulated: GroupedWork[] = [];
@@ -566,9 +552,6 @@ export async function fetchFullCatalogAtoZ(
           { headers: buildSupabaseHeaders(anonKey) }
         );
         if (!res.ok) {
-          if (page === 0 && accumulated.length === 0) {
-            return sortWorksAtoZ(MOCK_CATALOG_WORKS.map(stripVisualAssetsForHome));
-          }
           break;
         }
         const rows = (await res.json()) as RawFilmRow[];
@@ -583,12 +566,12 @@ export async function fetchFullCatalogAtoZ(
     }
   } catch {
     if (accumulated.length === 0) {
-      return sortWorksAtoZ(MOCK_CATALOG_WORKS.map(stripVisualAssetsForHome));
+      return [];
     }
   }
 
   if (accumulated.length === 0) {
-    return sortWorksAtoZ(MOCK_CATALOG_WORKS.map(stripVisualAssetsForHome));
+    return [];
   }
 
   return sortWorksAtoZ(accumulated.map(stripVisualAssetsForHome));
@@ -605,11 +588,7 @@ export async function searchRemoteCatalog(
   if (clean.length < 2) return [];
 
   if (!baseUrl || !anonKey) {
-    return sortWorksAtoZ(
-      smartSearchWorks(MOCK_CATALOG_WORKS, clean).map(w =>
-        stripVisualAssetsForHome({ ...w, type: 'anime' })
-      )
-    );
+    return [];
   }
 
   try {
@@ -623,11 +602,7 @@ export async function searchRemoteCatalog(
       }
     );
     if (!res.ok) {
-      return sortWorksAtoZ(
-        smartSearchWorks(MOCK_CATALOG_WORKS, clean).map(w =>
-          stripVisualAssetsForHome({ ...w, type: 'anime' })
-        )
-      );
+      return [];
     }
 
     const rows = (await res.json()) as RawFilmRow[];
@@ -635,11 +610,7 @@ export async function searchRemoteCatalog(
       groupSupabaseCatalog(rows, []).map(w => stripVisualAssetsForHome({ ...w, type: 'anime' }))
     );
   } catch {
-    return sortWorksAtoZ(
-      smartSearchWorks(MOCK_CATALOG_WORKS, clean).map(w =>
-        stripVisualAssetsForHome({ ...w, type: 'anime' })
-      )
-    );
+    return [];
   }
 }
 
@@ -650,20 +621,8 @@ export async function hydrateWorkEpisodesOnly(
 ): Promise<GroupedWork> {
   const baseUrl = normalizeSupabaseUrl(supabaseUrl);
   const anonKey = supabaseAnonKey.trim();
-  const mockMatch = MOCK_CATALOG_WORKS.find(
-    m => m.id === work.id || m.titre_serie.toLowerCase() === work.titre_serie.toLowerCase()
-  );
 
   if (!baseUrl || !anonKey) {
-    if (mockMatch) {
-      return {
-        ...work,
-        ...mockMatch,
-        poster_url: work.poster_url || mockMatch.poster_url,
-        backdrop_url: work.backdrop_url || mockMatch.backdrop_url,
-        episodesCached: true
-      };
-    }
     return work;
   }
 
@@ -698,16 +657,6 @@ export async function hydrateWorkEpisodesOnly(
     }
   } catch {
     // Échec réseau
-  }
-
-  if (rows.length === 0 && mockMatch) {
-    return {
-      ...work,
-      ...mockMatch,
-      poster_url: work.poster_url || mockMatch.poster_url,
-      backdrop_url: work.backdrop_url || mockMatch.backdrop_url,
-      episodesCached: true
-    };
   }
 
   let baseWork: GroupedWork = stripVisualAssetsForHome({ ...work, type: 'anime' });
@@ -778,27 +727,7 @@ export async function fetchLecteursForFilmIds(
   if (cleanIds.length === 0) return [];
 
   if (!baseUrl || !anonKey) {
-    const idSet = new Set(cleanIds);
-    const mockLecteurs: RawLecteurRow[] = [];
-    for (const mw of MOCK_CATALOG_WORKS) {
-      for (const ep of mw.episodes) {
-        if (ep.sourceFilmIds.some(fid => idSet.has(fid))) {
-          for (const lec of ep.lecteurs) {
-            mockLecteurs.push({
-              id: lec.id,
-              film_id: lec.film_id,
-              nom_serveur: lec.nom_serveur,
-              fournisseur: lec.fournisseur,
-              url_iframe: lec.url_iframe,
-              langue: lec.langue,
-              statut: lec.statut,
-              qualite: lec.qualite
-            });
-          }
-        }
-      }
-    }
-    return mockLecteurs;
+    return [];
   }
 
   const cacheKey = [...cleanIds].sort().join(',');

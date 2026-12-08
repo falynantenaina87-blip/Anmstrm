@@ -18,6 +18,7 @@ import {
 } from './services/supabaseService';
 import { mergeLecteursIntoEpisode } from './utils/catalogLogic';
 import {
+  clearCachedCatalog,
   loadCachedCatalog,
   saveCachedCatalog,
   sortWorksAtoZ,
@@ -38,14 +39,10 @@ import {
   assembleOfflineMedia,
   deleteOfflineMedia,
   downloadHlsToIndexedDb,
-  fetchWithWifiRetry,
-  finalizeOfflineMp4,
-  getOfflineResumeInfo,
   requestPersistentHeavyStorage,
-  revokeAllActiveOfflineUrls,
-  storeOfflineChunk
+  revokeAllActiveOfflineUrls
 } from './utils/heavyOfflineStorage';
-import { MOCK_CATALOG_WORKS } from './data/mockCatalogData';
+import { DirectDownloader } from './utils/directDownloader';
 import { IntroSplash } from './components/IntroSplash';
 import { Navbar, NavSection } from './components/Navbar';
 import { HomeCatalog } from './components/HomeCatalog';
@@ -171,26 +168,40 @@ export default function App() {
         }
       }
 
+      if (!SUPABASE_URL || !SUPABASE_KEY) {
+        await clearCachedCatalog();
+        setGroupedWorks([]);
+        setPopularWorks([]);
+        setNewestWorks([]);
+        setCatalogError('Configuration Supabase requise pour charger le catalogue.');
+        return;
+      }
+
       setIsLoadingCatalog(true);
       setSyncStatusText('Préparation du catalogue…');
       try {
-        let allWorks: GroupedWork[] = [];
-        if (SUPABASE_URL && SUPABASE_KEY) {
-          allWorks = await fetchFullCatalogAtoZ(SUPABASE_URL, SUPABASE_KEY, count => {
-            setSyncStatusText(`Chargement du catalogue… (${count} animés)`);
-          });
-        }
+        const allWorks = await fetchFullCatalogAtoZ(SUPABASE_URL, SUPABASE_KEY, count => {
+          setSyncStatusText(`Chargement du catalogue… (${count} animés)`);
+        });
         if (allWorks.length === 0) {
-          allWorks = MOCK_CATALOG_WORKS;
+          await clearCachedCatalog();
+          setGroupedWorks([]);
+          setPopularWorks([]);
+          setNewestWorks([]);
+          setCatalogError('Aucun animé disponible dans la base Supabase.');
+          return;
         }
         const cleanHomeWorks = sortWorksAtoZ(allWorks.map(stripVisualAssetsForHome));
         await saveCachedCatalog(cleanHomeWorks, true);
         setGroupedWorks(cleanHomeWorks);
         void loadDiscovery(cleanHomeWorks);
       } catch (err) {
-        const cleanHomeWorks = sortWorksAtoZ(MOCK_CATALOG_WORKS.map(stripVisualAssetsForHome));
-        setGroupedWorks(cleanHomeWorks);
-        void loadDiscovery(cleanHomeWorks);
+        setGroupedWorks([]);
+        setPopularWorks([]);
+        setNewestWorks([]);
+        setCatalogError(
+          err instanceof Error ? err.message : 'Impossible de charger le catalogue Supabase.'
+        );
       } finally {
         setSyncStatusText(null);
         setIsLoadingCatalog(false);
@@ -561,13 +572,7 @@ export default function App() {
             throw new Error('Impossible d’extraire un flux vidéo direct sur ce serveur');
           }
 
-          // 2. Fichier direct MP4 / WebM avec reprise Wi-Fi octet par octet (Range) + cache lourd IndexedDB
-          const resumeState = await getOfflineResumeInfo(item.id);
-          let chunkIdx = resumeState.nextChunkIndex;
-          let received = resumeState.bytesSaved;
-          let totalExpectedBytes = 0;
-          let detectedMimeType = 'video/mp4';
-
+          // 2. Fichier direct MP4 / WebM via DirectDownloader (8 workers parallèles, blocs 3 Mo, réallocation sur blocage)
           setDownloads(prev =>
             prev.map(d =>
               d.id === item.id
@@ -588,160 +593,33 @@ export default function App() {
             )
           );
 
-          let lastUpdateAt = Date.now();
-          let lastSpeedBytes = received;
-          let lastPct = -1;
-          let transferFinished = false;
-
-          for (let wifiHop = 0; wifiHop < 6 && !transferFinished; wifiHop++) {
-            if (controller.signal.aborted) {
-              throw new DOMException('Aborted', 'AbortError');
+          const directResult = await DirectDownloader.parallel({
+            episodeKey: item.id,
+            url: sourceUrl,
+            referer: refererUrl,
+            maxBytes: MAX_STORAGE_BYTES,
+            signal: controller.signal,
+            onProgress: (pct, speedMeta) => {
+              setDownloads(prev =>
+                prev.map(d =>
+                  d.id === item.id
+                    ? { ...d, status: 'downloading', progress: pct, fileSize: speedMeta }
+                    : d
+                )
+              );
             }
-
-            const rangeHeader = received > 0 ? `bytes=${received}-` : undefined;
-            const response = await fetchWithWifiRetry(sourceUrl, {
-              referer: refererUrl,
-              range: rangeHeader,
-              signal: controller.signal,
-              timeoutMs: 28_000,
-              maxRetries: 4
-            });
-
-            const contentType = (response.headers.get('content-type') || 'video/mp4').toLowerCase();
-            if (contentType.includes('text/html')) {
-              await response.body?.cancel().catch(() => undefined);
-              throw new Error('Lien protégé ou expiré (HTML reçu)');
-            }
-            detectedMimeType = contentType;
-
-            const respLen = Number(response.headers.get('content-length') || 0);
-            const contentRange = response.headers.get('content-range') || '';
-            const rangeTotalMatch = contentRange.match(/\/(\d+)\s*$/);
-            if (rangeTotalMatch) {
-              totalExpectedBytes = Number(rangeTotalMatch[1]) || 0;
-            } else if (response.status === 206 && respLen > 0) {
-              totalExpectedBytes = received + respLen;
-            } else if (respLen > 0) {
-              // Serveur ne supportant pas Range (réponse 200 complète) : repartir de 0 proprement
-              if (received > 0) {
-                received = 0;
-                chunkIdx = 0;
-                lastSpeedBytes = 0;
-              }
-              totalExpectedBytes = respLen;
-            }
-
-            if (totalExpectedBytes > MAX_STORAGE_BYTES) {
-              await response.body?.cancel().catch(() => undefined);
-              throw new Error('Fichier supérieur à 500 Mo');
-            }
-
-            const reader = response.body?.getReader();
-            if (!reader) {
-              const blob = await response.blob();
-              const buf = new Uint8Array(await blob.arrayBuffer());
-              await storeOfflineChunk(item.id, 0, buf);
-              received = buf.byteLength;
-              chunkIdx = 1;
-              totalExpectedBytes = buf.byteLength;
-              transferFinished = true;
-              break;
-            }
-
-            // Accumulateur léger de 1 Mo avant écriture IndexedDB (évite de saturer RAM ou transactions IDB)
-            const FLUSH_THRESHOLD = 1024 * 1024;
-            let pendingParts: Uint8Array[] = [];
-            let pendingLen = 0;
-
-            const flushPendingChunk = async () => {
-              if (pendingLen === 0) return;
-              const merged = new Uint8Array(pendingLen);
-              let offset = 0;
-              for (const part of pendingParts) {
-                merged.set(part, offset);
-                offset += part.byteLength;
-              }
-              await storeOfflineChunk(item.id, chunkIdx, merged);
-              chunkIdx++;
-              pendingParts = [];
-              pendingLen = 0;
-            };
-
-            try {
-              while (true) {
-                const { done, value } = await reader.read();
-                if (done) {
-                  await flushPendingChunk();
-                  transferFinished = true;
-                  break;
-                }
-                if (!value || value.byteLength === 0) continue;
-
-                received += value.byteLength;
-                if (received > MAX_STORAGE_BYTES) {
-                  await reader.cancel().catch(() => undefined);
-                  throw new Error('Fichier supérieur à 500 Mo');
-                }
-
-                pendingParts.push(value);
-                pendingLen += value.byteLength;
-                if (pendingLen >= FLUSH_THRESHOLD) {
-                  await flushPendingChunk();
-                }
-
-                const pct =
-                  totalExpectedBytes > 0
-                    ? Math.min(99, Math.round((received / totalExpectedBytes) * 100))
-                    : 0;
-                const now = Date.now();
-                const elapsed = now - lastUpdateAt;
-                if (elapsed >= 450 && (pct !== lastPct || totalExpectedBytes === 0)) {
-                  const bytesPerSec = ((received - lastSpeedBytes) * 1000) / Math.max(1, elapsed);
-                  const mbPerSec = bytesPerSec / (1024 * 1024);
-                  const speedLabel =
-                    bytesPerSec > 0
-                      ? mbPerSec >= 1
-                        ? `${mbPerSec.toFixed(1)} Mo/s`
-                        : `${Math.max(1, Math.round(bytesPerSec / 1024))} Ko/s`
-                      : '';
-                  const sizeLabel = formatBytes(totalExpectedBytes || received);
-                  const combinedMeta = [speedLabel, sizeLabel].filter(Boolean).join(' · ');
-
-                  lastUpdateAt = now;
-                  lastSpeedBytes = received;
-                  lastPct = pct;
-                  setDownloads(prev =>
-                    prev.map(d =>
-                      d.id === item.id
-                        ? { ...d, status: 'downloading', progress: pct, fileSize: combinedMeta }
-                        : d
-                    )
-                  );
-                }
-              }
-            } catch (streamErr) {
-              if (controller.signal.aborted) {
-                throw streamErr;
-              }
-              // Sauvegarder ce qui a déjà été reçu avant de reprendre en Range sur Wi-Fi !
-              await flushPendingChunk().catch(() => undefined);
-              if (wifiHop >= 5) {
-                throw streamErr;
-              }
-            }
-          }
-
-          if (!transferFinished) {
-            throw new Error('Connexion Wi-Fi trop instable pendant le téléchargement');
-          }
-
-          const finalSize = totalExpectedBytes || received;
-          await finalizeOfflineMp4(item.id, detectedMimeType, finalSize, chunkIdx);
+          });
 
           setDownloads(prev =>
             prev.map(d =>
               d.id === item.id
-                ? { ...d, progress: 100, status: 'completed', fileSize: formatBytes(finalSize) }
+                ? {
+                    ...d,
+                    progress: 100,
+                    status: 'completed',
+                    isDirectStream: true,
+                    fileSize: formatBytes(directResult.totalBytes)
+                  }
                 : d
             )
           );

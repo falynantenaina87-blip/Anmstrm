@@ -228,7 +228,30 @@ class DownloadWorker(
 
         val preservedProgress = entity.progress.coerceIn(0, 99)
 
-        // 1. Vérifier si Media3 DownloadManager possède déjà un téléchargement complet ou en reprise
+        // 1. Vérifier si un téléchargement direct ou Media3 existe déjà sur disque
+        val existingDirectFile = DirectDownloader.getCompletedFileIfExists(applicationContext, episodeKey)
+        if (existingDirectFile != null) {
+            dao.updateDownloadState(
+                id = episodeKey,
+                status = DownloadStatus.COMPLETED.name,
+                progress = 100,
+                streamUrl = entity.streamUrl,
+                localPath = existingDirectFile.absolutePath,
+                referer = entity.referer,
+                userAgent = entity.userAgent,
+                origin = entity.origin,
+                cookie = entity.cookie
+            )
+            dao.updateProgressAndSize(
+                id = episodeKey,
+                status = DownloadStatus.COMPLETED.name,
+                progress = 100,
+                fileSize = CineFlowDownloadService.formatFileSize(existingDirectFile.length())
+            )
+            DownloadQueueManager.schedulePendingWork(applicationContext)
+            return Result.success()
+        }
+
         val existingDl = CineFlowDownloadService.getExistingDownload(applicationContext, episodeKey)
         if (existingDl != null && existingDl.state == Download.STATE_COMPLETED) {
             dao.updateProgressAndSize(
@@ -371,6 +394,126 @@ class DownloadWorker(
                         status = DownloadStatus.ERROR.name,
                         progress = preservedProgress,
                         errorMessage = "URL de flux invalide"
+                    )
+                    DownloadQueueManager.schedulePendingWork(applicationContext)
+                    return Result.failure()
+                }
+
+                if (!DirectDownloader.isAdaptiveStream(cleanStreamUrl)) {
+                    val outTarget = DirectDownloader.getTargetFile(applicationContext, episodeKey)
+                    dao.updateDownloadState(
+                        id = episodeKey,
+                        status = DownloadStatus.DOWNLOADING.name,
+                        progress = preservedProgress,
+                        streamUrl = cleanStreamUrl,
+                        localPath = outTarget.absolutePath,
+                        referer = extracted.referer,
+                        userAgent = extracted.userAgent,
+                        origin = extracted.origin,
+                        cookie = extracted.cookie
+                    )
+
+                    safeSetForeground(entity.title, "Connexion au flux (0%)…")
+
+                    var directFailover = false
+                    var lastDirectError: Throwable? = null
+                    var lastDirectReportAt = 0L
+                    var lastDirectPct = preservedProgress
+
+                    try {
+                        val result = DirectDownloader.parallel(
+                            context = applicationContext,
+                            taskId = episodeKey,
+                            video = DirectVideoSource(
+                                streamUrl = cleanStreamUrl,
+                                referer = extracted.referer,
+                                userAgent = extracted.userAgent,
+                                origin = extracted.origin,
+                                cookie = extracted.cookie
+                            )
+                        ) { pct, bytes, totalBytes, speedBps ->
+                            val dbRow = dao.getDownloadById(episodeKey)
+                            if (dbRow == null || dbRow.status == DownloadStatus.PAUSED.name) {
+                                throw CancellationException("Paused")
+                            }
+                            val now = System.currentTimeMillis()
+                            if (pct != lastDirectPct || now - lastDirectReportAt >= 500L) {
+                                lastDirectPct = pct
+                                lastDirectReportAt = now
+                                val speedLabel = if (speedBps > 0L) formatTransferSpeed(speedBps, 1_000L) else ""
+                                val sizeLabel = CineFlowDownloadService.formatFileSize(
+                                    if (totalBytes > 0L) totalBytes else bytes
+                                )
+                                val combinedMeta = listOf(speedLabel, sizeLabel)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" • ")
+                                dao.updateProgressAndSize(
+                                    id = episodeKey,
+                                    status = DownloadStatus.DOWNLOADING.name,
+                                    progress = pct,
+                                    fileSize = combinedMeta
+                                )
+                                val notifLabel = when {
+                                    pct > 0 && speedLabel.isNotBlank() -> "Téléchargement $pct% • $speedLabel"
+                                    pct > 0 -> "Téléchargement $pct%"
+                                    combinedMeta.isNotBlank() -> "Téléchargement… $combinedMeta"
+                                    else -> "Connexion au flux (0%)…"
+                                }
+                                safeSetForeground(entity.title, notifLabel)
+                            }
+                        }
+
+                        CineFlowDownloadService.clearHeadersForDownload(episodeKey)
+                        StreamFreshnessStore.clear(applicationContext, episodeKey)
+                        dao.updateDownloadState(
+                            id = episodeKey,
+                            status = DownloadStatus.COMPLETED.name,
+                            progress = 100,
+                            streamUrl = cleanStreamUrl,
+                            localPath = result.outputFile.absolutePath,
+                            referer = extracted.referer,
+                            userAgent = extracted.userAgent,
+                            origin = extracted.origin,
+                            cookie = extracted.cookie
+                        )
+                        dao.updateProgressAndSize(
+                            id = episodeKey,
+                            status = DownloadStatus.COMPLETED.name,
+                            progress = 100,
+                            fileSize = CineFlowDownloadService.formatFileSize(result.totalBytes)
+                        )
+                        DownloadQueueManager.schedulePendingWork(applicationContext)
+                        return Result.success()
+                    } catch (ce: CancellationException) {
+                        val dbRow = runCatching { dao.getDownloadById(episodeKey) }.getOrNull()
+                        if (dbRow?.status == DownloadStatus.PAUSED.name) {
+                            return Result.success()
+                        }
+                        throw ce
+                    } catch (err: Throwable) {
+                        lastDirectError = err
+                        val isAuthOrExpired = err is HttpStatusException && err.code in listOf(401, 403, 404, 410)
+                        if (streamAttempt < maxStreamAttempts && (isAuthOrExpired || allLecteurs.any { !failedLecteurIds.contains(it.id) })) {
+                            if (isAuthOrExpired && !sameServerRefreshedOnce) {
+                                sameServerRefreshedOnce = true
+                            } else {
+                                failedLecteurIds.add(extracted.usedLecteur.id)
+                            }
+                            delay(400L)
+                            directFailover = true
+                        }
+                    }
+
+                    if (directFailover) {
+                        continue
+                    }
+
+                    CineFlowDownloadService.clearHeadersForDownload(episodeKey)
+                    dao.updateError(
+                        id = episodeKey,
+                        status = DownloadStatus.ERROR.name,
+                        progress = lastDirectPct,
+                        errorMessage = lastDirectError?.localizedMessage ?: "Échec du téléchargement direct"
                     )
                     DownloadQueueManager.schedulePendingWork(applicationContext)
                     return Result.failure()

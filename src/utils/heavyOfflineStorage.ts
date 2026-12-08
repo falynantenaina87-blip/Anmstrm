@@ -234,6 +234,34 @@ export async function storeOfflineChunk(
   });
 }
 
+export async function getCompletedBlockIndices(
+  episodeKey: string
+): Promise<{ done: Set<number>; bytesSaved: number }> {
+  const done = new Set<number>();
+  let bytesSaved = 0;
+  try {
+    const db = await openOfflineDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(CHUNKS_STORE, 'readonly');
+      const idx = tx.objectStore(CHUNKS_STORE).index('byEpisode');
+      const req = idx.getAll(IDBKeyRange.only(episodeKey));
+      req.onsuccess = () => {
+        const rows = (req.result as ChunkRecord[]) || [];
+        for (const r of rows) {
+          if (r.index >= 0) {
+            done.add(r.index);
+            bytesSaved += r.data.byteLength;
+          }
+        }
+        resolve({ done, bytesSaved });
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return { done, bytesSaved: 0 };
+  }
+}
+
 export async function getOfflineResumeInfo(
   episodeKey: string
 ): Promise<{ bytesSaved: number; nextChunkIndex: number }> {
@@ -481,10 +509,14 @@ export async function downloadHlsToIndexedDb(params: {
   }
 
   const totalSegments = parsed.segmentUrls.length;
-  let completedCount = 0;
+  const { done } = await getCompletedBlockIndices(episodeKey);
+  const queue: number[] = [];
+  for (let i = 0; i < totalSegments; i++) {
+    if (!done.has(i)) queue.push(i);
+  }
+  let completedCount = done.size;
   let totalBytes = 0;
   const startedAt = Date.now();
-  let cursor = 0;
 
   const formatMeta = () => {
     const elapsedSec = Math.max(0.5, (Date.now() - startedAt) / 1000);
@@ -501,26 +533,47 @@ export async function downloadHlsToIndexedDb(params: {
     return [speed, sizeLabel].filter(Boolean).join(' · ');
   };
 
-  // 4 robots parallèles dédiés au rapatriement Wi-Fi des segments HLS sans surcharge RAM
-  const workers = Array.from({ length: Math.min(4, totalSegments) }, async () => {
-    while (cursor < totalSegments) {
+  // 8 workers parallèles avec file partagée et ré-injection des segments bloqués
+  const workerCount = Math.min(8, Math.max(1, queue.length));
+  const workerLimit = { value: workerCount };
+  const retriesBySeg = new Map<number, number>();
+  const workers = Array.from({ length: workerCount }, async (_unused, workerIdx) => {
+    while (true) {
       if (signal.aborted) {
         throw new DOMException('Aborted', 'AbortError');
       }
-      const idx = cursor++;
+      while (workerIdx >= workerLimit.value && queue.length > 0) {
+        await new Promise(r => setTimeout(r, 250));
+      }
+      const idx = queue.shift();
+      if (idx === undefined) break;
+
       const segUrl = parsed.segmentUrls[idx];
-      const segRes = await fetchWithWifiRetry(segUrl, {
-        referer: mediaUrl,
-        signal,
-        timeoutMs: 18_000,
-        maxRetries: 4
-      });
-      const buf = new Uint8Array(await segRes.arrayBuffer());
-      await storeOfflineChunk(episodeKey, idx, buf);
-      totalBytes += buf.byteLength;
-      completedCount++;
-      const pct = Math.min(99, Math.round((completedCount / totalSegments) * 100));
-      onProgress(pct, formatMeta(), totalBytes);
+      try {
+        const segRes = await fetchWithWifiRetry(segUrl, {
+          referer: mediaUrl,
+          signal,
+          timeoutMs: 15_000,
+          maxRetries: 2
+        });
+        const buf = new Uint8Array(await segRes.arrayBuffer());
+        await storeOfflineChunk(episodeKey, idx, buf);
+        done.add(idx);
+        totalBytes += buf.byteLength;
+        completedCount++;
+        const pct = Math.min(99, Math.round((completedCount / totalSegments) * 100));
+        onProgress(pct, formatMeta(), totalBytes);
+      } catch (err) {
+        if (signal.aborted) throw err;
+        const attempts = (retriesBySeg.get(idx) ?? 0) + 1;
+        retriesBySeg.set(idx, attempts);
+        if (attempts <= 3) {
+          queue.push(idx);
+          await new Promise(r => setTimeout(r, 180));
+        } else {
+          throw err;
+        }
+      }
     }
   });
 

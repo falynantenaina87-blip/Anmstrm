@@ -144,6 +144,16 @@ class DownloadQueueManager(private val context: Context) {
     fun resumeDownload(episodeKey: String) {
         scope.launch {
             runCatching {
+                val directFile = DirectDownloader.getCompletedFileIfExists(context, episodeKey)
+                if (directFile != null) {
+                    dao.updateProgressAndSize(
+                        id = episodeKey,
+                        status = DownloadStatus.COMPLETED.name,
+                        progress = 100,
+                        fileSize = CineFlowDownloadService.formatFileSize(directFile.length())
+                    )
+                    return@launch
+                }
                 val existing = CineFlowDownloadService.getExistingDownload(context, episodeKey)
                 if (existing != null && existing.state == Download.STATE_COMPLETED) {
                     dao.updateProgressAndSize(
@@ -185,6 +195,7 @@ class DownloadQueueManager(private val context: Context) {
             runCatching { workManager.cancelUniqueWork("predetect_$episodeKey") }
             CineFlowDownloadService.clearHeadersForDownload(episodeKey)
             StreamFreshnessStore.clear(context, episodeKey)
+            DirectDownloader.deleteFiles(context, episodeKey)
             runCatching {
                 DownloadService.sendRemoveDownload(
                     context, CineFlowDownloadService::class.java, episodeKey, false

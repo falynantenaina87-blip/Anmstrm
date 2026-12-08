@@ -221,7 +221,7 @@ private fun AnimstreamApp() {
         val intent = Intent(context, ExoPlayerActivity::class.java).apply {
             putExtra("EXTRA_EPISODE_KEY", item.id)
             putExtra("EXTRA_TITLE", "${item.title} • S${item.seasonNumber} Ép.${item.episodeNumber}")
-            putExtra("EXTRA_VIDEO_URL", item.streamUrl.ifBlank { item.localFilePath })
+            putExtra("EXTRA_VIDEO_URL", item.localFilePath.ifBlank { item.streamUrl })
             putExtra("EXTRA_IFRAME_URL", item.iframeUrl)
             putExtra("EXTRA_REFERER", item.referer)
             putExtra("EXTRA_USER_AGENT", item.userAgent.ifBlank { "Animstream-Android/1.0" })

@@ -1,9 +1,9 @@
 import { GroupedWork } from '../types';
 
 const DB_NAME = 'cineflow_catalog_cache_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'catalog_state';
-const RECORD_KEY = 'full_catalog_v1';
+const RECORD_KEY = 'full_catalog_v2';
 
 export interface CachedCatalogSnapshot {
   works: GroupedWork[];
