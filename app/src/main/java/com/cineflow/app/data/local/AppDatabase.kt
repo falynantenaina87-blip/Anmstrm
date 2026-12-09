@@ -140,6 +140,9 @@ interface CachedWorkDao {
         updatedAt: Long = System.currentTimeMillis()
     )
 
+    @Query("UPDATE cached_works SET originalTitle = :originalTitle WHERE id = :id AND (originalTitle = '' OR originalTitle IS NULL)")
+    suspend fun updateOriginalTitleIfBlank(id: String, originalTitle: String)
+
     @Query("DELETE FROM cached_works")
     suspend fun clearAll()
 }
@@ -234,6 +237,9 @@ interface DownloadDao {
 interface PlaybackProgressDao {
     @Query("SELECT * FROM playback_progress WHERE episodeKey = :episodeKey LIMIT 1")
     suspend fun getProgress(episodeKey: String): PlaybackProgressEntity?
+
+    @Query("SELECT * FROM playback_progress ORDER BY updatedAt DESC")
+    fun getAllProgress(): Flow<List<PlaybackProgressEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveProgress(progress: PlaybackProgressEntity)

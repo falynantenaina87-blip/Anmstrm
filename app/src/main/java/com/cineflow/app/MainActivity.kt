@@ -66,6 +66,7 @@ import com.cineflow.app.data.SupabaseManager
 import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.local.DownloadStatus
 import com.cineflow.app.data.local.DownloadedEpisodeEntity
+import com.cineflow.app.data.local.PlaybackProgressEntity
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.GroupedWork
 import com.cineflow.app.data.model.LangueCode
@@ -115,8 +116,13 @@ private fun AnimstreamApp() {
     val extractor = remember { WebViewStreamExtractor(context) }
     val downloadQueueManager = remember { DownloadQueueManager(context) }
     val downloadDao = remember { AppDatabase.getDatabase(context).downloadDao() }
+    val progressDao = remember { AppDatabase.getDatabase(context).playbackProgressDao() }
 
     val downloads by downloadDao.getAllDownloads().collectAsState(initial = emptyList())
+    val playbackProgressList by progressDao.getAllProgress().collectAsState(initial = emptyList())
+    val playbackProgressMap: Map<String, PlaybackProgressEntity> = remember(playbackProgressList) {
+        playbackProgressList.associateBy { it.episodeKey }
+    }
     val downloadedKeys = remember(downloads) {
         downloads.filter { it.status == DownloadStatus.COMPLETED.name }.map { it.id }.toSet()
     }
@@ -470,21 +476,54 @@ private fun AnimstreamApp() {
             return@LaunchedEffect
         }
 
-        val localMatch = repository.searchRoom(context, q, "tout")
-        searchResults = localMatch
+        // 1. Recherche locale 0 octet (mémoire/Room + dictionnaire EN↔FR↔Romaji + alias mémorisés)
+        val memoryPool = if (catalog.isNotEmpty()) {
+            catalog
+        } else {
+            repository.loadAllFromRoomAtoZ(context, "tout")
+        }
+        val localAliasMatches = repository.searchLocalWithAliases(context, memoryPool, q)
+        val roomDirectMatches = if (localAliasMatches.isEmpty()) {
+            repository.searchRoom(context, q, "tout")
+        } else {
+            emptyList()
+        }
+        val combinedLocal = (localAliasMatches + roomDirectMatches).distinctBy { it.id }
+        searchResults = combinedLocal
 
-        if (SupabaseManager.isConfigured) {
+        if (combinedLocal.isNotEmpty()) {
+            isSearchingRemote = false
+            return@LaunchedEffect
+        }
+
+        // 2. Économie de bande passante : ne pas appeler Supabase si le catalogue A–Z complet est déjà synchronisé
+        val alreadySynced = prefs.getBoolean("catalog_synced_v1", false) && catalog.isNotEmpty()
+        if (!alreadySynced && SupabaseManager.isConfigured) {
             delay(300)
             isSearchingRemote = true
-            runCatching {
+            val remoteWorks = runCatching {
                 repository.searchCatalogRemote(q)
-            }.onSuccess { remoteWorks ->
-                if (remoteWorks.isNotEmpty()) {
-                    repository.syncBatchToRoom(context, remoteWorks)
-                    val updatedLocal = repository.searchRoom(context, q, "tout")
-                    searchResults = if (updatedLocal.isNotEmpty()) updatedLocal else remoteWorks
-                }
+            }.getOrDefault(emptyList())
+            if (remoteWorks.isNotEmpty()) {
+                repository.syncBatchToRoom(context, remoteWorks)
+                searchResults = remoteWorks
+                isSearchingRemote = false
+                return@LaunchedEffect
             }
+        }
+
+        // 3. Repli léger TMDB + AniList à la demande uniquement si la recherche locale n'a rien trouvé
+        if (q.length >= 3) {
+            delay(450)
+            isSearchingRemote = true
+            val aliasWorks = runCatching {
+                repository.searchWithExternalAliasFallback(context, q, memoryPool)
+            }.getOrDefault(emptyList())
+            if (aliasWorks.isNotEmpty()) {
+                searchResults = aliasWorks
+            }
+            isSearchingRemote = false
+        } else {
             isSearchingRemote = false
         }
     }
@@ -639,6 +678,7 @@ private fun AnimstreamApp() {
                             if (activeTab == "downloads") {
                                 DownloadsScreen(
                                     downloads = downloads,
+                                    playbackProgressMap = playbackProgressMap,
                                     onPlayOffline = { item -> launchOfflineItem(item) },
                                     onPause = { downloadQueueManager.pauseDownload(it) },
                                     onResume = { downloadQueueManager.resumeDownload(it) },
@@ -1007,7 +1047,7 @@ private fun CatalogHomeContent(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchChange,
-            placeholder = { Text("Rechercher un animé…", color = TextSubtle, fontSize = 14.sp) },
+            placeholder = { Text("Rechercher un animé (FR ou EN)…", color = TextSubtle, fontSize = 14.sp) },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextMuted) },
             trailingIcon = {
                 when {

@@ -34,6 +34,7 @@ class DownloadQueueManager(private val context: Context) {
         StreamFreshnessStore.clear(context, episodeKey)
         HlsDownloader.deleteFiles(context, episodeKey)
         DirectDownloader.deleteFiles(context, episodeKey)
+        OfflineVideoThumbnails.deleteThumbnail(context, episodeKey)
         runCatching {
             DownloadService.sendRemoveDownload(
                 context, CineFlowDownloadService::class.java, episodeKey, false

@@ -1,11 +1,14 @@
 package com.cineflow.app.ui.screens
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -16,14 +19,50 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cineflow.app.data.local.DownloadStatus
 import com.cineflow.app.data.local.DownloadedEpisodeEntity
+import com.cineflow.app.data.local.PlaybackProgressEntity
 import com.cineflow.app.ui.icons.CineFlowIcons
+import com.cineflow.app.worker.OfflineVideoThumbnails
+
+private enum class WatchState {
+    UNWATCHED,
+    IN_PROGRESS,
+    COMPLETED
+}
+
+private fun formatPlaybackTime(ms: Long): String {
+    val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format("%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format("%02d:%02d", minutes, seconds)
+    }
+}
+
+private fun resolveWatchState(progress: PlaybackProgressEntity?): WatchState {
+    if (progress == null || progress.positionMs < 5_000L) return WatchState.UNWATCHED
+    val dur = progress.durationMs
+    if (dur > 0L) {
+        val ratio = progress.positionMs.toFloat() / dur.toFloat()
+        if (progress.positionMs >= dur - 15_000L || ratio >= 0.93f) {
+            return WatchState.COMPLETED
+        }
+    }
+    return WatchState.IN_PROGRESS
+}
 
 private data class AndroidAnimePlaylistGroup(
     val key: String,
@@ -65,9 +104,36 @@ private fun buildAnimePlaylists(downloads: List<DownloadedEpisodeEntity>): List<
     }.sortedBy { it.title.lowercase() }
 }
 
+private fun resolvePlaylistResumeTarget(
+    playlist: AndroidAnimePlaylistGroup,
+    playbackProgressMap: Map<String, PlaybackProgressEntity>
+): Pair<DownloadedEpisodeEntity?, DownloadedEpisodeEntity?> {
+    val completedItems = playlist.items.filter { it.status == DownloadStatus.COMPLETED.name }
+    if (completedItems.isEmpty()) return null to null
+
+    val lastWatched = completedItems
+        .mapNotNull { ep -> playbackProgressMap[ep.id]?.let { ep to it } }
+        .maxByOrNull { it.second.updatedAt }
+        ?.first
+
+    if (lastWatched == null) {
+        return completedItems.first() to null
+    }
+
+    val lastState = resolveWatchState(playbackProgressMap[lastWatched.id])
+    val target = if (lastState == WatchState.COMPLETED) {
+        val idx = completedItems.indexOfFirst { it.id == lastWatched.id }
+        completedItems.getOrNull(idx + 1) ?: lastWatched
+    } else {
+        lastWatched
+    }
+    return target to lastWatched
+}
+
 @Composable
 fun DownloadsScreen(
     downloads: List<DownloadedEpisodeEntity>,
+    playbackProgressMap: Map<String, PlaybackProgressEntity> = emptyMap(),
     onPlayOffline: (DownloadedEpisodeEntity) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
@@ -178,10 +244,11 @@ fun DownloadsScreen(
                     items(playlists, key = { it.key }) { playlist ->
                         AnimePlaylistCard(
                             playlist = playlist,
+                            playbackProgressMap = playbackProgressMap,
                             onOpen = { selectedPlaylistKey = playlist.key },
                             onPlayPlaylist = {
-                                playlist.items.firstOrNull { it.status == DownloadStatus.COMPLETED.name }
-                                    ?.let(onPlayOffline)
+                                val (target, _) = resolvePlaylistResumeTarget(playlist, playbackProgressMap)
+                                target?.let(onPlayOffline)
                             },
                             onResumePlaylist = {
                                 onResumeAll(playlist.items.map { it.id }.toSet())
@@ -192,9 +259,10 @@ fun DownloadsScreen(
             }
         } else {
             val playlistRecoverable = activePlaylist.errorCount + activePlaylist.pausedCount
-            val firstCompleted = activePlaylist.items.firstOrNull {
-                it.status == DownloadStatus.COMPLETED.name
+            val (smartTarget, lastWatchedEp) = remember(activePlaylist, playbackProgressMap) {
+                resolvePlaylistResumeTarget(activePlaylist, playbackProgressMap)
             }
+            val smartTargetState = smartTarget?.let { resolveWatchState(playbackProgressMap[it.id]) }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -232,23 +300,40 @@ fun DownloadsScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val lastProg = lastWatchedEp?.let { playbackProgressMap[it.id] }
+                    val subtitleText = if (lastWatchedEp != null && lastProg != null && lastProg.positionMs >= 5_000L) {
+                        val st = resolveWatchState(lastProg)
+                        val detail = if (st == WatchState.COMPLETED) "Vu ✓" else formatPlaybackTime(lastProg.positionMs)
+                        "${activePlaylist.completedCount}/${activePlaylist.items.size} prêt(s) • Dernière lecture : S${lastWatchedEp.seasonNumber} Ép.${lastWatchedEp.episodeNumber} ($detail)"
+                    } else {
+                        "${activePlaylist.completedCount}/${activePlaylist.items.size} épisode(s) prêt(s)"
+                    }
                     Text(
-                        text = "${activePlaylist.completedCount}/${activePlaylist.items.size} épisode(s) prêt(s)",
+                        text = subtitleText,
                         color = Color(0xFFA1A1AA),
-                        fontSize = 12.sp
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            if (firstCompleted != null || playlistRecoverable > 0) {
+            if (smartTarget != null || playlistRecoverable > 0) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (firstCompleted != null) {
+                    if (smartTarget != null) {
+                        val playLabel = if (smartTargetState == WatchState.IN_PROGRESS) {
+                            "Reprendre S${smartTarget.seasonNumber} Ép.${smartTarget.episodeNumber}"
+                        } else if (lastWatchedEp != null && smartTarget.id != lastWatchedEp.id) {
+                            "Lire S${smartTarget.seasonNumber} Ép.${smartTarget.episodeNumber}"
+                        } else {
+                            "Lire la playlist"
+                        }
                         Button(
-                            onClick = { onPlayOffline(firstCompleted) },
+                            onClick = { onPlayOffline(smartTarget) },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
                             shape = RoundedCornerShape(10.dp)
                         ) {
@@ -258,7 +343,7 @@ fun DownloadsScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text("Lire la playlist", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(playLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     if (playlistRecoverable > 0) {
@@ -293,6 +378,7 @@ fun DownloadsScreen(
                 items(activePlaylist.items, key = { it.id }) { item ->
                     DownloadItemCard(
                         item = item,
+                        playbackProgress = playbackProgressMap[item.id],
                         onPlayOffline = { onPlayOffline(item) },
                         onPause = { onPause(item.id) },
                         onResume = { onResume(item.id) },
@@ -307,14 +393,37 @@ fun DownloadsScreen(
 @Composable
 private fun AnimePlaylistCard(
     playlist: AndroidAnimePlaylistGroup,
+    playbackProgressMap: Map<String, PlaybackProgressEntity>,
     onOpen: () -> Unit,
     onPlayPlaylist: () -> Unit,
     onResumePlaylist: () -> Unit
 ) {
+    val context = LocalContext.current
     val recoverable = playlist.errorCount + playlist.pausedCount
     val ratio = if (playlist.items.isNotEmpty()) {
         playlist.completedCount.toFloat() / playlist.items.size.toFloat()
     } else 0f
+
+    val (resumeTarget, lastWatched) = remember(playlist, playbackProgressMap) {
+        resolvePlaylistResumeTarget(playlist, playbackProgressMap)
+    }
+    val thumbSource = lastWatched ?: playlist.items.firstOrNull { it.status == DownloadStatus.COMPLETED.name }
+    val playlistThumb by produceState<Bitmap?>(
+        initialValue = null,
+        thumbSource?.id,
+        thumbSource?.localFilePath,
+        thumbSource?.status
+    ) {
+        value = if (thumbSource != null && thumbSource.status == DownloadStatus.COMPLETED.name) {
+            OfflineVideoThumbnails.getOrExtractThumbnail(context, thumbSource.id, thumbSource.localFilePath)
+        } else {
+            null
+        }
+    }
+
+    val lastProgress = lastWatched?.let { playbackProgressMap[it.id] }
+    val lastWatchState = resolveWatchState(lastProgress)
+    val resumeTargetState = resumeTarget?.let { resolveWatchState(playbackProgressMap[it.id]) }
 
     Surface(
         onClick = onOpen,
@@ -328,27 +437,55 @@ private fun AnimePlaylistCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .width(56.dp)
-                        .height(74.dp)
+                        .width(96.dp)
+                        .height(60.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFF171A24))
                         .border(1.dp, Color(0xFF242938), RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = playlist.title.take(2).uppercase(),
-                            color = Color(0xFFF43F5E),
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Black
+                    val bmp = playlistThumb
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = playlist.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, Color(0xAA000000))
+                                    )
+                                )
+                        )
                         Text(
                             text = "${playlist.items.size} ép.",
-                            color = Color(0xFFA1A1AA),
+                            color = Color.White,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
                         )
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = playlist.title.take(2).uppercase(),
+                                color = Color(0xFFF43F5E),
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "${playlist.items.size} ép.",
+                                color = Color(0xFFA1A1AA),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
 
@@ -404,6 +541,27 @@ private fun AnimePlaylistCard(
                         overflow = TextOverflow.Ellipsis
                     )
 
+                    if (lastWatched != null && lastProgress != null && lastProgress.positionMs >= 5_000L) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        val watchSummary = when (lastWatchState) {
+                            WatchState.COMPLETED ->
+                                "Dernière lecture : S${lastWatched.seasonNumber} Ép.${lastWatched.episodeNumber} • Vu ✓"
+                            WatchState.IN_PROGRESS ->
+                                "Dernière lecture : S${lastWatched.seasonNumber} Ép.${lastWatched.episodeNumber} • ${formatPlaybackTime(lastProgress.positionMs)}"
+                            WatchState.UNWATCHED -> ""
+                        }
+                        if (watchSummary.isNotEmpty()) {
+                            Text(
+                                text = watchSummary,
+                                color = if (lastWatchState == WatchState.COMPLETED) Color(0xFF34D399) else Color(0xFF38BDF8),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(8.dp))
 
                     LinearProgressIndicator(
@@ -454,7 +612,11 @@ private fun AnimePlaylistCard(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("Lire", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (resumeTargetState == WatchState.IN_PROGRESS) "Reprendre" else "Lire",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                 }
@@ -479,11 +641,13 @@ private fun AnimePlaylistCard(
 @Composable
 private fun DownloadItemCard(
     item: DownloadedEpisodeEntity,
+    playbackProgress: PlaybackProgressEntity? = null,
     onPlayOffline: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val context = LocalContext.current
     val isCompleted = item.status == DownloadStatus.COMPLETED.name
     val isDetecting = item.status == DownloadStatus.DETECTING.name
     val isDownloading = item.status == DownloadStatus.DOWNLOADING.name
@@ -494,6 +658,30 @@ private fun DownloadItemCard(
     val isError = item.status == DownloadStatus.ERROR.name
     val isWaitingBytes = isDetecting || isPreDetecting || (isDownloading && item.progress <= 0)
     val detectedList = item.detectedQualities.split(",").map { it.trim() }.filter { it.isNotBlank() }
+
+    val thumbnail by produceState<Bitmap?>(
+        initialValue = null,
+        item.id,
+        item.localFilePath,
+        item.status
+    ) {
+        value = if (isCompleted) {
+            OfflineVideoThumbnails.getOrExtractThumbnail(context, item.id, item.localFilePath)
+        } else {
+            null
+        }
+    }
+
+    val watchState = remember(playbackProgress) { resolveWatchState(playbackProgress) }
+    val watchFraction = remember(playbackProgress, watchState) {
+        val dur = playbackProgress?.durationMs ?: 0L
+        val pos = playbackProgress?.positionMs ?: 0L
+        when {
+            watchState == WatchState.COMPLETED -> 1f
+            watchState == WatchState.IN_PROGRESS && dur > 0L -> (pos.toFloat() / dur.toFloat()).coerceIn(0.04f, 0.99f)
+            else -> 0f
+        }
+    }
 
     Surface(
         color = Color(0xFF11131B),
@@ -506,18 +694,72 @@ private fun DownloadItemCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .width(56.dp)
-                        .height(80.dp)
+                        .width(106.dp)
+                        .height(64.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFF171A24))
                         .border(1.dp, Color(0xFF242938), RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = item.title.take(2).uppercase(),
-                        color = Color(0xFFF43F5E),
-                        fontWeight = FontWeight.Black
-                    )
+                    val bmp = thumbnail
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = item.episodeTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, Color(0x88000000))
+                                    )
+                                )
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x99000000)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "S${item.seasonNumber}·E${item.episodeNumber}",
+                            color = Color(0xFFF43F5E),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+
+                    if (isCompleted && watchFraction > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .background(Color(0x66000000))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(watchFraction)
+                                    .fillMaxHeight()
+                                    .background(
+                                        if (watchState == WatchState.COMPLETED) Color(0xFF10B981)
+                                        else Color(0xFFE11D48)
+                                    )
+                            )
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(12.dp))
@@ -575,9 +817,45 @@ private fun DownloadItemCard(
                             text = statusLabel,
                             color = statusColor,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+
+                    if (isCompleted) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        val prog = playbackProgress
+                        val (watchLabel, watchColor) = when (watchState) {
+                            WatchState.COMPLETED -> {
+                                val durText = if (prog != null && prog.durationMs > 0L) {
+                                    " (${formatPlaybackTime(prog.durationMs)})"
+                                } else ""
+                                "Dernière lecture : Vu ✓$durText" to Color(0xFF34D399)
+                            }
+                            WatchState.IN_PROGRESS -> {
+                                val posStr = formatPlaybackTime(prog?.positionMs ?: 0L)
+                                val dur = prog?.durationMs ?: 0L
+                                val suffix = if (dur > 0L) {
+                                    val pct = ((prog!!.positionMs.toFloat() / dur.toFloat()) * 100f).toInt().coerceIn(1, 99)
+                                    " / ${formatPlaybackTime(dur)} ($pct%)"
+                                } else ""
+                                "Dernière lecture : $posStr$suffix" to Color(0xFF38BDF8)
+                            }
+                            WatchState.UNWATCHED -> {
+                                "Dernière lecture : Non lu" to Color(0xFF71717A)
+                            }
+                        }
+                        Text(
+                            text = watchLabel,
+                            color = watchColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
                     if (detectedList.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -632,6 +910,11 @@ private fun DownloadItemCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (isCompleted) {
+                    val playBtnText = when (watchState) {
+                        WatchState.IN_PROGRESS -> "Reprendre à ${formatPlaybackTime(playbackProgress?.positionMs ?: 0L)}"
+                        WatchState.COMPLETED -> "Revoir"
+                        WatchState.UNWATCHED -> "Lire hors-ligne"
+                    }
                     Button(
                         onClick = onPlayOffline,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
@@ -639,7 +922,7 @@ private fun DownloadItemCard(
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Lire hors-ligne", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(playBtnText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 } else if (isDownloading || isDetecting) {
                     OutlinedButton(
@@ -674,3 +957,4 @@ private fun DownloadItemCard(
         }
     }
 }
+

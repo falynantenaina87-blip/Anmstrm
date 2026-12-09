@@ -22,6 +22,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Calendar
+import java.util.concurrent.ConcurrentHashMap
 
 private data class EnrichedMetadata(
     val posterUrl: String = "",
@@ -163,7 +164,8 @@ class SupabaseCatalogRepository {
         private const val LECTEURS_TTL_MS = 30L * 60L * 1000L
     }
 
-    private val lecteurMemoryCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<LecteurRowDto>>>()
+    private val lecteurMemoryCache = ConcurrentHashMap<String, Pair<Long, List<LecteurRowDto>>>()
+    private val externalAliasCache = ConcurrentHashMap<String, List<GroupedWork>>()
 
     /**
      * Charge une tranche par `media_type` triée par `cle_tri ASC` sans télécharger `lecteurs` ni affiches TMDB.
@@ -1344,18 +1346,21 @@ class SupabaseCatalogRepository {
     fun smartSearch(works: List<GroupedWork>, rawQuery: String): List<GroupedWork> {
         val query = rawQuery.trim().lowercase()
         if (query.isEmpty()) return works
+        val normQuery = SearchAliasResolver.normalizeKey(rawQuery)
 
         fun computeScore(work: GroupedWork): Int {
             val title = work.titreSerie.lowercase()
             val orig = work.originalTitle?.lowercase().orEmpty()
+            val normTitle = SearchAliasResolver.normalizeKey(work.titreSerie)
+            val normOrig = SearchAliasResolver.normalizeKey(work.originalTitle.orEmpty())
 
-            if (title == query || orig == query) return 100
-            if (title.startsWith(query) || orig.startsWith(query)) return 80
+            if (title == query || orig == query || (normQuery.isNotEmpty() && (normTitle == normQuery || normOrig == normQuery))) return 100
+            if (title.startsWith(query) || orig.startsWith(query) || (normQuery.isNotEmpty() && (normTitle.startsWith(normQuery) || normOrig.startsWith(normQuery)))) return 80
 
-            val words = "$title $orig".split(Regex("[\\s:,\\-!?]+"))
-            if (words.any { it.startsWith(query) }) return 60
+            val words = "$title $orig $normTitle $normOrig".split(Regex("[\\s:,\\-!?]+"))
+            if (words.any { it.startsWith(query) || (normQuery.isNotEmpty() && it.startsWith(normQuery)) }) return 60
 
-            if (title.contains(query) || orig.contains(query)) return 40
+            if (title.contains(query) || orig.contains(query) || (normQuery.isNotEmpty() && (normTitle.contains(normQuery) || normOrig.contains(normQuery)))) return 40
             if (work.genres.any { it.lowercase().contains(query) }) return 20
             if (work.synopsis.lowercase().contains(query)) return 10
             return 0
@@ -1370,6 +1375,174 @@ class SupabaseCatalogRepository {
                     .thenByDescending { it.first.rating }
             )
             .map { it.first }
+    }
+
+    /**
+     * Recherche locale enrichie (0 octet réseau) utilisant le dictionnaire embarqué EN↔FR↔Romaji,
+     * les `originalTitle` en base et les alias appris localement.
+     */
+    fun searchLocalWithAliases(
+        context: Context,
+        works: List<GroupedWork>,
+        rawQuery: String
+    ): List<GroupedWork> {
+        return SearchAliasResolver.searchLocalWorksWithAliases(context, works, rawQuery)
+    }
+
+    private fun fetchExternalAliasesFromTmdb(query: String): Pair<Set<Int>, Set<String>> {
+        val apiKey = SupabaseManager.tmdbApiKey
+        if (apiKey.isBlank()) return emptySet<Int>() to emptySet()
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val res = tmdbGet("/search/multi?query=$encoded&language=fr-FR&include_adult=false", apiKey)
+            ?: return emptySet<Int>() to emptySet()
+        val results = res["results"]?.jsonArray ?: return emptySet<Int>() to emptySet()
+
+        val ids = LinkedHashSet<Int>()
+        val titles = LinkedHashSet<String>()
+        results.take(6).forEach { elem ->
+            val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@forEach
+            val mediaType = obj["media_type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (mediaType == "person") return@forEach
+            obj["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }?.let(ids::add)
+            listOf("title", "original_title", "name", "original_name").forEach { field ->
+                obj[field]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.length >= 2 }?.let(titles::add)
+            }
+        }
+        return ids to titles
+    }
+
+    private fun fetchExternalAliasesFromAniList(query: String): Set<String> {
+        val gql = """
+            query (${'$'}search: String) {
+              Page(page: 1, perPage: 6) {
+                media(search: ${'$'}search, type: ANIME, sort: POPULARITY_DESC) {
+                  title { romaji english native }
+                  synonyms
+                }
+              }
+            }
+        """.trimIndent()
+        val payload = buildJsonObject {
+            put("query", gql)
+            put("variables", buildJsonObject {
+                put("search", query)
+            })
+        }.toString()
+
+        return runCatching {
+            val conn = (URL("https://graphql.anilist.co").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 4500
+                readTimeout = 4500
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return emptySet()
+            }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+
+            val mediaArr = jsonParser.parseToJsonElement(body)
+                .jsonObject["data"]?.jsonObject
+                ?.get("Page")?.jsonObject
+                ?.get("media")?.jsonArray ?: return emptySet()
+
+            val titles = LinkedHashSet<String>()
+            mediaArr.forEach { elem ->
+                val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@forEach
+                val titleObj = obj["title"]?.jsonObject
+                listOf("romaji", "english", "native").forEach { key ->
+                    titleObj?.get(key)?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.length >= 2 }?.let(titles::add)
+                }
+                obj["synonyms"]?.jsonArray?.forEach { syn ->
+                    syn.jsonPrimitive.contentOrNull?.trim()?.takeIf { it.length >= 2 }?.let(titles::add)
+                }
+            }
+            titles
+        }.getOrDefault(emptySet())
+    }
+
+    /**
+     * Fallback léger à la demande (TMDB + AniList) exécuté uniquement quand la recherche locale
+     * n'a rien trouvé (≥ 3 caractères), puis mémorisé localement (0 octet aux recherches suivantes).
+     */
+    suspend fun searchWithExternalAliasFallback(
+        context: Context,
+        rawQuery: String,
+        localWorks: List<GroupedWork>
+    ): List<GroupedWork> = withContext(Dispatchers.IO) {
+        val clean = rawQuery.trim()
+        val normQuery = SearchAliasResolver.normalizeKey(clean)
+        if (normQuery.length < 3) return@withContext emptyList()
+
+        externalAliasCache[normQuery]?.let { return@withContext it }
+
+        val worksPool = if (localWorks.isNotEmpty()) localWorks else loadAllFromRoomAtoZ(context, "tout")
+        if (worksPool.isEmpty()) return@withContext emptyList()
+
+        val (tmdbResult, aniTitles) = coroutineScope {
+            val tmdbDef = async { runCatching { fetchExternalAliasesFromTmdb(clean) }.getOrDefault(emptySet<Int>() to emptySet()) }
+            val aniDef = async { runCatching { fetchExternalAliasesFromAniList(clean) }.getOrDefault(emptySet()) }
+            tmdbDef.await() to aniDef.await()
+        }
+
+        val matchedTmdbIds = tmdbResult.first
+        val candidateNorms = (tmdbResult.second + aniTitles)
+            .map { SearchAliasResolver.normalizeKey(it) }
+            .filter { it.length >= 2 }
+            .toSet()
+
+        if (matchedTmdbIds.isEmpty() && candidateNorms.isEmpty()) {
+            return@withContext emptyList()
+        }
+
+        val scored = worksPool.mapNotNull { work ->
+            var score = 0
+            if (work.tmdbId != null && matchedTmdbIds.contains(work.tmdbId)) {
+                score = 100
+            } else {
+                val workKeys = listOfNotNull(work.titreSerie, work.originalTitle)
+                    .map { SearchAliasResolver.normalizeKey(it) }
+                    .filter { it.length >= 2 }
+                for (wk in workKeys) {
+                    if (candidateNorms.contains(wk)) {
+                        score = maxOf(score, 95)
+                        break
+                    }
+                    if (wk.length >= 5 && candidateNorms.any { cand -> cand.length >= 5 && (wk.contains(cand) || cand.contains(wk)) }) {
+                        score = maxOf(score, 72)
+                    }
+                }
+            }
+            if (score > 0) work to score else null
+        }
+            .sortedWith(
+                compareByDescending<Pair<GroupedWork, Int>> { it.second }
+                    .thenBy { it.first.titreSerie.length }
+                    .thenByDescending { it.first.rating }
+            )
+            .map { it.first }
+            .distinctBy { it.id }
+            .take(40)
+
+        if (scored.isNotEmpty()) {
+            val db = AppDatabase.getDatabase(context)
+            scored.take(8).forEach { matchedWork ->
+                SearchAliasResolver.recordLearnedAlias(context, matchedWork.id, clean)
+                if (matchedWork.originalTitle.isNullOrBlank()) {
+                    runCatching {
+                        db.cachedWorkDao().updateOriginalTitleIfBlank(matchedWork.id, clean)
+                    }
+                }
+            }
+        }
+
+        externalAliasCache[normQuery] = scored
+        scored
     }
 
     suspend fun syncBatchToRoom(context: Context, works: List<GroupedWork>) = withContext(Dispatchers.IO) {

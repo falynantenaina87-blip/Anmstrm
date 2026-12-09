@@ -1,18 +1,24 @@
 package com.cineflow.app.player
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.provider.Settings
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
@@ -29,7 +35,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -41,6 +55,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +91,13 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private enum class PlayerGestureSide {
+    CONTRAST,
+    VOLUME
+}
 
 @OptIn(UnstableApi::class)
 class ExoPlayerActivity : ComponentActivity() {
@@ -87,6 +109,7 @@ class ExoPlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val playerColors = darkColorScheme(
             primary = Color(0xFFDC2626),
@@ -237,6 +260,24 @@ class ExoPlayerActivity : ComponentActivity() {
                         hasNextEpisode = hasNextEpisode,
                         availableServers = availableServers,
                         initialServerId = activeServerId,
+                        onAdjustContrast = { brightnessFraction ->
+                            runCatching {
+                                val lp = window.attributes
+                                lp.screenBrightness = brightnessFraction.coerceIn(0.01f, 1.0f)
+                                window.attributes = lp
+                            }
+                        },
+                        readInitialContrast = {
+                            val current = window.attributes.screenBrightness
+                            if (current >= 0f) {
+                                current.coerceIn(0.01f, 1.0f)
+                            } else {
+                                val sys = runCatching {
+                                    Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                                }.getOrDefault(128)
+                                (sys / 255f).coerceIn(0.05f, 1.0f)
+                            }
+                        },
                         onSetLandscape = { landscape ->
                             requestedOrientation = if (landscape) {
                                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -257,6 +298,12 @@ class ExoPlayerActivity : ComponentActivity() {
         window.decorView.post {
             runCatching { enableImmersiveFullscreen() }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        runCatching { enableImmersiveFullscreen() }
     }
 
     override fun onStop() {
@@ -391,6 +438,7 @@ class ExoPlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
         super.onDestroy()
         runCatching { exoPlayer?.release() }
         exoPlayer = null
@@ -409,6 +457,8 @@ private fun NativePlayerOverlayScreen(
     hasNextEpisode: Boolean,
     availableServers: List<ResolvedLecteur>,
     initialServerId: String,
+    onAdjustContrast: (Float) -> Unit,
+    readInitialContrast: () -> Float,
     onSetLandscape: (Boolean) -> Unit,
     onBack: () -> Unit,
     onNextEpisode: () -> Unit
@@ -433,11 +483,43 @@ private fun NativePlayerOverlayScreen(
     var isWebLoading by remember { mutableStateOf(false) }
     var isVideoFullscreen by remember { mutableStateOf(false) }
 
+    // Barre supérieure non permanente : synchronisée avec le contrôleur PlayerView ou auto-masquée en mode Web
+    var controlsVisible by remember { mutableStateOf(true) }
+    var webControlsTimerNonce by remember { mutableIntStateOf(0) }
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+
+    // HUD gestuel Volume (droite) / Contraste-Luminosité (gauche)
+    var gestureHudSide by remember { mutableStateOf<PlayerGestureSide?>(null) }
+    var gestureHudPercent by remember { mutableIntStateOf(0) }
+    var gestureHudNonce by remember { mutableIntStateOf(0) }
+
     val speeds = listOf(0.5f, 1.0f, 1.25f, 1.5f, 2.0f)
     val qualities = listOf("Auto" to Int.MAX_VALUE, "1080p" to 1080, "720p" to 720, "480p" to 480)
     val activeServerLabel = remember(availableServers, currentServerId) {
         availableServers.firstOrNull { it.id == currentServerId }?.let {
             "${it.nomServeur} • ${it.langue.label}"
+        }
+    }
+
+    LaunchedEffect(useWebMode, controlsVisible, webControlsTimerNonce, showServerMenu) {
+        if (useWebMode && controlsVisible && !showServerMenu) {
+            delay(3_500L)
+            if (!showServerMenu) {
+                controlsVisible = false
+            }
+        }
+    }
+
+    LaunchedEffect(showQualityMenu, showServerMenu) {
+        if (!useWebMode && (showQualityMenu || showServerMenu)) {
+            playerViewRef?.showController()
+        }
+    }
+
+    LaunchedEffect(gestureHudNonce) {
+        if (gestureHudSide != null) {
+            delay(950L)
+            gestureHudSide = null
         }
     }
 
@@ -536,10 +618,99 @@ private fun NativePlayerOverlayScreen(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
+                    val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    val maxVolume = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                    val touchSlop = maxOf(ViewConfiguration.get(ctx).scaledTouchSlop, 22)
+
+                    var downX = 0f
+                    var downY = 0f
+                    var isDragging = false
+                    var dragSide: PlayerGestureSide? = null
+                    var startContrast = 0.5f
+                    var startVolRatio = 0.5f
+
                     PlayerView(ctx).apply {
+                        playerViewRef = this
                         this.player = player
                         useController = true
+                        keepScreenOn = true
+                        controllerShowTimeoutMs = 3_000
+                        controllerHideOnTouch = true
                         setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                        setControllerVisibilityListener(
+                            PlayerView.ControllerVisibilityListener { visibility ->
+                                controlsVisible = (visibility == View.VISIBLE)
+                            }
+                        )
+
+                        setOnTouchListener { v, event ->
+                            val w = v.width.toFloat().coerceAtLeast(1f)
+                            val h = v.height.toFloat().coerceAtLeast(1f)
+
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    downX = event.x
+                                    downY = event.y
+                                    isDragging = false
+                                    dragSide = null
+                                    false
+                                }
+
+                                MotionEvent.ACTION_MOVE -> {
+                                    val dx = event.x - downX
+                                    val dy = event.y - downY
+                                    val inGestureVerticalZone = downY > h * 0.12f && downY < h * 0.80f
+
+                                    if (!isDragging && inGestureVerticalZone && abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.15f) {
+                                        isDragging = true
+                                        dragSide = if (downX < w * 0.5f) {
+                                            PlayerGestureSide.CONTRAST
+                                        } else {
+                                            PlayerGestureSide.VOLUME
+                                        }
+                                        if (dragSide == PlayerGestureSide.CONTRAST) {
+                                            startContrast = readInitialContrast()
+                                        } else {
+                                            val curVol = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                                            startVolRatio = (curVol.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+                                        }
+                                    }
+
+                                    if (isDragging && dragSide != null) {
+                                        val deltaRatio = -dy / (h * 0.62f)
+                                        if (dragSide == PlayerGestureSide.CONTRAST) {
+                                            val updated = (startContrast + deltaRatio).coerceIn(0.01f, 1.0f)
+                                            onAdjustContrast(updated)
+                                            gestureHudSide = PlayerGestureSide.CONTRAST
+                                            gestureHudPercent = (updated * 100f).roundToInt().coerceIn(1, 100)
+                                            gestureHudNonce++
+                                        } else {
+                                            val updatedRatio = (startVolRatio + deltaRatio).coerceIn(0f, 1f)
+                                            val targetStep = (updatedRatio * maxVolume).roundToInt().coerceIn(0, maxVolume)
+                                            audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+                                            gestureHudSide = PlayerGestureSide.VOLUME
+                                            gestureHudPercent = (updatedRatio * 100f).roundToInt().coerceIn(0, 100)
+                                            gestureHudNonce++
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+
+                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                    val consumed = isDragging
+                                    isDragging = false
+                                    dragSide = null
+                                    if (consumed) {
+                                        gestureHudNonce++
+                                    }
+                                    consumed
+                                }
+
+                                else -> false
+                            }
+                        }
                     }
                 }
             )
@@ -559,11 +730,90 @@ private fun NativePlayerOverlayScreen(
             }
         }
 
-        if (!isVideoFullscreen) {
+        // HUD visuel Volume (droite) / Contraste-Luminosité (gauche)
+        val activeHudSide = gestureHudSide
+        if (activeHudSide != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xCC0D0F16))
+                    .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.width(148.dp)
+                ) {
+                    Icon(
+                        imageVector = if (activeHudSide == PlayerGestureSide.CONTRAST) {
+                            CineFlowIcons.ContrastBrightness
+                        } else {
+                            CineFlowIcons.VolumeUp
+                        },
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (activeHudSide == PlayerGestureSide.CONTRAST) {
+                            "Contraste · $gestureHudPercent%"
+                        } else {
+                            "Volume · $gestureHudPercent%"
+                        },
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { (gestureHudPercent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = if (activeHudSide == PlayerGestureSide.CONTRAST) Color(0xFFFBBF24) else Color(0xFFE11D48),
+                        trackColor = Color(0x33FFFFFF)
+                    )
+                }
+            }
+        }
+
+        // Bouton discret de réouverture de la barre supérieure en mode WebView lorsqu'elle est masquée
+        if (!isVideoFullscreen && useWebMode && !controlsVisible) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0x88000000),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(10.dp)
+                    .clickable {
+                        controlsVisible = true
+                        webControlsTimerNonce++
+                    }
+            ) {
+                Text(
+                    text = "Contrôles",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = !isVideoFullscreen && (controlsVisible || showQualityMenu || showServerMenu),
+            enter = fadeIn(animationSpec = tween(180)) + slideInVertically(initialOffsetY = { -it }),
+            exit = fadeOut(animationSpec = tween(220)) + slideOutVertically(targetOffsetY = { -it }),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.TopCenter)
                     .background(Color(0x99000000))
                     .statusBarsPadding()
                     .displayCutoutPadding()
@@ -597,6 +847,7 @@ private fun NativePlayerOverlayScreen(
                             val nextLandscape = !isLandscape
                             isLandscape = nextLandscape
                             onSetLandscape(nextLandscape)
+                            webControlsTimerNonce++
                         },
                         leadingIcon = {
                             Icon(
@@ -618,7 +869,10 @@ private fun NativePlayerOverlayScreen(
                     if (availableServers.isNotEmpty() && !isOffline) {
                         Box {
                             AssistChip(
-                                onClick = { showServerMenu = true },
+                                onClick = {
+                                    showServerMenu = true
+                                    webControlsTimerNonce++
+                                },
                                 leadingIcon = { Icon(CineFlowIcons.Language, contentDescription = null, modifier = Modifier.size(15.dp)) },
                                 label = {
                                     Text(
@@ -649,6 +903,7 @@ private fun NativePlayerOverlayScreen(
                                                 currentIframeUrl = normalized
                                                 useWebMode = true
                                                 reloadNonce++
+                                                webControlsTimerNonce++
                                             }
                                         }
                                     )
@@ -658,7 +913,10 @@ private fun NativePlayerOverlayScreen(
                     }
 
                     if (useWebMode && currentIframeUrl.isNotBlank()) {
-                        IconButton(onClick = { reloadNonce++ }) {
+                        IconButton(onClick = {
+                            reloadNonce++
+                            webControlsTimerNonce++
+                        }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Recharger la vidéo", tint = Color.White)
                         }
                     }
