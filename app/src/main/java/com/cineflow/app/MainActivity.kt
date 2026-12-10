@@ -370,16 +370,80 @@ private fun AnimstreamApp() {
             catalogError = null
             syncStatusMessage = null
 
-            val alreadySynced = prefs.getBoolean("catalog_synced_v1", false)
-            val cached = repository.loadAllFromRoomAtoZ(context, "tout")
+            val currentSupaUrl = SupabaseManager.supabaseUrl.trim()
+            val prevSupaUrl = prefs.getString("last_supabase_url", "").orEmpty()
+            val dbChanged = currentSupaUrl.isNotBlank() && prevSupaUrl.isNotBlank() && prevSupaUrl != currentSupaUrl
+            if (dbChanged) {
+                runCatching { AppDatabase.getDatabase(context).cachedWorkDao().clearAll() }
+                runCatching { AppDatabase.getDatabase(context).cachedEpisodeDao().clearAll() }
+                prefs.edit()
+                    .putBoolean("catalog_synced_v1", false)
+                    .remove("last_catalog_sync_iso")
+                    .remove("last_delta_check_ms")
+                    .apply()
+            }
+
+            val alreadySynced = !dbChanged && prefs.getBoolean("catalog_synced_v1", false)
+            val cached = if (dbChanged) emptyList() else repository.loadAllFromRoomAtoZ(context, "tout")
+            if (cached.isNotEmpty() && alreadySynced) {
+                val distinctCached = cached.distinctBy { it.id }
+                catalog = distinctCached
+                isLoading = false
+                loadSpotlight(distinctCached)
+
+                if (!SupabaseManager.isConfigured) {
+                    return@launch
+                }
+
+                if (prevSupaUrl.isBlank() && currentSupaUrl.isNotBlank()) {
+                    prefs.edit().putString("last_supabase_url", currentSupaUrl).apply()
+                }
+                val nowMs = System.currentTimeMillis()
+                val lastCheckMs = prefs.getLong("last_delta_check_ms", 0L)
+                var lastSyncIso = prefs.getString("last_catalog_sync_iso", "").orEmpty()
+                if (lastSyncIso.isBlank()) {
+                    lastSyncIso = java.time.Instant.now().toString()
+                    prefs.edit().putString("last_catalog_sync_iso", lastSyncIso).apply()
+                    if (!forceResync) return@launch
+                }
+
+                // Cooldown 15 min au démarrage pour économiser la bande passante; bouton Actualiser force un delta immédiat
+                if (!forceResync && nowMs - lastCheckMs < 15L * 60L * 1000L) {
+                    return@launch
+                }
+
+                val delta = repository.syncIncrementalCatalogDelta(context, lastSyncIso)
+                if (delta != null) {
+                    prefs.edit()
+                        .putLong("last_delta_check_ms", nowMs)
+                        .putString("last_catalog_sync_iso", delta.latestTimestamp)
+                        .apply()
+                    if (delta.addedOrUpdatedCount > 0) {
+                        val updatedRoom = repository.loadAllFromRoomAtoZ(context, "tout").distinctBy { it.id }
+                        if (updatedRoom.isNotEmpty()) {
+                            catalog = updatedRoom
+                            loadSpotlight(updatedRoom)
+                        }
+                    }
+                    if (forceResync) {
+                        val msg = if (delta.addedOrUpdatedCount > 0) {
+                            "${delta.addedOrUpdatedCount} animé(s) mis à jour"
+                        } else {
+                            "Catalogue déjà à jour"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                    return@launch
+                } else if (!forceResync) {
+                    return@launch
+                }
+            }
+
             if (cached.isNotEmpty() && !forceResync) {
                 val distinctCached = cached.distinctBy { it.id }
                 catalog = distinctCached
                 isLoading = false
                 loadSpotlight(distinctCached)
-                if (alreadySynced) {
-                    return@launch
-                }
             }
 
             if (!SupabaseManager.isConfigured) {
@@ -396,7 +460,12 @@ private fun AnimstreamApp() {
                     syncStatusMessage = "Chargement des animés… ($count titres)"
                 }
             }.onSuccess { synced ->
-                prefs.edit().putBoolean("catalog_synced_v1", true).apply()
+                prefs.edit()
+                    .putBoolean("catalog_synced_v1", true)
+                    .putString("last_supabase_url", currentSupaUrl)
+                    .putString("last_catalog_sync_iso", java.time.Instant.now().toString())
+                    .putLong("last_delta_check_ms", System.currentTimeMillis())
+                    .apply()
                 val distinctSynced = synced.distinctBy { it.id }
                 catalog = distinctSynced
                 loadSpotlight(distinctSynced)

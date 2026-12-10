@@ -40,6 +40,11 @@ data class CatalogPageResult(
     val totalEstimate: Long? = null
 )
 
+data class DeltaSyncResult(
+    val addedOrUpdatedCount: Int,
+    val latestTimestamp: String
+)
+
 data class BalancedCatalogResult(
     val works: List<GroupedWork>,
     val offsetsByType: Map<String, Int>,
@@ -321,9 +326,108 @@ class SupabaseCatalogRepository {
             entities.chunked(500).forEach { chunk ->
                 db.cachedWorkDao().insertAll(chunk)
             }
+            persistWorkAliases(context, sortedAtoZ)
         }
 
         sortedAtoZ
+    }
+
+    private fun persistWorkAliases(context: Context, works: List<GroupedWork>) {
+        works.forEach { work ->
+            val combined = buildList {
+                work.originalTitle?.trim()?.takeIf { it.length >= 2 }?.let(::add)
+                addAll(work.aliases)
+            }
+            if (combined.isNotEmpty()) {
+                SearchAliasResolver.recordLearnedAliases(context, work.id, combined)
+            }
+        }
+    }
+
+    /**
+     * Synchronisation différentielle (delta) : ne récupère que les animés ajoutés ou modifiés
+     * depuis `sinceIso` (colonne `date_ajout`), économisant >99 % de bande passante après le 1er lancement.
+     */
+    suspend fun syncIncrementalCatalogDelta(
+        context: Context,
+        sinceIso: String
+    ): DeltaSyncResult? = withContext(Dispatchers.IO) {
+        val cleanSince = sinceIso.trim()
+        if (cleanSince.isBlank() || !SupabaseManager.isConfigured) return@withContext null
+
+        val encodedSince = URLEncoder.encode(cleanSince, "UTF-8")
+        val fetchedRows = mutableListOf<FilmRowDto>()
+        val pageSize = 1000
+        var useView = true
+
+        for (page in 0 until 10) {
+            val offset = page * pageSize
+            val url = "${SupabaseManager.supabaseUrl}/rest/v1/catalogue_series?select=*&date_ajout=gt.$encodedSince&order=date_ajout.asc,titre_serie.asc.nullslast&offset=$offset&limit=$pageSize"
+            val res = supabaseGet(url, preferCount = false)
+            if (res.statusCode !in 200..299) {
+                if (page == 0) useView = false
+                break
+            }
+            val batch = runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }.getOrNull()
+            if (batch == null) {
+                if (page == 0) useView = false
+                break
+            }
+            fetchedRows.addAll(batch)
+            if (batch.size < pageSize) break
+        }
+
+        if (!useView) {
+            fetchedRows.clear()
+            for (page in 0 until 10) {
+                val offset = page * pageSize
+                val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS,date_ajout&date_ajout=gt.$encodedSince&order=date_ajout.asc,cle_tri.asc&offset=$offset&limit=$pageSize"
+                val res = supabaseGet(url, preferCount = false)
+                if (res.statusCode !in 200..299) {
+                    return@withContext null
+                }
+                val batch = runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }.getOrNull()
+                    ?: return@withContext null
+                fetchedRows.addAll(batch)
+                if (batch.size < pageSize) break
+            }
+        }
+
+        val maxDateAjout = fetchedRows
+            .mapNotNull { it.dateAjout?.trim()?.takeIf(String::isNotEmpty) }
+            .maxOrNull()
+            ?: java.time.Instant.now().toString()
+
+        if (fetchedRows.isEmpty()) {
+            return@withContext DeltaSyncResult(0, maxDateAjout)
+        }
+
+        val db = AppDatabase.getDatabase(context)
+        val existingMetaById = runCatching {
+            db.cachedWorkDao().getAllAtoZ().associateBy { it.id }
+        }.getOrDefault(emptyMap())
+
+        val groupedDelta = groupAndSortWorks(fetchedRows, emptyList()).map { work ->
+            val prev = existingMetaById[work.id]
+            work.copy(
+                posterUrl = "",
+                backdropUrl = "",
+                episodes = emptyList(),
+                episodesCached = false,
+                cachedEpisodesCount = prev?.totalEpisodes ?: 0,
+                seasons = if (prev != null && prev.seasonsCount > 0) (1..prev.seasonsCount).toList() else work.seasons
+            )
+        }
+
+        if (groupedDelta.isNotEmpty()) {
+            val entities = groupedDelta.map { it.toCachedEntity() }
+            entities.chunked(500).forEach { chunk ->
+                db.cachedWorkDao().insertAll(chunk)
+            }
+            persistWorkAliases(context, groupedDelta)
+        }
+
+        DeltaSyncResult(groupedDelta.size, maxDateAjout)
     }
 
     suspend fun fetchInitialBalancedCatalog(perTypeLimit: Int = 300): BalancedCatalogResult =
@@ -680,7 +784,8 @@ class SupabaseCatalogRepository {
                 seasons = mergedEpisodes.map { it.saison }.distinct().sorted(),
                 episodes = mergedEpisodes,
                 episodesCached = prev.episodesCached || next.episodesCached,
-                cachedEpisodesCount = maxOf(prev.cachedEpisodesCount, maxOf(next.cachedEpisodesCount, mergedEpisodes.size))
+                cachedEpisodesCount = maxOf(prev.cachedEpisodesCount, maxOf(next.cachedEpisodesCount, mergedEpisodes.size)),
+                aliases = (prev.aliases + next.aliases).distinct()
             )
         }
         return byId.values.toList()
@@ -749,6 +854,7 @@ class SupabaseCatalogRepository {
             val bestBackdrop = normalizeImageUrl(bestBackdropRaw.ifBlank { bestPosterRaw }, isBackdrop = true)
             val bestSynopsis = seriesRows.firstNotNullOfOrNull { it.synopsis?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
             val bestOriginalTitle = seriesRows.firstNotNullOfOrNull { it.originalTitle?.trim()?.takeIf(String::isNotEmpty) }
+            val bestAliases = seriesRows.flatMap { it.aliases.orEmpty() }.map { it.trim() }.filter { it.length >= 2 }.distinct()
             val bestTmdbId = seriesRows.firstNotNullOfOrNull { it.tmdbId?.takeIf { id -> id > 0 } }
             val explicitYear = seriesRows.firstNotNullOfOrNull { it.releaseYear?.takeIf { y -> y > 1900 } }
             val bestYear = explicitYear ?: currentYear
@@ -843,7 +949,8 @@ class SupabaseCatalogRepository {
                 tmdbId = bestTmdbId,
                 seasons = groupedEpisodes.map { it.saison }.distinct().sorted(),
                 episodes = groupedEpisodes,
-                hasExplicitYear = explicitYear != null
+                hasExplicitYear = explicitYear != null,
+                aliases = bestAliases
             )
         }
     }

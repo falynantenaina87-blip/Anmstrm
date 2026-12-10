@@ -143,16 +143,29 @@ object SearchAliasResolver {
     }
 
     fun recordLearnedAlias(context: Context, workId: String, alias: String) {
-        val clean = alias.trim()
-        if (workId.isBlank() || clean.length < 2) return
+        recordLearnedAliases(context, workId, listOf(alias))
+    }
+
+    fun recordLearnedAliases(context: Context, workId: String, aliases: Collection<String>) {
+        if (workId.isBlank() || aliases.isEmpty()) return
         ensureLoaded(context)
-        val normNew = normalizeKey(clean)
-        if (normNew.isBlank()) return
 
-        val existing = memAliasesByWorkId[workId].orEmpty()
-        if (existing.any { normalizeKey(it) == normNew }) return
+        val current = memAliasesByWorkId[workId].orEmpty().toMutableList()
+        val existingNorms = current.mapTo(HashSet()) { normalizeKey(it) }
+        var changed = false
 
-        val updated = (existing + clean).toList().takeLast(12).toSet()
+        for (raw in aliases) {
+            val clean = raw.trim()
+            if (clean.length < 2) continue
+            val norm = normalizeKey(clean)
+            if (norm.isBlank() || existingNorms.contains(norm)) continue
+            current.add(clean)
+            existingNorms.add(norm)
+            changed = true
+        }
+
+        if (!changed) return
+        val updated = current.takeLast(20).toSet()
         memAliasesByWorkId[workId] = updated
         runCatching {
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

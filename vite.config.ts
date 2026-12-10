@@ -11,7 +11,7 @@ export default defineConfig(() => {
 
   return {
     define: {
-      __APP_VERSION__: JSON.stringify(pkgJson.version ?? '1.4.4'),
+      __APP_VERSION__: JSON.stringify(pkgJson.version ?? '1.4.6'),
     },
     plugins: [
       react(),

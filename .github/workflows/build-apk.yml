@@ -39,7 +39,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
-          key: animstream-ci-keystore-${{ github.repository_id }}
+          key: animstream-ci-keystore-${{ github.repository_id }}-${{ github.run_id }}
+          restore-keys: |
+            animstream-ci-keystore-${{ github.repository_id }}-
 
       - name: Prepare local.properties from GitHub Secrets
         env:
@@ -71,7 +73,19 @@ jobs:
             export ANDROID_KEYSTORE_PATH="app/release.keystore"
             echo "Signing Release APK with configured ANDROID_KEYSTORE_BASE64."
           else
-            echo "Release keystore secrets not fully configured; signing Release APK with cached CI keystore."
+            mkdir -p ~/.android
+            if [ ! -f ~/.android/debug.keystore ]; then
+              keytool -genkeypair -v \
+                -keystore ~/.android/debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            echo "Release keystore secrets not configured; signing Release APK with persistent CI keystore."
           fi
 
           if [ -f ./gradlew ]; then
@@ -79,6 +93,11 @@ jobs:
             ./gradlew assembleRelease --stacktrace
           else
             gradle assembleRelease --stacktrace
+          fi
+
+          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          if [ -x "$APKSIGNER" ] && [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk || true
           fi
 
       - name: Upload Release APK Artifact

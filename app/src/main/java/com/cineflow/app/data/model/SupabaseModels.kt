@@ -147,6 +147,7 @@ data class FilmRowDto(
     @SerialName("titre_serie") @JsonNames("series_title", "nom_serie", "anime_title") val titreSerie: String? = null,
     @SerialName("titre") @JsonNames("title", "nom", "episode_title") val titre: String? = null,
     @SerialName("original_title") @JsonNames("titre_original") val originalTitle: String? = null,
+    @Serializable(with = FlexibleStringListSerializer::class) val aliases: List<String>? = null,
     @Serializable(with = FlexibleIntSerializer::class) val saison: Int? = null,
     @Serializable(with = FlexibleIntSerializer::class) val episode: Int? = null,
     @SerialName("code_episode") val codeEpisode: String? = null,
@@ -325,7 +326,8 @@ data class GroupedWork(
     val episodes: List<GroupedEpisode>,
     val hasExplicitYear: Boolean = false,
     val episodesCached: Boolean = false,
-    val cachedEpisodesCount: Int = 0
+    val cachedEpisodesCount: Int = 0,
+    val aliases: List<String> = emptyList()
 ) {
     fun toCachedEntity(): com.cineflow.app.data.local.CachedWorkEntity {
         val totalEps = maxOf(episodes.size, cachedEpisodesCount)

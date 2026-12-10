@@ -17,6 +17,7 @@ export interface RawFilmRow {
   titre_serie?: string | null;
   titre?: string | null;
   original_title?: string | null;
+  aliases?: string[] | string | null;
   saison?: number | string | null;
   episode?: number | string | null;
   code_episode?: string | null;
