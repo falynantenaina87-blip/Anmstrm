@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 
@@ -871,9 +872,50 @@ async function runRobotPool<T, R>(
   return results;
 }
 
+// Simple in-memory rate limit for admin verification attempts
+const adminVerifyAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function timingSafeMatch(input: string, expected: string): boolean {
+  const a = Buffer.from(input, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) {
+    // Perform dummy comparison to keep timing consistent
+    crypto.timingSafeEqual(a, a);
+    return false;
+  }
+  return crypto.timingSafeEqual(a, b);
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '512kb' }));
+
+  app.post('/api/admin/verify', (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    const now = Date.now();
+    const record = adminVerifyAttempts.get(clientIp);
+    if (record && record.resetAt > now && record.count >= 10) {
+      return res.status(429).json({
+        ok: false,
+        error: 'Trop de tentatives. Patientez quelques instants.'
+      });
+    }
+
+    const rawCode = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    const expectedCode = (process.env.ADMIN_ACCESS_CODE || '').trim() || '0000';
+
+    if (!rawCode || !timingSafeMatch(rawCode, expectedCode)) {
+      const nextCount = record && record.resetAt > now ? record.count + 1 : 1;
+      adminVerifyAttempts.set(clientIp, {
+        count: nextCount,
+        resetAt: record && record.resetAt > now ? record.resetAt : now + 60_000
+      });
+      return res.status(401).json({ ok: false, error: 'Code d’accès incorrect.' });
+    }
+
+    adminVerifyAttempts.delete(clientIp);
+    return res.json({ ok: true });
+  });
 
   // Multi-Robot Concurrent Iframe & Stream Detector (up to 12 robots, Cloudflare cookie jar + Ad filter)
   app.post('/api/detect-streams', async (req, res) => {

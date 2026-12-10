@@ -1,0 +1,232 @@
+{
+  "entities": {
+    "Comment": {
+      "title": "Comment",
+      "description": "Public anime comment posted by a visitor with a local unique visitorId, with optional admin reply.",
+      "type": "object",
+      "properties": {
+        "workId": {
+          "type": "string",
+          "description": "Anime work identifier from catalog.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workTitle": {
+          "type": "string",
+          "description": "Display title of the anime.",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "visitorId": {
+          "type": "string",
+          "description": "Unique persistent visitor identifier independent of Supabase.",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorLabel": {
+          "type": "string",
+          "description": "Public display badge derived from the visitor identifier.",
+          "minLength": 3,
+          "maxLength": 40
+        },
+        "content": {
+          "type": "string",
+          "description": "Comment body text.",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "adminReply": {
+          "type": "string",
+          "description": "Official administrator reply text.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "adminRepliedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the administrator reply, or null."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the comment was created."
+        }
+      },
+      "required": [
+        "workId",
+        "workTitle",
+        "visitorId",
+        "visitorLabel",
+        "content",
+        "adminReply",
+        "adminRepliedAt",
+        "createdAt"
+      ]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Availability or playback error report submitted by a visitor for an anime or episode.",
+      "type": "object",
+      "properties": {
+        "workId": {
+          "type": "string",
+          "description": "Anime work identifier from catalog.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workTitle": {
+          "type": "string",
+          "description": "Display title of the anime.",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "episodeLabel": {
+          "type": "string",
+          "description": "Optional episode context label.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "visitorId": {
+          "type": "string",
+          "description": "Unique persistent visitor identifier of the reporter.",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorLabel": {
+          "type": "string",
+          "description": "Public display badge of the reporter.",
+          "minLength": 3,
+          "maxLength": 40
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["indisponible", "lecture", "langue", "autre"],
+          "description": "Category of the reported issue."
+        },
+        "details": {
+          "type": "string",
+          "description": "Additional details provided by the visitor.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "resolved"],
+          "description": "Resolution status of the report."
+        },
+        "adminNote": {
+          "type": "string",
+          "description": "Optional administrator note upon resolution.",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the report was submitted."
+        },
+        "resolvedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the report was resolved, or null."
+        }
+      },
+      "required": [
+        "workId",
+        "workTitle",
+        "episodeLabel",
+        "visitorId",
+        "visitorLabel",
+        "reason",
+        "details",
+        "status",
+        "adminNote",
+        "createdAt",
+        "resolvedAt"
+      ]
+    },
+    "VisitorNotification": {
+      "title": "VisitorNotification",
+      "description": "Notification sent to a specific visitor when their report is resolved by an administrator.",
+      "type": "object",
+      "properties": {
+        "visitorId": {
+          "type": "string",
+          "description": "Target visitor identifier.",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reportId": {
+          "type": "string",
+          "description": "Identifier of the resolved report.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workId": {
+          "type": "string",
+          "description": "Anime work identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workTitle": {
+          "type": "string",
+          "description": "Anime display title.",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "episodeLabel": {
+          "type": "string",
+          "description": "Optional episode label.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "message": {
+          "type": "string",
+          "description": "Notification message shown to the visitor.",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "read": {
+          "type": "boolean",
+          "description": "Whether the visitor has read the notification."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the notification was created."
+        }
+      },
+      "required": [
+        "visitorId",
+        "reportId",
+        "workId",
+        "workTitle",
+        "episodeLabel",
+        "message",
+        "read",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/Comment" },
+      "description": "Public anime comments and administrator replies."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "Anime unavailability and playback error reports managed in the admin section."
+    },
+    "/visitors/{visitorId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/VisitorNotification" },
+      "description": "Per-visitor notifications created when an admin resolves a report."
+    }
+  }
+}

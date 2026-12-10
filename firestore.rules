@@ -1,0 +1,308 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidVisitorId(id) {
+      return id is string && id.size() >= 16 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'julianomail08@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidCommentCreate(data) {
+      return data.keys().hasAll([
+          'workId',
+          'workTitle',
+          'visitorId',
+          'visitorLabel',
+          'content',
+          'adminReply',
+          'adminRepliedAt',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'workId',
+          'workTitle',
+          'visitorId',
+          'visitorLabel',
+          'content',
+          'adminReply',
+          'adminRepliedAt',
+          'createdAt'
+        ]) &&
+        isValidId(data.workId) &&
+        data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
+        isValidVisitorId(data.visitorId) &&
+        data.visitorLabel is string && data.visitorLabel.size() >= 3 && data.visitorLabel.size() <= 40 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 1000 &&
+        data.adminReply is string && data.adminReply.size() == 0 &&
+        data.adminRepliedAt == null &&
+        data.createdAt == request.time;
+    }
+
+    function isValidCommentAdminUpdate(data) {
+      return data.keys().hasAll([
+          'workId',
+          'workTitle',
+          'visitorId',
+          'visitorLabel',
+          'content',
+          'adminReply',
+          'adminRepliedAt',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'workId',
+          'workTitle',
+          'visitorId',
+          'visitorLabel',
+          'content',
+          'adminReply',
+          'adminRepliedAt',
+          'createdAt'
+        ]) &&
+        isValidId(data.workId) &&
+        data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
+        isValidVisitorId(data.visitorId) &&
+        data.visitorLabel is string && data.visitorLabel.size() >= 3 && data.visitorLabel.size() <= 40 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 1000 &&
+        data.adminReply is string && data.adminReply.size() >= 1 && data.adminReply.size() <= 1000 &&
+        data.adminRepliedAt == request.time &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReportCreate(data) {
+      return data.keys().hasAll([
+          'workId',
+          'workTitle',
+          'episodeLabel',
+          'visitorId',
+          'visitorLabel',
+          'reason',
+          'details',
+          'status',
+          'adminNote',
+          'createdAt',
+          'resolvedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'workId',
+          'workTitle',
+          'episodeLabel',
+          'visitorId',
+          'visitorLabel',
+          'reason',
+          'details',
+          'status',
+          'adminNote',
+          'createdAt',
+          'resolvedAt'
+        ]) &&
+        isValidId(data.workId) &&
+        data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
+        data.episodeLabel is string && data.episodeLabel.size() <= 120 &&
+        isValidVisitorId(data.visitorId) &&
+        data.visitorLabel is string && data.visitorLabel.size() >= 3 && data.visitorLabel.size() <= 40 &&
+        data.reason in ['indisponible', 'lecture', 'langue', 'autre'] &&
+        data.details is string && data.details.size() <= 1000 &&
+        data.status == 'open' &&
+        data.adminNote is string && data.adminNote.size() == 0 &&
+        data.createdAt == request.time &&
+        data.resolvedAt == null;
+    }
+
+    function isValidReportResolve(data) {
+      return data.keys().hasAll([
+          'workId',
+          'workTitle',
+          'episodeLabel',
+          'visitorId',
+          'visitorLabel',
+          'reason',
+          'details',
+          'status',
+          'adminNote',
+          'createdAt',
+          'resolvedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'workId',
+          'workTitle',
+          'episodeLabel',
+          'visitorId',
+          'visitorLabel',
+          'reason',
+          'details',
+          'status',
+          'adminNote',
+          'createdAt',
+          'resolvedAt'
+        ]) &&
+        isValidId(data.workId) &&
+        data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
+        data.episodeLabel is string && data.episodeLabel.size() <= 120 &&
+        isValidVisitorId(data.visitorId) &&
+        data.visitorLabel is string && data.visitorLabel.size() >= 3 && data.visitorLabel.size() <= 40 &&
+        data.reason in ['indisponible', 'lecture', 'langue', 'autre'] &&
+        data.details is string && data.details.size() <= 1000 &&
+        data.status == 'resolved' &&
+        data.adminNote is string && data.adminNote.size() <= 500 &&
+        data.createdAt is timestamp &&
+        data.resolvedAt == request.time;
+    }
+
+    function isValidNotificationCreate(data, pathVisitorId) {
+      return data.keys().hasAll([
+          'visitorId',
+          'reportId',
+          'workId',
+          'workTitle',
+          'episodeLabel',
+          'message',
+          'read',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'visitorId',
+          'reportId',
+          'workId',
+          'workTitle',
+          'episodeLabel',
+          'message',
+          'read',
+          'createdAt'
+        ]) &&
+        data.visitorId == pathVisitorId &&
+        isValidVisitorId(data.visitorId) &&
+        isValidId(data.reportId) &&
+        isValidId(data.workId) &&
+        data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
+        data.episodeLabel is string && data.episodeLabel.size() <= 120 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
+        data.read == false &&
+        data.createdAt == request.time;
+    }
+
+    function isValidNotificationReadUpdate(data, pathVisitorId) {
+      return data.keys().hasAll([
+          'visitorId',
+          'reportId',
+          'workId',
+          'workTitle',
+          'episodeLabel',
+          'message',
+          'read',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'visitorId',
+          'reportId',
+          'workId',
+          'workTitle',
+          'episodeLabel',
+          'message',
+          'read',
+          'createdAt'
+        ]) &&
+        data.visitorId == pathVisitorId &&
+        isValidVisitorId(data.visitorId) &&
+        isValidId(data.reportId) &&
+        isValidId(data.workId) &&
+        data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
+        data.episodeLabel is string && data.episodeLabel.size() <= 120 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
+        data.read == true &&
+        data.createdAt is timestamp;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && request.auth.uid == adminUid;
+      allow list, create, update, delete: if false;
+    }
+
+    match /comments/{commentId} {
+      allow get: if isValidId(commentId);
+      allow list: if resource.data.workId is string && resource.data.workId.size() >= 1 && resource.data.workId.size() <= 128;
+      allow create: if isValidId(commentId) && isValidCommentCreate(incoming());
+      allow update: if isValidId(commentId) &&
+        isAdmin() &&
+        isValidCommentAdminUpdate(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['adminReply', 'adminRepliedAt']) &&
+        incoming().workId == existing().workId &&
+        incoming().workTitle == existing().workTitle &&
+        incoming().visitorId == existing().visitorId &&
+        incoming().visitorLabel == existing().visitorLabel &&
+        incoming().content == existing().content &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(commentId) && isAdmin();
+    }
+
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isAdmin();
+      allow list: if isAdmin() && resource.data.status in ['open', 'resolved'];
+      allow create: if isValidId(reportId) && isValidReportCreate(incoming());
+      allow update: if isValidId(reportId) &&
+        isAdmin() &&
+        existing().status == 'open' &&
+        isValidReportResolve(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'resolvedAt']) &&
+        incoming().workId == existing().workId &&
+        incoming().workTitle == existing().workTitle &&
+        incoming().episodeLabel == existing().episodeLabel &&
+        incoming().visitorId == existing().visitorId &&
+        incoming().visitorLabel == existing().visitorLabel &&
+        incoming().reason == existing().reason &&
+        incoming().details == existing().details &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    match /visitors/{visitorId}/notifications/{notificationId} {
+      allow get: if isValidVisitorId(visitorId) && isValidId(notificationId) && resource.data.visitorId == visitorId;
+      allow list: if isValidVisitorId(visitorId) && resource.data.visitorId == visitorId;
+      allow create: if isValidVisitorId(visitorId) &&
+        isValidId(notificationId) &&
+        isAdmin() &&
+        isValidNotificationCreate(incoming(), visitorId) &&
+        getAfter(/databases/$(database)/documents/reports/$(incoming().reportId)).data.status == 'resolved';
+      allow update: if isValidVisitorId(visitorId) &&
+        isValidId(notificationId) &&
+        existing().read == false &&
+        isValidNotificationReadUpdate(incoming(), visitorId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['read']) &&
+        incoming().visitorId == existing().visitorId &&
+        incoming().reportId == existing().reportId &&
+        incoming().workId == existing().workId &&
+        incoming().workTitle == existing().workTitle &&
+        incoming().episodeLabel == existing().episodeLabel &&
+        incoming().message == existing().message &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidVisitorId(visitorId) && isValidId(notificationId) && (resource.data.visitorId == visitorId || isAdmin());
+    }
+  }
+}

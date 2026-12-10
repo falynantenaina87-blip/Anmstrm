@@ -53,7 +53,20 @@ import { HomeCatalog } from './components/HomeCatalog';
 import { DetailModal } from './components/DetailModal';
 import { PlayerModal } from './components/PlayerModal';
 import { DownloadsView } from './components/DownloadsView';
+import { AdminAccessModal } from './components/AdminAccessModal';
+import { AdminView } from './components/AdminView';
+import { getVisitorIdentity } from './utils/visitorIdentity';
+import {
+  deleteVisitorNotification,
+  markVisitorNotificationRead,
+  subscribeToVisitorNotifications,
+  VisitorNotification
+} from './services/communityService';
 import { CheckCircle2 } from 'lucide-react';
+
+const ADMIN_REQUIRED_CLICKS = 21;
+const ADMIN_IDLE_WAIT_MS = 5000;
+const ADMIN_STALE_RESET_MS = 15000;
 
 const PROGRESS_STORAGE_KEY = 'cineflow_playback_progress';
 const DOWNLOADS_STORAGE_KEY = 'cineflow_downloads';
@@ -120,16 +133,121 @@ export default function App() {
   });
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [showAdminModal, setShowAdminModal] = useState(false);
+  const [isAdminOpen, setIsAdminOpen] = useState(false);
+  const [visitorIdentity] = useState(() => getVisitorIdentity());
+  const [notifications, setNotifications] = useState<VisitorNotification[]>([]);
+  const knownNotifIdsRef = useRef<Set<string>>(new Set());
+  const initialNotifLoadRef = useRef(true);
+
   const activeControllersRef = useRef<Map<string, AbortController>>(new Map());
   const preDetectControllersRef = useRef<Map<string, AbortController>>(new Map());
   const selectedWorkIdRef = useRef<string | null>(null);
 
-  const showToast = (msg: string) => {
+  const versionButtonRef = useRef<HTMLButtonElement | null>(null);
+  const adminClickCountRef = useRef(0);
+  const adminWaitTimerRef = useRef<number | null>(null);
+  const adminStaleTimerRef = useRef<number | null>(null);
+
+  const resetAdminSequence = useCallback(() => {
+    adminClickCountRef.current = 0;
+    if (adminWaitTimerRef.current !== null) {
+      window.clearTimeout(adminWaitTimerRef.current);
+      adminWaitTimerRef.current = null;
+    }
+    if (adminStaleTimerRef.current !== null) {
+      window.clearTimeout(adminStaleTimerRef.current);
+      adminStaleTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    const handleGlobalPointerDown = (event: PointerEvent) => {
+      if (adminClickCountRef.current === 0) return;
+      const target = event.target as Node | null;
+      if (target && versionButtonRef.current?.contains(target)) {
+        return;
+      }
+      resetAdminSequence();
+    };
+
+    window.addEventListener('pointerdown', handleGlobalPointerDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', handleGlobalPointerDown, true);
+      resetAdminSequence();
+    };
+  }, [resetAdminSequence]);
+
+  const handleVersionClick = useCallback(() => {
+    if (showAdminModal || isAdminOpen) return;
+
+    if (adminWaitTimerRef.current !== null) {
+      window.clearTimeout(adminWaitTimerRef.current);
+      adminWaitTimerRef.current = null;
+    }
+    if (adminStaleTimerRef.current !== null) {
+      window.clearTimeout(adminStaleTimerRef.current);
+      adminStaleTimerRef.current = null;
+    }
+
+    const nextCount = adminClickCountRef.current + 1;
+    if (nextCount > ADMIN_REQUIRED_CLICKS) {
+      resetAdminSequence();
+      return;
+    }
+
+    adminClickCountRef.current = nextCount;
+
+    if (nextCount === ADMIN_REQUIRED_CLICKS) {
+      adminWaitTimerRef.current = window.setTimeout(() => {
+        resetAdminSequence();
+        setShowAdminModal(true);
+      }, ADMIN_IDLE_WAIT_MS);
+    } else {
+      adminStaleTimerRef.current = window.setTimeout(() => {
+        resetAdminSequence();
+      }, ADMIN_STALE_RESET_MS);
+    }
+  }, [isAdminOpen, resetAdminSequence, showAdminModal]);
+
+  const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     setTimeout(() => {
       setToastMessage(null);
     }, 3500);
-  };
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = subscribeToVisitorNotifications(
+      visitorIdentity.visitorId,
+      items => {
+        setNotifications(items);
+        if (initialNotifLoadRef.current) {
+          initialNotifLoadRef.current = false;
+          for (const item of items) {
+            knownNotifIdsRef.current.add(item.id);
+          }
+          const unreadOnMount = items.find(i => !i.read);
+          if (unreadOnMount) {
+            showToast(unreadOnMount.message);
+          }
+          return;
+        }
+        for (const item of items) {
+          if (!knownNotifIdsRef.current.has(item.id)) {
+            knownNotifIdsRef.current.add(item.id);
+            if (!item.read) {
+              showToast(item.message);
+            }
+          }
+        }
+      },
+      () => {
+        // Ignorer silencieusement si hors-ligne
+      }
+    );
+    return unsubscribe;
+  }, [visitorIdentity.visitorId, showToast]);
 
   useEffect(() => {
     try {
@@ -1188,14 +1306,30 @@ export default function App() {
 
       <Navbar
         activeSection={activeSection}
-        setActiveSection={setActiveSection}
+        setActiveSection={section => {
+          setIsAdminOpen(false);
+          setActiveSection(section);
+        }}
         searchQuery={searchQuery}
-        setSearchQuery={setSearchQuery}
+        setSearchQuery={q => {
+          setIsAdminOpen(false);
+          setSearchQuery(q);
+        }}
         downloadsCount={downloads.length}
+        visitorLabel={visitorIdentity.visitorLabel}
+        notifications={notifications}
+        onMarkNotificationRead={id => {
+          void markVisitorNotificationRead(visitorIdentity.visitorId, id).catch(() => undefined);
+        }}
+        onDeleteNotification={id => {
+          void deleteVisitorNotification(visitorIdentity.visitorId, id).catch(() => undefined);
+        }}
       />
 
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 lg:px-8 py-8">
-        {activeSection !== 'downloads' ? (
+        {isAdminOpen ? (
+          <AdminView onExit={() => setIsAdminOpen(false)} onNotify={showToast} />
+        ) : activeSection !== 'downloads' ? (
           <HomeCatalog
             works={groupedWorks}
             popularWorks={popularWorks}
@@ -1223,9 +1357,14 @@ export default function App() {
       </main>
 
       <footer className="w-full border-t border-white/[0.06] py-4 px-4 lg:px-8 text-center">
-        <span className="text-xs font-medium text-zinc-500 tracking-wide">
+        <button
+          ref={versionButtonRef}
+          type="button"
+          onClick={handleVersionClick}
+          className="text-xs font-medium text-zinc-500 tracking-wide select-none bg-transparent border-0 p-0 cursor-default focus:outline-none"
+        >
           v{__APP_VERSION__}
-        </span>
+        </button>
       </footer>
 
       {selectedWork && !activeEpisodeContext && (
@@ -1244,6 +1383,7 @@ export default function App() {
           onDownloadSeasonBatch={handleDownloadSeasonBatch}
           downloadedKeys={downloadedCompletedKeys}
           downloadedLanguageMap={downloadedLanguageMap}
+          onNotify={showToast}
         />
       )}
 
@@ -1285,8 +1425,19 @@ export default function App() {
           onHydrateEpisodeLecteurs={ensureEpisodeLecteurs}
           startPlayingImmediately={activeEpisodeContext.startPlaying}
           offlineIsHls={activeEpisodeContext.offlineIsHls}
+          onNotify={showToast}
         />
       )}
+
+      <AdminAccessModal
+        isOpen={showAdminModal}
+        onClose={() => setShowAdminModal(false)}
+        onSuccess={() => {
+          setShowAdminModal(false);
+          setIsAdminOpen(true);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
 
       {toastMessage && (
         <div

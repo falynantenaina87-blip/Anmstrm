@@ -39,9 +39,11 @@ import {
   Gauge,
   SlidersHorizontal,
   RotateCcw,
-  Smartphone
+  Smartphone,
+  Flag
 } from 'lucide-react';
 import Hls from 'hls.js';
+import { ReportModal } from './ReportModal';
 
 interface PlayerModalProps {
   work: GroupedWork;
@@ -71,6 +73,7 @@ interface PlayerModalProps {
   onHydrateEpisodeLecteurs?: (workId: string, episode: GroupedEpisode) => Promise<GroupedEpisode>;
   startPlayingImmediately?: boolean;
   offlineIsHls?: boolean;
+  onNotify?: (msg: string) => void;
 }
 
 const SPEED_OPTIONS = [0.5, 1, 1.25, 1.5, 2] as const;
@@ -92,7 +95,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   downloadedLanguageMap,
   onHydrateEpisodeLecteurs,
   startPlayingImmediately = false,
-  offlineIsHls = false
+  offlineIsHls = false,
+  onNotify
 }) => {
   const [selectedLang, setSelectedLang] = useState<LanguageCode | null>(null);
   const [isPlaying, setIsPlaying] = useState(startPlayingImmediately);
@@ -109,6 +113,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const [resumeBannerPos, setResumeBannerPos] = useState<number | null>(null);
   const [pendingDownloadLecteur, setPendingDownloadLecteur] = useState<MergedLecteur | null>(null);
   const [showBatchQualityModal, setShowBatchQualityModal] = useState(false);
+  const [showReportModal, setShowReportModal] = useState(false);
   const [episodeDetectedQualities, setEpisodeDetectedQualities] = useState<{
     status: 'detecting' | 'ready' | 'unavailable';
     qualities: DownloadQuality[];
@@ -465,14 +470,27 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fermer le lecteur"
-            className="w-10 h-10 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white flex items-center justify-center transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowReportModal(true)}
+              aria-label="Signaler un problème sur cet épisode"
+              title="Signaler un problème"
+              className="px-3 h-10 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Flag className="w-3.5 h-3.5 text-rose-400" />
+              <span className="hidden sm:inline">Signaler</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fermer le lecteur"
+              className="w-10 h-10 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Either Server Selection View OR Unified Video Player */}
@@ -874,6 +892,18 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           onConfirm={(chosenEpisodes, langFilter, quality) => {
             setShowBatchQualityModal(false);
             onDownloadSeasonBatch(work, episode.saison, chosenEpisodes, langFilter, quality);
+          }}
+        />
+      )}
+      {showReportModal && (
+        <ReportModal
+          workId={work.id}
+          workTitle={work.titre_serie}
+          episodeLabel={`S${episode.saison} Ép. ${episode.episode}`}
+          onClose={() => setShowReportModal(false)}
+          onSubmitted={() => {
+            setShowReportModal(false);
+            onNotify?.('Signalement envoyé. Vous recevrez une notification dès qu’il sera réglé.');
           }}
         />
       )}

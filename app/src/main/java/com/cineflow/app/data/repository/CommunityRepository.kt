@@ -1,0 +1,468 @@
+package com.cineflow.app.data.repository
+
+import android.app.Activity
+import android.content.Context
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.cineflow.app.BuildConfig
+import com.cineflow.app.data.FirebaseCommunityClient
+import com.cineflow.app.data.local.VisitorIdentityManager
+import com.google.android.gms.tasks.Task
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.util.UUID
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+enum class ReportReason(val wireValue: String, val label: String) {
+    INDISPONIBLE("indisponible", "Animé ou épisode indisponible"),
+    LECTURE("lecture", "Erreur de lecture / lecteur cassé"),
+    LANGUE("langue", "Problème de langue (VF / VOSTFR)"),
+    AUTRE("autre", "Autre problème");
+
+    companion object {
+        fun fromWire(raw: String?): ReportReason =
+            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: AUTRE
+    }
+}
+
+data class AnimeComment(
+    val id: String,
+    val workId: String,
+    val workTitle: String,
+    val visitorId: String,
+    val visitorLabel: String,
+    val content: String,
+    val adminReply: String,
+    val adminRepliedAt: Long?,
+    val createdAt: Long
+)
+
+data class AnimeReport(
+    val id: String,
+    val workId: String,
+    val workTitle: String,
+    val episodeLabel: String,
+    val visitorId: String,
+    val visitorLabel: String,
+    val reason: ReportReason,
+    val details: String,
+    val status: String,
+    val adminNote: String,
+    val createdAt: Long,
+    val resolvedAt: Long?
+)
+
+data class VisitorNotification(
+    val id: String,
+    val visitorId: String,
+    val reportId: String,
+    val workId: String,
+    val workTitle: String,
+    val episodeLabel: String,
+    val message: String,
+    val read: Boolean,
+    val createdAt: Long
+)
+
+private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
+    addOnSuccessListener { result ->
+        if (cont.isActive) cont.resume(result)
+    }
+    addOnFailureListener { error ->
+        if (cont.isActive) cont.resumeWithException(error)
+    }
+}
+
+object CommunityRepository {
+
+    fun sanitizeId(raw: String, maxLen: Int = 128): String {
+        val cleaned = raw.trim().replace(Regex("[^a-zA-Z0-9_-]"), "-").take(maxLen)
+        return cleaned.ifBlank { "unknown" }
+    }
+
+    private fun makeDocId(prefix: String): String {
+        val core = UUID.randomUUID().toString().replace("-", "").take(20)
+        return "${prefix}_$core"
+    }
+
+    private fun DocumentSnapshot.getMillis(field: String, fallback: Long = System.currentTimeMillis()): Long {
+        val raw = get(field)
+        return when (raw) {
+            is Timestamp -> raw.toDate().time
+            is Number -> raw.toLong()
+            else -> fallback
+        }
+    }
+
+    private fun DocumentSnapshot.getNullableMillis(field: String): Long? {
+        val raw = get(field) ?: return null
+        return when (raw) {
+            is Timestamp -> raw.toDate().time
+            is Number -> raw.toLong()
+            else -> null
+        }
+    }
+
+    suspend fun fetchCommentsForWork(context: Context, workId: String): List<AnimeComment> =
+        withContext(Dispatchers.IO) {
+            val db = FirebaseCommunityClient.getFirestore(context)
+                ?: return@withContext emptyList()
+            val safeWorkId = sanitizeId(workId)
+            val snap = db.collection("comments")
+                .whereEqualTo("workId", safeWorkId)
+                .limit(50)
+                .get()
+                .awaitResult()
+
+            snap.documents.map { doc ->
+                AnimeComment(
+                    id = doc.id,
+                    workId = doc.getString("workId") ?: safeWorkId,
+                    workTitle = doc.getString("workTitle").orEmpty(),
+                    visitorId = doc.getString("visitorId").orEmpty(),
+                    visitorLabel = doc.getString("visitorLabel") ?: "Visiteur",
+                    content = doc.getString("content").orEmpty(),
+                    adminReply = doc.getString("adminReply").orEmpty(),
+                    adminRepliedAt = doc.getNullableMillis("adminRepliedAt"),
+                    createdAt = doc.getMillis("createdAt")
+                )
+            }.sortedByDescending { it.createdAt }
+        }
+
+    suspend fun createComment(
+        context: Context,
+        workId: String,
+        workTitle: String,
+        content: String
+    ): AnimeComment = withContext(Dispatchers.IO) {
+        val db = FirebaseCommunityClient.getFirestore(context)
+            ?: throw IllegalStateException("Service communautaire indisponible.")
+        val identity = VisitorIdentityManager.getOrCreateIdentity(context)
+        val commentId = makeDocId("c")
+        val safeWorkId = sanitizeId(workId)
+        val safeTitle = workTitle.trim().take(180).ifBlank { "Animé" }
+        val safeContent = content.trim().take(1000)
+        require(safeContent.isNotEmpty()) { "Le commentaire ne peut pas être vide." }
+
+        val payload = hashMapOf<String, Any?>(
+            "workId" to safeWorkId,
+            "workTitle" to safeTitle,
+            "visitorId" to identity.visitorId,
+            "visitorLabel" to identity.visitorLabel,
+            "content" to safeContent,
+            "adminReply" to "",
+            "adminRepliedAt" to null,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("comments").document(commentId).set(payload).awaitResult()
+
+        AnimeComment(
+            id = commentId,
+            workId = safeWorkId,
+            workTitle = safeTitle,
+            visitorId = identity.visitorId,
+            visitorLabel = identity.visitorLabel,
+            content = safeContent,
+            adminReply = "",
+            adminRepliedAt = null,
+            createdAt = System.currentTimeMillis()
+        )
+    }
+
+    suspend fun createReport(
+        context: Context,
+        workId: String,
+        workTitle: String,
+        episodeLabel: String,
+        reason: ReportReason,
+        details: String
+    ): AnimeReport = withContext(Dispatchers.IO) {
+        val db = FirebaseCommunityClient.getFirestore(context)
+            ?: throw IllegalStateException("Service de signalement indisponible.")
+        val identity = VisitorIdentityManager.getOrCreateIdentity(context)
+        val reportId = makeDocId("r")
+        val safeWorkId = sanitizeId(workId)
+        val safeTitle = workTitle.trim().take(180).ifBlank { "Animé" }
+        val safeEp = episodeLabel.trim().take(120)
+        val safeDetails = details.trim().take(1000)
+
+        val payload = hashMapOf<String, Any?>(
+            "workId" to safeWorkId,
+            "workTitle" to safeTitle,
+            "episodeLabel" to safeEp,
+            "visitorId" to identity.visitorId,
+            "visitorLabel" to identity.visitorLabel,
+            "reason" to reason.wireValue,
+            "details" to safeDetails,
+            "status" to "open",
+            "adminNote" to "",
+            "createdAt" to FieldValue.serverTimestamp(),
+            "resolvedAt" to null
+        )
+        db.collection("reports").document(reportId).set(payload).awaitResult()
+
+        AnimeReport(
+            id = reportId,
+            workId = safeWorkId,
+            workTitle = safeTitle,
+            episodeLabel = safeEp,
+            visitorId = identity.visitorId,
+            visitorLabel = identity.visitorLabel,
+            reason = reason,
+            details = safeDetails,
+            status = "open",
+            adminNote = "",
+            createdAt = System.currentTimeMillis(),
+            resolvedAt = null
+        )
+    }
+
+    fun observeVisitorNotifications(context: Context, visitorId: String): Flow<List<VisitorNotification>> =
+        callbackFlow {
+            val db = FirebaseCommunityClient.getFirestore(context)
+            if (db == null || visitorId.length < 16) {
+                trySend(emptyList())
+                close()
+                return@callbackFlow
+            }
+
+            val registration = db.collection("visitors")
+                .document(visitorId)
+                .collection("notifications")
+                .whereEqualTo("visitorId", visitorId)
+                .limit(25)
+                .addSnapshotListener { snap, error ->
+                    if (error != null || snap == null) return@addSnapshotListener
+                    val items = snap.documents.map { doc ->
+                        VisitorNotification(
+                            id = doc.id,
+                            visitorId = doc.getString("visitorId") ?: visitorId,
+                            reportId = doc.getString("reportId").orEmpty(),
+                            workId = doc.getString("workId").orEmpty(),
+                            workTitle = doc.getString("workTitle").orEmpty(),
+                            episodeLabel = doc.getString("episodeLabel").orEmpty(),
+                            message = doc.getString("message").orEmpty(),
+                            read = doc.getBoolean("read") ?: false,
+                            createdAt = doc.getMillis("createdAt")
+                        )
+                    }.sortedByDescending { it.createdAt }
+                    trySend(items)
+                }
+
+            awaitClose { registration.remove() }
+        }
+
+    suspend fun markNotificationRead(context: Context, visitorId: String, notificationId: String) =
+        withContext(Dispatchers.IO) {
+            val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext
+            db.collection("visitors")
+                .document(visitorId)
+                .collection("notifications")
+                .document(notificationId)
+                .update("read", true)
+                .awaitResult()
+        }
+
+    suspend fun deleteNotification(context: Context, visitorId: String, notificationId: String) =
+        withContext(Dispatchers.IO) {
+            val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext
+            db.collection("visitors")
+                .document(visitorId)
+                .collection("notifications")
+                .document(notificationId)
+                .delete()
+                .awaitResult()
+        }
+
+    suspend fun fetchAllReportsForAdmin(context: Context): List<AnimeReport> =
+        withContext(Dispatchers.IO) {
+            val db = FirebaseCommunityClient.getFirestore(context)
+                ?: throw IllegalStateException("Firebase non configuré.")
+            val snap = db.collection("reports")
+                .whereIn("status", listOf("open", "resolved"))
+                .limit(100)
+                .get()
+                .awaitResult()
+
+            snap.documents.map { doc ->
+                AnimeReport(
+                    id = doc.id,
+                    workId = doc.getString("workId").orEmpty(),
+                    workTitle = doc.getString("workTitle").orEmpty(),
+                    episodeLabel = doc.getString("episodeLabel").orEmpty(),
+                    visitorId = doc.getString("visitorId").orEmpty(),
+                    visitorLabel = doc.getString("visitorLabel") ?: "Visiteur",
+                    reason = ReportReason.fromWire(doc.getString("reason")),
+                    details = doc.getString("details").orEmpty(),
+                    status = doc.getString("status") ?: "open",
+                    adminNote = doc.getString("adminNote").orEmpty(),
+                    createdAt = doc.getMillis("createdAt"),
+                    resolvedAt = doc.getNullableMillis("resolvedAt")
+                )
+            }.sortedWith(
+                compareBy<AnimeReport> { if (it.status == "open") 0 else 1 }
+                    .thenByDescending { it.createdAt }
+            )
+        }
+
+    suspend fun resolveReportAndNotify(
+        context: Context,
+        report: AnimeReport,
+        adminNote: String
+    ) = withContext(Dispatchers.IO) {
+        val db = FirebaseCommunityClient.getFirestore(context)
+            ?: throw IllegalStateException("Firebase non configuré.")
+        val cleanNote = adminNote.trim().take(500)
+        val epPart = if (report.episodeLabel.isNotBlank()) " (${report.episodeLabel})" else ""
+        val baseMessage = "Votre signalement concernant « ${report.workTitle} »$epPart a été réglé."
+        val fullMessage = (if (cleanNote.isNotEmpty()) "$baseMessage Note : $cleanNote" else baseMessage).take(500)
+        val notifId = sanitizeId("n_${report.id}")
+
+        val batch = db.batch()
+        val reportRef = db.collection("reports").document(report.id)
+        batch.update(
+            reportRef,
+            mapOf(
+                "status" to "resolved",
+                "adminNote" to cleanNote,
+                "resolvedAt" to FieldValue.serverTimestamp()
+            )
+        )
+
+        val notifRef = db.collection("visitors")
+            .document(report.visitorId)
+            .collection("notifications")
+            .document(notifId)
+        batch.set(
+            notifRef,
+            hashMapOf<String, Any?>(
+                "visitorId" to report.visitorId,
+                "reportId" to report.id,
+                "workId" to sanitizeId(report.workId),
+                "workTitle" to report.workTitle.take(180),
+                "episodeLabel" to report.episodeLabel.take(120),
+                "message" to fullMessage,
+                "read" to false,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        )
+
+        batch.commit().awaitResult()
+    }
+
+    suspend fun fetchRecentCommentsForAdmin(context: Context): List<AnimeComment> =
+        withContext(Dispatchers.IO) {
+            val db = FirebaseCommunityClient.getFirestore(context)
+                ?: throw IllegalStateException("Firebase non configuré.")
+            val snap = db.collection("comments")
+                .whereNotEqualTo("workId", "")
+                .limit(100)
+                .get()
+                .awaitResult()
+
+            snap.documents.map { doc ->
+                AnimeComment(
+                    id = doc.id,
+                    workId = doc.getString("workId").orEmpty(),
+                    workTitle = doc.getString("workTitle").orEmpty(),
+                    visitorId = doc.getString("visitorId").orEmpty(),
+                    visitorLabel = doc.getString("visitorLabel") ?: "Visiteur",
+                    content = doc.getString("content").orEmpty(),
+                    adminReply = doc.getString("adminReply").orEmpty(),
+                    adminRepliedAt = doc.getNullableMillis("adminRepliedAt"),
+                    createdAt = doc.getMillis("createdAt")
+                )
+            }.sortedByDescending { it.createdAt }
+        }
+
+    suspend fun replyToCommentAsAdmin(
+        context: Context,
+        commentId: String,
+        adminReply: String
+    ) = withContext(Dispatchers.IO) {
+        val db = FirebaseCommunityClient.getFirestore(context)
+            ?: throw IllegalStateException("Firebase non configuré.")
+        val cleanReply = adminReply.trim().take(1000)
+        require(cleanReply.isNotEmpty()) { "La réponse ne peut pas être vide." }
+
+        db.collection("comments")
+            .document(commentId)
+            .update(
+                mapOf(
+                    "adminReply" to cleanReply,
+                    "adminRepliedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .awaitResult()
+    }
+
+    suspend fun deleteCommentAsAdmin(context: Context, commentId: String) =
+        withContext(Dispatchers.IO) {
+            val db = FirebaseCommunityClient.getFirestore(context)
+                ?: throw IllegalStateException("Firebase non configuré.")
+            db.collection("comments").document(commentId).delete().awaitResult()
+        }
+
+    suspend fun signInAdminWithGoogle(activity: Activity): FirebaseUser {
+        val auth = FirebaseCommunityClient.getAuth(activity)
+            ?: throw IllegalStateException("Firebase Auth non configuré.")
+        val webClientId = BuildConfig.FIREBASE_WEB_CLIENT_ID.trim()
+
+        if (webClientId.isNotBlank()) {
+            val credAttempt = runCatching {
+                val googleIdOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(webClientId)
+                    .setAutoSelectEnabled(false)
+                    .build()
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(googleIdOption)
+                    .build()
+                val result = CredentialManager.create(activity).getCredential(activity, request)
+                val credential = result.credential
+                if (credential is CustomCredential &&
+                    credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                ) {
+                    val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
+                    val firebaseCred = GoogleAuthProvider.getCredential(googleCred.idToken, null)
+                    auth.signInWithCredential(firebaseCred).awaitResult().user
+                } else {
+                    null
+                }
+            }
+
+            val err = credAttempt.exceptionOrNull()
+            if (err is GetCredentialCancellationException) {
+                throw err
+            }
+            val signedInUser = credAttempt.getOrNull()
+            if (signedInUser != null) {
+                return signedInUser
+            }
+        }
+
+        // Repli navigateur OAuth Firebase si Credential Manager n'est pas encore lié au SHA-1
+        val provider = OAuthProvider.newBuilder("google.com").build()
+        val authResult = auth.startActivityForSignInWithProvider(activity, provider).awaitResult()
+        return authResult.user ?: throw IllegalStateException("Connexion Google annulée.")
+    }
+
+    fun signOutAdmin(context: Context) {
+        FirebaseCommunityClient.getAuth(context)?.signOut()
+    }
+}

@@ -28,11 +28,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import android.widget.Toast
+import com.cineflow.app.data.FirebaseCommunityClient
+import com.cineflow.app.data.local.VisitorIdentityManager
 import com.cineflow.app.data.model.DownloadQuality
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.GroupedWork
 import com.cineflow.app.data.model.LangueCode
+import com.cineflow.app.data.repository.AnimeComment
+import com.cineflow.app.data.repository.CommunityRepository
 import com.cineflow.app.extractor.WebViewStreamExtractor
+import com.cineflow.app.ui.components.ReportDialog
+import com.cineflow.app.ui.components.workCommentsSectionItems
 import com.cineflow.app.worker.DetectedQualityInfo
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -49,6 +56,9 @@ fun SeriesDetailScreen(
     onDownloadSeasonBatch: (season: Int, episodes: List<GroupedEpisode>, preferredLanguage: LangueCode, quality: DownloadQuality) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val visitorIdentity = remember { VisitorIdentityManager.getOrCreateIdentity(context) }
+
     var selectedSeason by remember(work.id) {
         mutableIntStateOf(work.seasons.firstOrNull() ?: 1)
     }
@@ -59,6 +69,28 @@ fun SeriesDetailScreen(
     }
     var episodePage by remember(work.id, selectedSeason) { mutableIntStateOf(0) }
     var showBatchSelectionDialog by remember { mutableStateOf(false) }
+    var showReportDialog by remember { mutableStateOf(false) }
+
+    var comments by remember(work.id) { mutableStateOf<List<AnimeComment>>(emptyList()) }
+    var isLoadingComments by remember(work.id) { mutableStateOf(false) }
+    var commentsError by remember(work.id) { mutableStateOf<String?>(null) }
+    var commentDraft by remember(work.id) { mutableStateOf("") }
+    var isPostingComment by remember(work.id) { mutableStateOf(false) }
+
+    LaunchedEffect(work.id) {
+        if (!FirebaseCommunityClient.isConfigured(context)) return@LaunchedEffect
+        isLoadingComments = true
+        commentsError = null
+        runCatching {
+            CommunityRepository.fetchCommentsForWork(context, work.id)
+        }.onSuccess {
+            comments = it
+        }.onFailure { err ->
+            commentsError = err.localizedMessage ?: "Impossible de charger les commentaires."
+        }
+        isLoadingComments = false
+    }
+
     val detectedQualitiesMap = remember(work.id) { mutableStateMapOf<String, List<String>>() }
     val detectedQualityDetailsMap = remember(work.id) { mutableStateMapOf<String, List<DetectedQualityInfo>>() }
     val detectingEpisodeKeys = remember(work.id) { mutableStateMapOf<String, Boolean>() }
@@ -113,6 +145,15 @@ fun SeriesDetailScreen(
                 showBatchSelectionDialog = false
                 onDownloadSeasonBatch(selectedSeason, chosenEpisodes, lang, quality)
             }
+        )
+    }
+
+    if (showReportDialog) {
+        ReportDialog(
+            workId = work.id,
+            workTitle = work.titreSerie,
+            initialEpisodeLabel = if (work.seasons.size > 1) "Saison $selectedSeason" else "",
+            onDismiss = { showReportDialog = false }
         )
     }
 
@@ -180,6 +221,22 @@ fun SeriesDetailScreen(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Retour",
                             tint = Color.White
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { showReportDialog = true },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(16.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xAA08090C))
+                    ) {
+                        Icon(
+                            imageVector = CineFlowIcons.Flag,
+                            contentDescription = "Signaler un problème",
+                            tint = Color(0xFFFBBF24)
                         )
                     }
 
@@ -416,6 +473,44 @@ fun SeriesDetailScreen(
                     onClick = { onSelectEpisode(episode) }
                 )
             }
+
+            workCommentsSectionItems(
+                comments = comments,
+                isLoading = isLoadingComments,
+                error = commentsError,
+                visitorLabel = visitorIdentity.visitorLabel,
+                draftText = commentDraft,
+                isPosting = isPostingComment,
+                onDraftChange = { commentDraft = it },
+                onOpenReport = { showReportDialog = true },
+                onPostComment = {
+                    val trimmed = commentDraft.trim()
+                    if (trimmed.isEmpty() || isPostingComment) return@workCommentsSectionItems
+                    if (!FirebaseCommunityClient.isConfigured(context)) {
+                        commentsError = "Service de commentaires non configuré dans ce build."
+                        return@workCommentsSectionItems
+                    }
+                    scope.launch {
+                        isPostingComment = true
+                        commentsError = null
+                        runCatching {
+                            CommunityRepository.createComment(
+                                context = context,
+                                workId = work.id,
+                                workTitle = work.titreSerie,
+                                content = trimmed
+                            )
+                        }.onSuccess { created ->
+                            comments = listOf(created) + comments
+                            commentDraft = ""
+                            Toast.makeText(context, "Commentaire publié.", Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            commentsError = err.localizedMessage ?: "Échec de publication."
+                        }
+                        isPostingComment = false
+                    }
+                }
+            )
         }
     }
 }

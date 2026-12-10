@@ -2,8 +2,11 @@ package com.cineflow.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -13,6 +16,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -45,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -53,7 +60,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,16 +79,22 @@ import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.local.DownloadStatus
 import com.cineflow.app.data.local.DownloadedEpisodeEntity
 import com.cineflow.app.data.local.PlaybackProgressEntity
+import com.cineflow.app.data.local.VisitorIdentityManager
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.GroupedWork
 import com.cineflow.app.data.model.LangueCode
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
+import com.cineflow.app.data.repository.CommunityRepository
 import com.cineflow.app.data.repository.DiscoverySpotlight
 import com.cineflow.app.data.repository.SupabaseCatalogRepository
+import com.cineflow.app.data.repository.VisitorNotification
 import com.cineflow.app.extractor.WebViewStreamExtractor
 import com.cineflow.app.player.ExoPlayerActivity
+import com.cineflow.app.ui.components.AdminAccessDialog
+import com.cineflow.app.ui.components.NotificationsDialog
 import com.cineflow.app.ui.icons.CineFlowIcons
+import com.cineflow.app.ui.screens.AdminScreen
 import com.cineflow.app.ui.screens.DownloadsScreen
 import com.cineflow.app.ui.screens.SeriesDetailScreen
 import com.cineflow.app.ui.screens.ServerSelectionScreen
@@ -96,6 +114,45 @@ private val CrimsonAccent = Color(0xFFE11D48)
 private val CrimsonBright = Color(0xFFF43F5E)
 private val TextMuted = Color(0xFF94A3B8)
 private val TextSubtle = Color(0xFF64748B)
+private const val REPORT_CHANNEL_ID = "animstream_reports"
+
+private fun ensureReportNotificationChannel(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(REPORT_CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                REPORT_CHANNEL_ID,
+                context.getString(R.string.report_channel_name),
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = context.getString(R.string.report_channel_description)
+            }
+            manager.createNotificationChannel(channel)
+        }
+    }
+}
+
+private fun showLocalReportResolvedNotification(context: Context, notif: VisitorNotification) {
+    ensureReportNotificationChannel(context)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return
+    }
+    val builder = NotificationCompat.Builder(context, REPORT_CHANNEL_ID)
+        .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle("Signalement réglé · ${notif.workTitle}")
+        .setContentText(notif.message)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(notif.message))
+        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        .setAutoCancel(true)
+
+    runCatching {
+        NotificationManagerCompat.from(context).notify(notif.id.hashCode(), builder.build())
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -171,6 +228,15 @@ private fun AnimstreamApp() {
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+
+    val visitorIdentity = remember { VisitorIdentityManager.getOrCreateIdentity(context) }
+    var visitorNotifications by remember { mutableStateOf<List<VisitorNotification>>(emptyList()) }
+    var showNotificationsDialog by remember { mutableStateOf(false) }
+
+    var adminTapCount by remember { mutableIntStateOf(0) }
+    var versionBounds by remember { mutableStateOf<Rect?>(null) }
+    var showAdminAccessDialog by remember { mutableStateOf(false) }
+    var showAdminScreen by remember { mutableStateOf(false) }
 
     var currentPlayingWork by remember { mutableStateOf<GroupedWork?>(null) }
     var currentPlayingEpisode by remember { mutableStateOf<GroupedEpisode?>(null) }
@@ -531,9 +597,44 @@ private fun AnimstreamApp() {
     }
 
     LaunchedEffect(Unit) {
+        ensureReportNotificationChannel(context)
         loadCatalog()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(visitorIdentity.visitorId) {
+        CommunityRepository.observeVisitorNotifications(context, visitorIdentity.visitorId)
+            .collect { list ->
+                visitorNotifications = list
+                val unread = list.filter { !it.read }
+                if (unread.isNotEmpty()) {
+                    val newlySeen = VisitorIdentityManager.markNotificationsNotified(
+                        context,
+                        unread.map { it.id }
+                    )
+                    unread.filter { it.id in newlySeen }.forEach { notif ->
+                        showLocalReportResolvedNotification(context, notif)
+                    }
+                    if (newlySeen.isNotEmpty()) {
+                        Toast.makeText(
+                            context,
+                            "Bonne nouvelle : ${newlySeen.size} signalement(s) réglé(s) !",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+    }
+
+    LaunchedEffect(adminTapCount) {
+        if (adminTapCount == 21) {
+            delay(5_000L)
+            if (adminTapCount == 21) {
+                adminTapCount = 0
+                showAdminAccessDialog = true
+            }
         }
     }
 
@@ -597,8 +698,9 @@ private fun AnimstreamApp() {
         }
     }
 
-    BackHandler(enabled = isExtracting || selectedEpisode != null || selectedWork != null || searchQuery.isNotBlank()) {
+    BackHandler(enabled = showAdminScreen || isExtracting || selectedEpisode != null || selectedWork != null || searchQuery.isNotBlank()) {
         when {
+            showAdminScreen -> showAdminScreen = false
             isExtracting -> {
                 extractionJob?.cancel()
                 isExtracting = false
@@ -620,16 +722,41 @@ private fun AnimstreamApp() {
     )
 
     MaterialTheme(colorScheme = darkColors) {
-        Box(modifier = Modifier.fillMaxSize().background(ObsidianBg)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ObsidianBg)
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val firstDown = event.changes.firstOrNull { it.changedToDownIgnoreConsumed() }
+                            if (firstDown != null && adminTapCount > 0) {
+                                val bounds = versionBounds
+                                if (bounds == null || !bounds.contains(firstDown.position)) {
+                                    adminTapCount = 0
+                                }
+                            }
+                        }
+                    }
+                }
+        ) {
             val activeWork = selectedWork
             val activeEpisode = selectedEpisode
 
             when {
+                showAdminScreen -> {
+                    AdminScreen(
+                        onBack = { showAdminScreen = false }
+                    )
+                }
+
                 activeWork != null && activeEpisode != null -> {
                     val seasonEpisodes = activeWork.episodes.filter { it.saison == activeEpisode.saison }
                     ServerSelectionScreen(
                         episode = activeEpisode,
                         seasonEpisodes = seasonEpisodes,
+                        workId = activeWork.id,
                         downloadedKeys = downloadedKeys,
                         downloadedLanguageMap = downloadedLanguageMap,
                         isLoadingLecteurs = isLoadingLecteurs,
@@ -738,7 +865,15 @@ private fun AnimstreamApp() {
                                     color = TextSubtle,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.padding(bottom = 4.dp)
+                                    modifier = Modifier
+                                        .onGloballyPositioned { versionBounds = it.boundsInRoot() }
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
+                                            adminTapCount = if (adminTapCount >= 21) 0 else adminTapCount + 1
+                                        }
+                                        .padding(horizontal = 18.dp, vertical = 6.dp)
                                 )
                             }
                         }
@@ -773,7 +908,9 @@ private fun AnimstreamApp() {
                                     searchQuery = searchQuery,
                                     onSearchChange = { searchQuery = it },
                                     onRetry = { loadCatalog(forceResync = true) },
-                                    onWorkClick = { openWorkDetail(it) }
+                                    onWorkClick = { openWorkDetail(it) },
+                                    unreadNotificationsCount = visitorNotifications.count { !it.read },
+                                    onOpenNotifications = { showNotificationsDialog = true }
                                 )
                             }
                         }
@@ -848,6 +985,59 @@ private fun AnimstreamApp() {
                         }
                     }
                 }
+            }
+
+            if (showAdminAccessDialog) {
+                AdminAccessDialog(
+                    onDismiss = { showAdminAccessDialog = false },
+                    onUnlockSuccess = {
+                        showAdminAccessDialog = false
+                        showAdminScreen = true
+                    }
+                )
+            }
+
+            if (showNotificationsDialog) {
+                NotificationsDialog(
+                    notifications = visitorNotifications,
+                    visitorLabel = visitorIdentity.visitorLabel,
+                    onDismiss = { showNotificationsDialog = false },
+                    onMarkRead = { notif ->
+                        scope.launch {
+                            runCatching {
+                                CommunityRepository.markNotificationRead(
+                                    context,
+                                    visitorIdentity.visitorId,
+                                    notif.id
+                                )
+                            }
+                        }
+                    },
+                    onMarkAllRead = {
+                        scope.launch {
+                            visitorNotifications.filter { !it.read }.forEach { notif ->
+                                runCatching {
+                                    CommunityRepository.markNotificationRead(
+                                        context,
+                                        visitorIdentity.visitorId,
+                                        notif.id
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    onDelete = { notif ->
+                        scope.launch {
+                            runCatching {
+                                CommunityRepository.deleteNotification(
+                                    context,
+                                    visitorIdentity.visitorId,
+                                    notif.id
+                                )
+                            }
+                        }
+                    }
+                )
             }
 
             AnimatedVisibility(
@@ -1029,7 +1219,9 @@ private fun CatalogHomeContent(
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     onRetry: () -> Unit,
-    onWorkClick: (GroupedWork) -> Unit
+    onWorkClick: (GroupedWork) -> Unit,
+    unreadNotificationsCount: Int = 0,
+    onOpenNotifications: () -> Unit = {}
 ) {
     val isSearchActive = searchQuery.isNotBlank()
     val filteredAtoZ = remember(allWorks, selectedLetter) {
@@ -1104,6 +1296,23 @@ private fun CatalogHomeContent(
                             labelColor = TextMuted
                         )
                     )
+                }
+                IconButton(onClick = onOpenNotifications) {
+                    BadgedBox(
+                        badge = {
+                            if (unreadNotificationsCount > 0) {
+                                Badge(containerColor = CrimsonAccent) {
+                                    Text("$unreadNotificationsCount", color = Color.White)
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = CineFlowIcons.Notifications,
+                            contentDescription = "Notifications",
+                            tint = if (unreadNotificationsCount > 0) CrimsonBright else TextMuted
+                        )
+                    }
                 }
                 IconButton(onClick = onRetry) {
                     Icon(Icons.Default.Refresh, contentDescription = "Actualiser", tint = TextMuted)

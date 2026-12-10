@@ -13,7 +13,9 @@ import {
   getEpisodeAvailableDownloadLanguages,
   probeEpisodesQualitiesPool
 } from '../utils/streamExtractor';
-import { X, Play, Download, CheckCircle2, Layers, Loader2 } from 'lucide-react';
+import { X, Play, Download, CheckCircle2, Layers, Loader2, Flag } from 'lucide-react';
+import { ReportModal } from './ReportModal';
+import { WorkCommentsSection } from './WorkCommentsSection';
 
 interface DetailModalProps {
   work: GroupedWork;
@@ -30,6 +32,7 @@ interface DetailModalProps {
   ) => void;
   downloadedKeys: string[];
   downloadedLanguageMap?: Record<string, LanguageCode | undefined>;
+  onNotify?: (msg: string) => void;
 }
 
 const EPISODES_PER_PAGE = 50;
@@ -42,13 +45,15 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   onHydrateEpisodeLecteurs,
   onDownloadSeasonBatch,
   downloadedKeys,
-  downloadedLanguageMap
+  downloadedLanguageMap,
+  onNotify
 }) => {
   const [selectedSeason, setSelectedSeason] = useState<number>(work.seasons[0] || 1);
   const [episodePage, setEpisodePage] = useState<number>(0);
   const [showSelectionModal, setShowSelectionModal] = useState(false);
   const [quickDownloadEpisode, setQuickDownloadEpisode] = useState<GroupedEpisode | null>(null);
   const [episodeQualityMap, setEpisodeQualityMap] = useState<Record<string, EpisodeQualityState>>({});
+  const [showReportModal, setShowReportModal] = useState(false);
 
   useEffect(() => {
     setSelectedSeason(work.seasons[0] || 1);
@@ -195,34 +200,45 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 </span>
               </h3>
 
-              {seasonEpisodes.length >= 1 && (
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowSelectionModal(true)}
-                  disabled={allSeasonDownloaded}
-                  className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    allSeasonDownloaded
-                      ? 'bg-emerald-950/60 border border-emerald-800/70 text-emerald-400 cursor-default'
-                      : 'bg-[#1A1D29] hover:bg-zinc-800 text-white border border-white/[0.08]'
-                  }`}
+                  onClick={() => setShowReportModal(true)}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 bg-[#1A1D29] hover:bg-zinc-800 text-zinc-300 hover:text-white border border-white/[0.08] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  {allSeasonDownloaded ? (
-                    <>
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                      <span>Saison {selectedSeason} prête hors-ligne</span>
-                    </>
-                  ) : (
-                    <>
-                      <Download className="w-4 h-4 text-rose-400" />
-                      <span>
-                        {seasonEpisodes.length > 1
-                          ? `Télécharger des épisodes (${seasonEpisodes.length})`
-                          : 'Télécharger l’épisode'}
-                      </span>
-                    </>
-                  )}
+                  <Flag className="w-3.5 h-3.5 text-rose-400" />
+                  <span>Signaler</span>
                 </button>
-              )}
+
+                {seasonEpisodes.length >= 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowSelectionModal(true)}
+                    disabled={allSeasonDownloaded}
+                    className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      allSeasonDownloaded
+                        ? 'bg-emerald-950/60 border border-emerald-800/70 text-emerald-400 cursor-default'
+                        : 'bg-[#1A1D29] hover:bg-zinc-800 text-white border border-white/[0.08]'
+                    }`}
+                  >
+                    {allSeasonDownloaded ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                        <span>Saison {selectedSeason} prête hors-ligne</span>
+                      </>
+                    ) : (
+                      <>
+                        <Download className="w-4 h-4 text-rose-400" />
+                        <span>
+                          {seasonEpisodes.length > 1
+                            ? `Télécharger des épisodes (${seasonEpisodes.length})`
+                            : 'Télécharger l’épisode'}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
 
             {work.seasons.length > 1 && (
@@ -361,6 +377,12 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               );
             })}
           </div>
+
+          <WorkCommentsSection
+            workId={work.id}
+            workTitle={work.titre_serie}
+            onNotify={onNotify}
+          />
         </div>
       </div>
 
@@ -396,6 +418,18 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           onConfirm={(chosenEpisodes, langFilter, quality) => {
             setShowSelectionModal(false);
             onDownloadSeasonBatch(work, selectedSeason, chosenEpisodes, langFilter, quality);
+          }}
+        />
+      )}
+
+      {showReportModal && (
+        <ReportModal
+          workId={work.id}
+          workTitle={work.titre_serie}
+          onClose={() => setShowReportModal(false)}
+          onSubmitted={() => {
+            setShowReportModal(false);
+            onNotify?.('Signalement envoyé. Vous recevrez une notification dès qu’il sera réglé.');
           }}
         />
       )}

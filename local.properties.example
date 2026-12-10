@@ -3,3 +3,13 @@ sdk.dir=
 SUPABASE_URL=
 SUPABASE_ANON_KEY=
 TMDB_API_KEY=
+ADMIN_ACCESS_CODE=
+
+# Optionnel : surchargé automatiquement par app/google-services.json ou firebase-applet-config.json
+FIREBASE_PROJECT_ID=
+FIREBASE_APP_ID=
+FIREBASE_API_KEY=
+FIREBASE_FIRESTORE_DB_ID=
+FIREBASE_STORAGE_BUCKET=
+FIREBASE_SENDER_ID=
+FIREBASE_WEB_CLIENT_ID=

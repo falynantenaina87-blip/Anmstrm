@@ -31,6 +31,7 @@ import com.cineflow.app.data.model.LangueCode
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
 import com.cineflow.app.extractor.WebViewStreamExtractor
+import com.cineflow.app.ui.components.ReportDialog
 import com.cineflow.app.worker.DetectedQualityInfo
 import com.cineflow.app.worker.HlsParser
 import kotlinx.coroutines.launch
@@ -716,6 +717,7 @@ fun EpisodeDownloadSelectionDialog(
 fun ServerSelectionScreen(
     episode: GroupedEpisode,
     seasonEpisodes: List<GroupedEpisode>,
+    workId: String = episode.titreSerie,
     downloadedKeys: Set<String> = emptySet(),
     downloadedLanguageMap: Map<String, LangueCode> = emptyMap(),
     isLoadingLecteurs: Boolean = false,
@@ -730,6 +732,7 @@ fun ServerSelectionScreen(
     }
     var pendingSingleQualityLecteur by remember { mutableStateOf<ResolvedLecteur?>(null) }
     var showBatchQualityDialog by remember { mutableStateOf(false) }
+    var showReportDialog by remember { mutableStateOf(false) }
 
     val filteredLecteurs = remember(episode, selectedLanguage) {
         if (selectedLanguage == null) episode.lecteurs
@@ -791,6 +794,15 @@ fun ServerSelectionScreen(
         )
     }
 
+    if (showReportDialog) {
+        ReportDialog(
+            workId = workId,
+            workTitle = episode.titreSerie,
+            initialEpisodeLabel = "S${episode.saison} Ép.${episode.episode}",
+            onDismiss = { showReportDialog = false }
+        )
+    }
+
     Scaffold(
         containerColor = Color(0xFF08090C),
         topBar = {
@@ -818,6 +830,15 @@ fun ServerSelectionScreen(
                             color = Color.White,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showReportDialog = true }) {
+                        Icon(
+                            imageVector = CineFlowIcons.Flag,
+                            contentDescription = "Signaler un problème",
+                            tint = Color(0xFFFBBF24)
                         )
                     }
                 }

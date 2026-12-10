@@ -20,3 +20,13 @@
 -dontwarn io.github.jan.tennert.supabase.**
 -dontwarn org.slf4j.**
 -dontwarn java.lang.invoke.**
+-dontwarn javax.annotation.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**
+-dontwarn com.google.errorprone.**
+-dontwarn sun.misc.Unsafe
+-dontwarn io.grpc.**
+-dontwarn com.google.protobuf.**
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-keep class com.google.firebase.firestore.** { *; }
+-keep class com.google.firebase.auth.** { *; }

@@ -1,0 +1,553 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Flag,
+  Loader2,
+  LogIn,
+  LogOut,
+  MessageSquare,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Trash2
+} from 'lucide-react';
+import { auth, googleProvider } from '../firebase';
+import {
+  AnimeComment,
+  AnimeReport,
+  deleteCommentAsAdmin,
+  fetchAllReportsForAdmin,
+  fetchRecentCommentsForAdmin,
+  replyToCommentAsAdmin,
+  ReportReason,
+  resolveReportAndNotify
+} from '../services/communityService';
+
+interface AdminViewProps {
+  onExit: () => void;
+  onNotify?: (msg: string) => void;
+}
+
+type AdminTab = 'reports' | 'comments';
+
+const REASON_LABELS: Record<ReportReason, string> = {
+  indisponible: 'Indisponible',
+  lecture: 'Erreur de lecture',
+  langue: 'Langue / Épisode',
+  autre: 'Autre'
+};
+
+function formatDate(ms: number): string {
+  try {
+    return new Intl.DateTimeFormat('fr-FR', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit'
+    }).format(new Date(ms));
+  } catch {
+    return '';
+  }
+}
+
+export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
+  const [adminUser, setAdminUser] = useState<User | null>(auth.currentUser);
+  const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('reports');
+  const [reportFilter, setReportFilter] = useState<'open' | 'resolved' | 'all'>('open');
+  const [commentFilter, setCommentFilter] = useState<'unreplied' | 'all'>('unreplied');
+
+  const [reports, setReports] = useState<AnimeReport[]>([]);
+  const [comments, setComments] = useState<AnimeComment[]>([]);
+  const [isLoadingData, setIsLoadingData] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
+
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, user => {
+      setAdminUser(user);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  const loadAdminData = useCallback(async () => {
+    if (!adminUser) return;
+    setIsLoadingData(true);
+    setDataError(null);
+    try {
+      const [fetchedReports, fetchedComments] = await Promise.all([
+        fetchAllReportsForAdmin(),
+        fetchRecentCommentsForAdmin()
+      ]);
+      setReports(fetchedReports);
+      setComments(fetchedComments);
+    } catch {
+      setDataError(
+        'Accès refusé ou erreur de chargement. Connectez-vous avec le compte administrateur autorisé.'
+      );
+    } finally {
+      setIsLoadingData(false);
+    }
+  }, [adminUser]);
+
+  useEffect(() => {
+    if (authReady && adminUser) {
+      void loadAdminData();
+    }
+  }, [authReady, adminUser, loadAdminData]);
+
+  const handleGoogleSignIn = async () => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch {
+      setAuthError('Connexion Google annulée ou bloquée par le navigateur.');
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleResolveReport = async (report: AnimeReport) => {
+    setBusyId(report.id);
+    try {
+      const note = noteDrafts[report.id] || '';
+      await resolveReportAndNotify(report, note);
+      setReports(prev =>
+        prev.map(r =>
+          r.id === report.id
+            ? { ...r, status: 'resolved', adminNote: note.trim(), resolvedAt: Date.now() }
+            : r
+        )
+      );
+      onNotify?.(`Signalement réglé. ${report.visitorLabel} a été notifié.`);
+    } catch {
+      setDataError('Impossible de marquer ce signalement comme réglé.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSendReply = async (comment: AnimeComment) => {
+    const text = (replyDrafts[comment.id] ?? comment.adminReply ?? '').trim();
+    if (!text) return;
+    setBusyId(comment.id);
+    try {
+      await replyToCommentAsAdmin(comment.id, text);
+      setComments(prev =>
+        prev.map(c =>
+          c.id === comment.id
+            ? { ...c, adminReply: text, adminRepliedAt: Date.now() }
+            : c
+        )
+      );
+      onNotify?.('Réponse administrateur publiée.');
+    } catch {
+      setDataError('Impossible d’enregistrer la réponse.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteComment = async (commentId: string) => {
+    setBusyId(commentId);
+    try {
+      await deleteCommentAsAdmin(commentId);
+      setComments(prev => prev.filter(c => c.id !== commentId));
+      onNotify?.('Commentaire supprimé.');
+    } catch {
+      setDataError('Impossible de supprimer ce commentaire.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const openReportsCount = reports.filter(r => r.status === 'open').length;
+  const unrepliedCount = comments.filter(c => !c.adminReply).length;
+
+  const visibleReports = reports.filter(r =>
+    reportFilter === 'all' ? true : r.status === reportFilter
+  );
+  const visibleComments = comments.filter(c =>
+    commentFilter === 'all' ? true : !c.adminReply
+  );
+
+  return (
+    <div className="space-y-8 pb-16">
+      {/* Header */}
+      <div className="bg-[#11131B] border border-white/[0.07] rounded-3xl p-6 md:p-8 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
+        <div className="flex items-start gap-4">
+          <div className="w-12 h-12 rounded-2xl bg-rose-600/15 border border-rose-500/20 text-rose-400 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <p className="text-xs font-semibold text-rose-400 tracking-wide">
+              Espace privé
+            </p>
+            <h1 className="font-display text-2xl md:text-3xl font-extrabold text-white">
+              Section Administrateur
+            </h1>
+            <p className="text-zinc-400 text-sm max-w-xl">
+              Consultez les signalements d’animés, marquez-les comme réglés pour notifier les utilisateurs et répondez aux commentaires.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          {adminUser && (
+            <>
+              <button
+                type="button"
+                onClick={() => void loadAdminData()}
+                disabled={isLoadingData}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0C0E14] border border-white/[0.08] text-xs font-semibold text-zinc-200 hover:text-white transition-colors cursor-pointer"
+              >
+                <RefreshCw className={`w-4 h-4 ${isLoadingData ? 'animate-spin' : ''}`} />
+                Actualiser
+              </button>
+              <button
+                type="button"
+                onClick={() => void signOut(auth)}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#0C0E14] border border-white/[0.08] text-xs font-semibold text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                title={adminUser.email || 'Déconnexion Google'}
+              >
+                <LogOut className="w-4 h-4" />
+                Déconnecter Google
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={onExit}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-sm font-semibold text-white transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Quitter l’administration
+          </button>
+        </div>
+      </div>
+
+      {/* Firebase Admin Auth Gate */}
+      {!adminUser ? (
+        <div className="bg-[#11131B] border border-white/[0.07] rounded-3xl p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-rose-600/15 border border-rose-500/20 text-rose-400 flex items-center justify-center mx-auto">
+            <LogIn className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5 max-w-md mx-auto">
+            <h2 className="font-display text-lg font-bold text-white">
+              Connexion administrateur requise
+            </h2>
+            <p className="text-sm text-zinc-400">
+              Connectez votre compte Google administrateur pour autoriser la lecture des signalements, l’envoi des notifications et les réponses aux commentaires.
+            </p>
+          </div>
+          {authError && (
+            <p role="alert" className="text-xs font-medium text-rose-400">
+              {authError}
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={handleGoogleSignIn}
+            disabled={isSigningIn || !authReady}
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+          >
+            {isSigningIn ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
+            Se connecter avec Google
+          </button>
+        </div>
+      ) : (
+        <>
+          {dataError && (
+            <div
+              role="alert"
+              className="bg-rose-950/30 border border-rose-500/30 rounded-2xl p-4 text-sm text-rose-200"
+            >
+              {dataError}
+            </div>
+          )}
+
+          {/* Navigation Tabs */}
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setActiveTab('reports')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
+                activeTab === 'reports'
+                  ? 'bg-rose-600 text-white'
+                  : 'bg-[#11131B] border border-white/[0.08] text-zinc-300 hover:text-white'
+              }`}
+            >
+              <Flag className="w-4 h-4" />
+              <span>Signalements</span>
+              {openReportsCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-black/30 text-xs tabular-nums">
+                  {openReportsCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('comments')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
+                activeTab === 'comments'
+                  ? 'bg-rose-600 text-white'
+                  : 'bg-[#11131B] border border-white/[0.08] text-zinc-300 hover:text-white'
+              }`}
+            >
+              <MessageSquare className="w-4 h-4" />
+              <span>Commentaires</span>
+              {unrepliedCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-black/30 text-xs tabular-nums">
+                  {unrepliedCount}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {activeTab === 'reports' ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { id: 'open', label: `À traiter (${openReportsCount})` },
+                    { id: 'resolved', label: 'Réglés' },
+                    { id: 'all', label: `Tous (${reports.length})` }
+                  ] as const
+                ).map(f => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setReportFilter(f.id)}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                      reportFilter === f.id
+                        ? 'bg-white text-black'
+                        : 'bg-[#11131B] border border-white/[0.08] text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              {isLoadingData && reports.length === 0 ? (
+                <div className="py-12 flex items-center justify-center gap-2 text-zinc-400 text-sm">
+                  <Loader2 className="w-5 h-5 animate-spin text-rose-500" />
+                  <span>Chargement des signalements…</span>
+                </div>
+              ) : visibleReports.length === 0 ? (
+                <div className="bg-[#11131B] border border-white/[0.07] rounded-3xl p-10 text-center text-sm text-zinc-400">
+                  Aucun signalement dans cette catégorie.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {visibleReports.map(report => {
+                    const isResolved = report.status === 'resolved';
+                    const isBusy = busyId === report.id;
+                    return (
+                      <div
+                        key={report.id}
+                        className="bg-[#11131B] border border-white/[0.07] rounded-2xl p-5 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold ${
+                                  isResolved
+                                    ? 'bg-emerald-950/60 border border-emerald-700/50 text-emerald-300'
+                                    : 'bg-amber-950/60 border border-amber-700/50 text-amber-300'
+                                }`}
+                              >
+                                {isResolved ? 'Réglé' : 'Ouvert'}
+                              </span>
+                              <span className="px-2.5 py-0.5 rounded-lg bg-[#0C0E14] border border-white/[0.08] text-[11px] font-semibold text-rose-400">
+                                {REASON_LABELS[report.reason] || report.reason}
+                              </span>
+                              <span className="text-xs text-zinc-400">
+                                {report.visitorLabel}
+                              </span>
+                            </div>
+                            <h3 className="font-display text-base font-bold text-white">
+                              {report.workTitle}
+                              {report.episodeLabel ? (
+                                <span className="text-zinc-400 font-normal"> · {report.episodeLabel}</span>
+                              ) : null}
+                            </h3>
+                          </div>
+
+                          <span className="text-xs text-zinc-500 tabular-nums">
+                            {formatDate(report.createdAt)}
+                          </span>
+                        </div>
+
+                        {report.details && (
+                          <p className="text-sm text-zinc-300 bg-[#0C0E14] border border-white/[0.06] rounded-xl p-3 whitespace-pre-line">
+                            {report.details}
+                          </p>
+                        )}
+
+                        {isResolved ? (
+                          <div className="flex items-center gap-2 text-xs text-emerald-400 pt-1">
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            <span>
+                              Réglé{report.resolvedAt ? ` le ${formatDate(report.resolvedAt)}` : ''}
+                              {report.adminNote ? ` · Note : ${report.adminNote}` : ''}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                            <input
+                              type="text"
+                              maxLength={500}
+                              value={noteDrafts[report.id] || ''}
+                              onChange={e =>
+                                setNoteDrafts(prev => ({ ...prev, [report.id]: e.target.value }))
+                              }
+                              placeholder="Note optionnelle envoyée dans la notification…"
+                              className="flex-1 h-10 bg-[#0C0E14] border border-white/[0.08] rounded-xl px-3.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-rose-500"
+                            />
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleResolveReport(report)}
+                              className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="w-4 h-4" />
+                              )}
+                              <span>Marquer comme réglé</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { id: 'unreplied', label: `Sans réponse (${unrepliedCount})` },
+                    { id: 'all', label: `Tous (${comments.length})` }
+                  ] as const
+                ).map(f => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setCommentFilter(f.id)}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                      commentFilter === f.id
+                        ? 'bg-white text-black'
+                        : 'bg-[#11131B] border border-white/[0.08] text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              {isLoadingData && comments.length === 0 ? (
+                <div className="py-12 flex items-center justify-center gap-2 text-zinc-400 text-sm">
+                  <Loader2 className="w-5 h-5 animate-spin text-rose-500" />
+                  <span>Chargement des commentaires…</span>
+                </div>
+              ) : visibleComments.length === 0 ? (
+                <div className="bg-[#11131B] border border-white/[0.07] rounded-3xl p-10 text-center text-sm text-zinc-400">
+                  Aucun commentaire à afficher.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {visibleComments.map(comment => {
+                    const isBusy = busyId === comment.id;
+                    const draftValue = replyDrafts[comment.id] ?? comment.adminReply ?? '';
+                    return (
+                      <div
+                        key={comment.id}
+                        className="bg-[#11131B] border border-white/[0.07] rounded-2xl p-5 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2 text-xs">
+                              <span className="font-semibold text-rose-400">
+                                {comment.workTitle}
+                              </span>
+                              <span className="text-zinc-500">·</span>
+                              <span className="text-zinc-300 font-medium">
+                                {comment.visitorLabel}
+                              </span>
+                            </div>
+                            <p className="text-sm text-white leading-relaxed whitespace-pre-line pt-1">
+                              {comment.content}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs text-zinc-500 tabular-nums">
+                              {formatDate(comment.createdAt)}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleDeleteComment(comment.id)}
+                              aria-label="Supprimer le commentaire"
+                              className="p-2 rounded-xl bg-[#0C0E14] border border-white/[0.08] text-zinc-400 hover:text-rose-400 transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row gap-2.5">
+                          <input
+                            type="text"
+                            maxLength={1000}
+                            value={draftValue}
+                            onChange={e =>
+                              setReplyDrafts(prev => ({ ...prev, [comment.id]: e.target.value }))
+                            }
+                            placeholder="Écrire une réponse administrateur…"
+                            className="flex-1 h-10 bg-[#0C0E14] border border-white/[0.08] rounded-xl px-3.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-rose-500"
+                          />
+                          <button
+                            type="button"
+                            disabled={isBusy || !draftValue.trim()}
+                            onClick={() => void handleSendReply(comment)}
+                            className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Send className="w-4 h-4" />
+                            )}
+                            <span>{comment.adminReply ? 'Mettre à jour' : 'Répondre'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+};

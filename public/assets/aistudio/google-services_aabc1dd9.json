@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "726823501378",
+    "project_id": "prospection-70ea5",
+    "storage_bucket": "prospection-70ea5.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:726823501378:android:910b03481ef41b763fb7db",
+        "android_client_info": {
+          "package_name": "com.cineflow.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBvHhJDy1IJ388qJesGjymk0N53Ua1zVUM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

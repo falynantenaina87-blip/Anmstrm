@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -22,13 +24,70 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-fun readConfigLiteral(key: String): String {
+fun readRawConfig(key: String): String {
     val propVal = localProperties.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
     val envVal = System.getenv(key)?.trim()?.takeIf { it.isNotEmpty() }
-    val raw = propVal ?: envVal ?: ""
+    return propVal ?: envVal ?: ""
+}
+
+fun toBuildConfigLiteral(raw: String): String {
     val escaped = raw.replace("\\", "\\\\").replace("\"", "\\\"")
     return "\"$escaped\""
 }
+
+fun readConfigLiteral(key: String, fallback: String = ""): String {
+    val raw = readRawConfig(key).ifBlank { fallback }
+    return toBuildConfigLiteral(raw)
+}
+
+fun sha256AdminCodeLiteral(): String {
+    val raw = readRawConfig("ADMIN_ACCESS_CODE")
+    if (raw.isBlank()) return "\"\""
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest("animstream_admin_v1:$raw".toByteArray(Charsets.UTF_8))
+    val hex = digest.joinToString("") { "%02x".format(it) }
+    return "\"$hex\""
+}
+
+@Suppress("UNCHECKED_CAST")
+val firebaseAppletConfig: Map<String, Any?> = runCatching {
+    val f = rootProject.file("firebase-applet-config.json")
+    if (f.exists()) JsonSlurper().parse(f) as? Map<String, Any?> else null
+}.getOrNull() ?: emptyMap()
+
+@Suppress("UNCHECKED_CAST")
+val googleServicesJson: Map<String, Any?> = runCatching {
+    val f = file("google-services.json")
+    if (f.exists()) JsonSlurper().parse(f) as? Map<String, Any?> else null
+}.getOrNull() ?: emptyMap()
+
+@Suppress("UNCHECKED_CAST")
+val gsProjectInfo: Map<String, Any?> = (googleServicesJson["project_info"] as? Map<String, Any?>) ?: emptyMap()
+@Suppress("UNCHECKED_CAST")
+val gsClient: Map<String, Any?> = ((googleServicesJson["client"] as? List<*>)?.firstOrNull() as? Map<String, Any?>) ?: emptyMap()
+@Suppress("UNCHECKED_CAST")
+val gsClientInfo: Map<String, Any?> = (gsClient["client_info"] as? Map<String, Any?>) ?: emptyMap()
+@Suppress("UNCHECKED_CAST")
+val gsApiKey: String = (((gsClient["api_key"] as? List<*>)?.firstOrNull() as? Map<String, Any?>)?.get("current_key") as? String).orEmpty()
+@Suppress("UNCHECKED_CAST")
+val gsWebClientId: String = ((gsClient["oauth_client"] as? List<*>)
+    ?.mapNotNull { it as? Map<String, Any?> }
+    ?.firstOrNull { (it["client_type"] as? Number)?.toInt() == 3 }
+    ?.get("client_id") as? String).orEmpty()
+
+val fbProjectId = (gsProjectInfo["project_id"] as? String).orEmpty()
+    .ifBlank { (firebaseAppletConfig["projectId"] as? String).orEmpty() }
+val fbAppId = (gsClientInfo["mobilesdk_app_id"] as? String).orEmpty()
+    .ifBlank { (firebaseAppletConfig["appId"] as? String).orEmpty() }
+val fbApiKey = gsApiKey
+    .ifBlank { (firebaseAppletConfig["apiKey"] as? String).orEmpty() }
+val fbFirestoreDbId = (firebaseAppletConfig["firestoreDatabaseId"] as? String).orEmpty()
+val fbStorageBucket = (gsProjectInfo["storage_bucket"] as? String).orEmpty()
+    .ifBlank { (firebaseAppletConfig["storageBucket"] as? String).orEmpty() }
+val fbSenderId = (gsProjectInfo["project_number"] as? String).orEmpty()
+    .ifBlank { (firebaseAppletConfig["messagingSenderId"] as? String).orEmpty() }
+val fbWebClientId = gsWebClientId
+    .ifBlank { (firebaseAppletConfig["oAuthClientId"] as? String).orEmpty() }
 
 fun readSigningValue(propKey: String, envKey: String): String? {
     return (keystoreProperties.getProperty(propKey) ?: System.getenv(envKey))?.takeIf { it.isNotBlank() }
@@ -48,6 +107,14 @@ android {
         buildConfigField("String", "SUPABASE_URL", readConfigLiteral("SUPABASE_URL"))
         buildConfigField("String", "SUPABASE_ANON_KEY", readConfigLiteral("SUPABASE_ANON_KEY"))
         buildConfigField("String", "TMDB_API_KEY", readConfigLiteral("TMDB_API_KEY"))
+        buildConfigField("String", "ADMIN_CODE_HASH", sha256AdminCodeLiteral())
+        buildConfigField("String", "FIREBASE_PROJECT_ID", readConfigLiteral("FIREBASE_PROJECT_ID", fbProjectId))
+        buildConfigField("String", "FIREBASE_APP_ID", readConfigLiteral("FIREBASE_APP_ID", fbAppId))
+        buildConfigField("String", "FIREBASE_API_KEY", readConfigLiteral("FIREBASE_API_KEY", fbApiKey))
+        buildConfigField("String", "FIREBASE_FIRESTORE_DB_ID", readConfigLiteral("FIREBASE_FIRESTORE_DB_ID", fbFirestoreDbId))
+        buildConfigField("String", "FIREBASE_STORAGE_BUCKET", readConfigLiteral("FIREBASE_STORAGE_BUCKET", fbStorageBucket))
+        buildConfigField("String", "FIREBASE_SENDER_ID", readConfigLiteral("FIREBASE_SENDER_ID", fbSenderId))
+        buildConfigField("String", "FIREBASE_WEB_CLIENT_ID", readConfigLiteral("FIREBASE_WEB_CLIENT_ID", fbWebClientId))
 
         resourceConfigurations += listOf("fr", "en")
     }
@@ -123,6 +190,13 @@ dependencies {
     implementation(libs.supabase.postgrest)
     implementation(libs.ktor.client.android)
     implementation(libs.kotlinx.serialization.json)
+
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.firestore)
+    implementation(libs.firebase.auth)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.googleid)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)

@@ -1184,6 +1184,12 @@ class WebViewStreamExtractor(private val context: Context) {
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            @Suppress("DEPRECATION")
+                            allowFileAccessFromFileURLs = false
+                            @Suppress("DEPRECATION")
+                            allowUniversalAccessFromFileURLs = false
                             mediaPlaybackRequiresUserGesture = false
                             loadsImagesAutomatically = false
                             blockNetworkImage = true
@@ -1346,9 +1352,12 @@ class WebViewStreamExtractor(private val context: Context) {
                 val jsBridge = object {
                     @JavascriptInterface
                     fun onStreamFound(url: String?, quality: String?) {
-                        if (!url.isNullOrBlank()) {
-                            recordCandidate(url, quality)
-                        }
+                        val rawUrl = url?.trim() ?: return
+                        if (rawUrl.length > 2048 || discovered.size >= 40) return
+                        val lower = rawUrl.lowercase()
+                        if (!lower.startsWith("http://") && !lower.startsWith("https://") && !lower.startsWith("//")) return
+                        val safeQuality = quality?.trim()?.take(32)
+                        recordCandidate(rawUrl, safeQuality)
                     }
                 }
                 webView.addJavascriptInterface(jsBridge, "CineFlowBridge")

@@ -2,4 +2,6 @@
     <string name="app_name">Animstream</string>
     <string name="download_channel_name">Téléchargements Animstream</string>
     <string name="download_channel_description">Progression des téléchargements vidéo hors-ligne</string>
+    <string name="report_channel_name">Signalements Animstream</string>
+    <string name="report_channel_description">Notifications lorsqu’un signalement d’animé est réglé</string>
 </resources>

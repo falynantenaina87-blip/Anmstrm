@@ -1102,6 +1102,10 @@ private fun LockedVideoWebPlayer(
                                 javaScriptCanOpenWindowsAutomatically = false
                                 allowFileAccess = false
                                 allowContentAccess = false
+                                @Suppress("DEPRECATION")
+                                allowFileAccessFromFileURLs = false
+                                @Suppress("DEPRECATION")
+                                allowUniversalAccessFromFileURLs = false
                                 loadWithOverviewMode = true
                                 useWideViewPort = true
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -1229,7 +1233,15 @@ private fun LockedVideoWebPlayer(
                                     return true
                                 }
                             }
-                            post { runCatching { loadUrl(url) } }
+                            post {
+                                val cleanScheme = runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull()
+                                if (cleanScheme == "http" || cleanScheme == "https") {
+                                    runCatching { loadUrl(url) }
+                                } else {
+                                    webInitError = "URL de lecteur invalide."
+                                    onLoadingChanged(false)
+                                }
+                            }
                         }
                     } catch (t: Throwable) {
                         mainHandler.post {
