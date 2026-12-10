@@ -370,7 +370,6 @@ object CommunityRepository {
             val db = FirebaseCommunityClient.getFirestore(context)
                 ?: throw IllegalStateException("Firebase non configuré.")
             val snap = db.collection("comments")
-                .whereNotEqualTo("workId", "")
                 .limit(100)
                 .get()
                 .awaitResult()

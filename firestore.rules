@@ -247,7 +247,7 @@ service cloud.firestore {
 
     match /comments/{commentId} {
       allow get: if isValidId(commentId);
-      allow list: if resource.data.workId is string && resource.data.workId.size() >= 1 && resource.data.workId.size() <= 128;
+      allow list: if isAdmin() || (resource.data.workId is string && resource.data.workId.size() >= 1 && resource.data.workId.size() <= 128);
       allow create: if isValidId(commentId) && isValidCommentCreate(incoming());
       allow update: if isValidId(commentId) &&
         isAdmin() &&
