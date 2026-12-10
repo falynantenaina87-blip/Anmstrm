@@ -12,7 +12,6 @@ import com.google.firebase.firestore.FirebaseFirestore
  * (ciblant l'instance Firestore nommée définie dans BuildConfig.FIREBASE_FIRESTORE_DB_ID).
  */
 object FirebaseCommunityClient {
-    private const val APP_NAME = "animstream_community"
 
     @Volatile
     private var cachedApp: FirebaseApp? = null
@@ -28,7 +27,8 @@ object FirebaseCommunityClient {
         return synchronized(this) {
             cachedApp?.let { return it }
             val appCtx = context.applicationContext
-            val existing = FirebaseApp.getApps(appCtx).firstOrNull { it.name == APP_NAME }
+            val existing = runCatching { FirebaseApp.getInstance() }.getOrNull()
+                ?: FirebaseApp.getApps(appCtx).firstOrNull { it.name == FirebaseApp.DEFAULT_APP_NAME }
             val app = existing ?: run {
                 val builder = FirebaseOptions.Builder()
                     .setProjectId(BuildConfig.FIREBASE_PROJECT_ID)
@@ -40,7 +40,7 @@ object FirebaseCommunityClient {
                 if (BuildConfig.FIREBASE_SENDER_ID.isNotBlank()) {
                     builder.setGcmSenderId(BuildConfig.FIREBASE_SENDER_ID)
                 }
-                FirebaseApp.initializeApp(appCtx, builder.build(), APP_NAME)
+                FirebaseApp.initializeApp(appCtx, builder.build())
             }
             cachedApp = app
             app

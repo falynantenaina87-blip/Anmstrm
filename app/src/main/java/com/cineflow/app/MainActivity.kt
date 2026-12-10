@@ -85,6 +85,7 @@ import com.cineflow.app.data.model.GroupedWork
 import com.cineflow.app.data.model.LangueCode
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
+import com.cineflow.app.data.FirebaseCommunityClient
 import com.cineflow.app.data.repository.CommunityRepository
 import com.cineflow.app.data.repository.DiscoverySpotlight
 import com.cineflow.app.data.repository.SupabaseCatalogRepository
@@ -157,6 +158,7 @@ private fun showLocalReportResolvedNotification(context: Context, notif: Visitor
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching { FirebaseCommunityClient.getApp(this) }
         CineFlowDownloadService.ensureNotificationChannel(this)
         enableEdgeToEdge()
         setContent {

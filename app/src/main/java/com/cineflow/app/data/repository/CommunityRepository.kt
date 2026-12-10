@@ -457,7 +457,7 @@ object CommunityRepository {
         }
 
         // Repli navigateur OAuth Firebase si Credential Manager n'est pas encore lié au SHA-1
-        val provider = OAuthProvider.newBuilder("google.com").build()
+        val provider = OAuthProvider.newBuilder("google.com", auth).build()
         val authResult = auth.startActivityForSignInWithProvider(activity, provider).awaitResult()
         return authResult.user ?: throw IllegalStateException("Connexion Google annulée.")
     }
