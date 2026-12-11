@@ -48,7 +48,7 @@ enum class DownloadBurstStyle {
     COMPLETED
 }
 
-private data class BubbleParticle(
+internal data class BubbleParticle(
     val id: Long,
     val icon: ImageVector,
     val tint: Color,
@@ -63,14 +63,14 @@ private data class BubbleParticle(
     val wobbleAmpDp: Float
 )
 
-private data class ShockwaveRipple(
+internal data class ShockwaveRipple(
     val id: Long,
     val color: Color
 )
 
 class DownloadBurstState {
-    internal var activeBursts = mutableStateListOf<BubbleParticle>()
-    internal var activeRipples = mutableStateListOf<ShockwaveRipple>()
+    internal val activeBursts = mutableStateListOf<BubbleParticle>()
+    internal val activeRipples = mutableStateListOf<ShockwaveRipple>()
     private var counter = 0L
 
     fun trigger(isSuperSpeed: Boolean = false) {
