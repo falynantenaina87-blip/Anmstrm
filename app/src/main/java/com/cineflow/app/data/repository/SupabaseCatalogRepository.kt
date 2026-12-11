@@ -1,6 +1,7 @@
 package com.cineflow.app.data.repository
 
 import android.content.Context
+import com.cineflow.app.data.FirebaseCommunityClient
 import com.cineflow.app.data.SupabaseManager
 import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.model.*
@@ -30,7 +31,8 @@ private data class EnrichedMetadata(
     val synopsis: String = "",
     val tmdbId: Int? = null,
     val rating: Double? = null,
-    val releaseYear: Int? = null
+    val releaseYear: Int? = null,
+    val source: String = "tmdb"
 )
 
 data class CatalogPageResult(
@@ -258,8 +260,12 @@ class SupabaseCatalogRepository {
                 if (!aggregated.containsKey(work.id)) {
                     val prev = existingMetaById[work.id]
                     aggregated[work.id] = work.copy(
-                        posterUrl = "",
-                        backdropUrl = "",
+                        posterUrl = prev?.posterUrl.orEmpty().ifBlank { work.posterUrl },
+                        backdropUrl = prev?.backdropUrl.orEmpty().ifBlank { work.backdropUrl },
+                        synopsis = prev?.synopsis.orEmpty().ifBlank { work.synopsis },
+                        tmdbId = work.tmdbId ?: prev?.tmdbId,
+                        rating = maxOf(work.rating, prev?.rating ?: 0.0),
+                        releaseYear = prev?.releaseYear?.takeIf { it > 1900 } ?: work.releaseYear,
                         episodes = emptyList(),
                         episodesCached = prev?.episodesCached ?: false,
                         cachedEpisodesCount = prev?.totalEpisodes ?: 0,
@@ -294,8 +300,12 @@ class SupabaseCatalogRepository {
                     if (prev == null) {
                         val existing = existingMetaById[work.id]
                         aggregated[work.id] = work.copy(
-                            posterUrl = "",
-                            backdropUrl = "",
+                            posterUrl = existing?.posterUrl.orEmpty().ifBlank { work.posterUrl },
+                            backdropUrl = existing?.backdropUrl.orEmpty().ifBlank { work.backdropUrl },
+                            synopsis = existing?.synopsis.orEmpty().ifBlank { work.synopsis },
+                            tmdbId = work.tmdbId ?: existing?.tmdbId,
+                            rating = maxOf(work.rating, existing?.rating ?: 0.0),
+                            releaseYear = existing?.releaseYear?.takeIf { it > 1900 } ?: work.releaseYear,
                             episodes = emptyList(),
                             seasons = if (existing != null && existing.seasonsCount > 0) {
                                 (1..existing.seasonsCount).toList()
@@ -410,8 +420,12 @@ class SupabaseCatalogRepository {
         val groupedDelta = groupAndSortWorks(fetchedRows, emptyList()).map { work ->
             val prev = existingMetaById[work.id]
             work.copy(
-                posterUrl = "",
-                backdropUrl = "",
+                posterUrl = prev?.posterUrl.orEmpty().ifBlank { work.posterUrl },
+                backdropUrl = prev?.backdropUrl.orEmpty().ifBlank { work.backdropUrl },
+                synopsis = prev?.synopsis.orEmpty().ifBlank { work.synopsis },
+                tmdbId = work.tmdbId ?: prev?.tmdbId,
+                rating = maxOf(work.rating, prev?.rating ?: 0.0),
+                releaseYear = prev?.releaseYear?.takeIf { it > 1900 } ?: work.releaseYear,
                 episodes = emptyList(),
                 episodesCached = false,
                 cachedEpisodesCount = prev?.totalEpisodes ?: 0,
@@ -513,16 +527,21 @@ class SupabaseCatalogRepository {
      * - Sinon (1er clic), interroge Supabase, puis persiste la liste et le nombre exact d'épisodes en cache Room.
      */
     suspend fun hydrateWorkEpisodes(work: GroupedWork, context: Context? = null): GroupedWork = withContext(Dispatchers.IO) {
+        var cachedMeta: com.cineflow.app.data.local.CachedWorkEntity? = null
         if (context != null) {
             val db = AppDatabase.getDatabase(context)
-            val cachedMeta = runCatching { db.cachedWorkDao().getById(work.id) }.getOrNull()
+            cachedMeta = runCatching { db.cachedWorkDao().getById(work.id) }.getOrNull()
             val cachedEps = runCatching { db.cachedEpisodeDao().getEpisodesForWork(work.id) }.getOrDefault(emptyList())
             if (cachedMeta?.episodesCached == true && cachedEps.isNotEmpty()) {
                 val mappedEpisodes = cachedEps.map { it.toGroupedEpisode() }
                 val cachedSeasons = mappedEpisodes.map { it.saison }.distinct().sorted().ifEmpty { listOf(1) }
                 val fromCache = work.copy(
-                    posterUrl = "",
-                    backdropUrl = "",
+                    posterUrl = cachedMeta.posterUrl.ifBlank { work.posterUrl },
+                    backdropUrl = cachedMeta.backdropUrl.ifBlank { work.backdropUrl },
+                    synopsis = cachedMeta.synopsis.ifBlank { work.synopsis },
+                    tmdbId = work.tmdbId ?: cachedMeta.tmdbId,
+                    rating = maxOf(work.rating, cachedMeta.rating),
+                    releaseYear = cachedMeta.releaseYear.takeIf { it > 1900 } ?: work.releaseYear,
                     seasons = cachedSeasons,
                     episodes = mappedEpisodes,
                     episodesCached = true,
@@ -535,8 +554,11 @@ class SupabaseCatalogRepository {
             }
         }
 
+        val basePoster = cachedMeta?.posterUrl?.ifBlank { work.posterUrl } ?: work.posterUrl
+        val baseBackdrop = cachedMeta?.backdropUrl?.ifBlank { work.backdropUrl } ?: work.backdropUrl
+
         if (!SupabaseManager.isConfigured) {
-            return@withContext work.copy(posterUrl = "", backdropUrl = "")
+            return@withContext work.copy(posterUrl = basePoster, backdropUrl = baseBackdrop)
         }
 
         val rows = mutableListOf<FilmRowDto>()
@@ -564,14 +586,18 @@ class SupabaseCatalogRepository {
             }
         }
 
-        var baseWork = work.copy(posterUrl = "", backdropUrl = "")
+        var baseWork = work.copy(
+            posterUrl = basePoster,
+            backdropUrl = baseBackdrop,
+            synopsis = cachedMeta?.synopsis?.ifBlank { work.synopsis } ?: work.synopsis,
+            tmdbId = work.tmdbId ?: cachedMeta?.tmdbId
+        )
         if (rows.isNotEmpty()) {
             val matched = groupAndSortWorks(rows, emptyList()).firstOrNull {
                 it.id == work.id || it.titreSerie.equals(work.titreSerie, ignoreCase = true)
             }
             if (matched != null) {
                 baseWork = (mergeWorks(listOf(baseWork), listOf(matched)).firstOrNull() ?: baseWork)
-                    .copy(posterUrl = "", backdropUrl = "")
             }
         }
 
@@ -579,8 +605,8 @@ class SupabaseCatalogRepository {
         val hydratedWithLecteurs = hydrateSeasonLecteurs(baseWork, firstSeason, maxEpisodes = 30)
         val hasEpisodes = hydratedWithLecteurs.episodes.isNotEmpty()
         val finalWork = hydratedWithLecteurs.copy(
-            posterUrl = "",
-            backdropUrl = "",
+            posterUrl = hydratedWithLecteurs.posterUrl.ifBlank { basePoster },
+            backdropUrl = hydratedWithLecteurs.backdropUrl.ifBlank { baseBackdrop },
             episodesCached = hasEpisodes,
             cachedEpisodesCount = hydratedWithLecteurs.episodes.size
         )
@@ -955,33 +981,154 @@ class SupabaseCatalogRepository {
         }
     }
 
-    /**
-     * Charge uniquement l'affiche TMDB/AniList de l'œuvre actuellement ouverte en détail.
-     * Jamais persistée dans Room ni sur l'écran d'accueil : disparaît dès que l'utilisateur clique sur Retour.
-     */
-    suspend fun fetchSingleWorkTmdbDetail(work: GroupedWork): GroupedWork = withContext(Dispatchers.IO) {
+    private fun fetchExternalMetadata(work: GroupedWork): EnrichedMetadata? {
         val apiKey = SupabaseManager.tmdbApiKey
         var resolved: EnrichedMetadata? = null
 
         if (apiKey.isNotBlank()) {
-            resolved = fetchFromTmdb(work, apiKey)
+            resolved = fetchFromTmdb(work, apiKey)?.copy(source = "tmdb")
         }
 
         if (resolved == null || resolved.posterUrl.isBlank()) {
             val aniList = fetchFromAniList(work)
             if (aniList != null) {
+                val chosenSource = if (resolved?.posterUrl?.isNotBlank() == true) "tmdb" else "anilist"
                 resolved = EnrichedMetadata(
                     posterUrl = resolved?.posterUrl?.ifBlank { aniList.posterUrl } ?: aniList.posterUrl,
                     backdropUrl = resolved?.backdropUrl?.ifBlank { aniList.backdropUrl } ?: aniList.backdropUrl,
                     synopsis = resolved?.synopsis?.ifBlank { aniList.synopsis } ?: aniList.synopsis,
                     tmdbId = resolved?.tmdbId,
                     rating = resolved?.rating ?: aniList.rating,
-                    releaseYear = resolved?.releaseYear ?: aniList.releaseYear
+                    releaseYear = resolved?.releaseYear ?: aniList.releaseYear,
+                    source = chosenSource
                 )
             }
         }
 
-        if (resolved != null) applyEnrichedMetadata(work, resolved) else work
+        return resolved?.takeIf { it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank() }
+    }
+
+    /**
+     * Résout l'affiche d'une œuvre pour l'import batch Admin (TMDB en priorité, puis repli AniList).
+     */
+    suspend fun fetchExternalPosterEntryForAdminImport(work: GroupedWork): AnimePosterEntry? =
+        withContext(Dispatchers.IO) {
+            val meta = fetchExternalMetadata(work) ?: return@withContext null
+            val poster = normalizeImageUrl(meta.posterUrl, isBackdrop = false)
+            val backdrop = normalizeImageUrl(meta.backdropUrl.ifBlank { poster }, isBackdrop = true)
+            if (poster.isBlank() && backdrop.isBlank()) return@withContext null
+
+            AnimePosterEntry(
+                workId = CommunityRepository.sanitizeId(work.id),
+                workTitle = work.titreSerie.trim().take(180).ifBlank { "Animé" },
+                posterUrl = poster,
+                backdropUrl = backdrop,
+                synopsis = meta.synopsis.trim().take(2000),
+                tmdbId = meta.tmdbId?.coerceIn(0, 100_000_000) ?: 0,
+                rating = (meta.rating ?: work.rating).coerceIn(0.0, 10.0),
+                releaseYear = (meta.releaseYear ?: work.releaseYear).coerceIn(0, 2100),
+                source = meta.source
+            )
+        }
+
+    /**
+     * Résout les métadonnées et l'affiche d'une œuvre dans cet ordre strict :
+     * 1) Cache local Room (0 appel réseau)
+     * 2) Cache partagé Cloud Firestore `/anime_posters/{workId}` (0 appel TMDB)
+     * 3) TMDB / AniList en dernier recours, puis mise en cache Room (et Firestore si Admin connecté).
+     */
+    suspend fun fetchSingleWorkTmdbDetail(
+        work: GroupedWork,
+        context: Context? = null
+    ): GroupedWork = withContext(Dispatchers.IO) {
+        if (work.posterUrl.isNotBlank()) {
+            return@withContext work
+        }
+
+        val db = context?.let { AppDatabase.getDatabase(it) }
+        if (db != null) {
+            val cachedRoom = runCatching { db.cachedWorkDao().getById(work.id) }.getOrNull()
+            if (cachedRoom != null && cachedRoom.posterUrl.isNotBlank()) {
+                return@withContext applyEnrichedMetadata(
+                    work,
+                    EnrichedMetadata(
+                        posterUrl = cachedRoom.posterUrl,
+                        backdropUrl = cachedRoom.backdropUrl.ifBlank { cachedRoom.posterUrl },
+                        synopsis = cachedRoom.synopsis,
+                        tmdbId = cachedRoom.tmdbId,
+                        rating = cachedRoom.rating.takeIf { it > 0.0 },
+                        releaseYear = cachedRoom.releaseYear.takeIf { it > 1900 }
+                    )
+                )
+            }
+        }
+
+        if (context != null && FirebaseCommunityClient.isConfigured(context)) {
+            val firestoreEntry = runCatching {
+                CommunityRepository.fetchAnimePoster(context, work.id)
+            }.getOrNull()
+
+            if (firestoreEntry != null && firestoreEntry.posterUrl.isNotBlank()) {
+                val meta = EnrichedMetadata(
+                    posterUrl = firestoreEntry.posterUrl,
+                    backdropUrl = firestoreEntry.backdropUrl.ifBlank { firestoreEntry.posterUrl },
+                    synopsis = firestoreEntry.synopsis,
+                    tmdbId = firestoreEntry.tmdbId.takeIf { it > 0 },
+                    rating = firestoreEntry.rating.takeIf { it > 0.0 },
+                    releaseYear = firestoreEntry.releaseYear.takeIf { it > 1900 },
+                    source = firestoreEntry.source
+                )
+                if (db != null) {
+                    runCatching {
+                        db.cachedWorkDao().updateEnrichedMetadata(
+                            id = work.id,
+                            posterUrl = meta.posterUrl,
+                            backdropUrl = meta.backdropUrl,
+                            synopsis = meta.synopsis,
+                            tmdbId = meta.tmdbId,
+                            rating = meta.rating ?: 0.0,
+                            releaseYear = meta.releaseYear ?: 0
+                        )
+                    }
+                }
+                return@withContext applyEnrichedMetadata(work, meta)
+            }
+        }
+
+        val resolved = fetchExternalMetadata(work) ?: return@withContext work
+        if (db != null && resolved.posterUrl.isNotBlank()) {
+            runCatching {
+                db.cachedWorkDao().updateEnrichedMetadata(
+                    id = work.id,
+                    posterUrl = resolved.posterUrl,
+                    backdropUrl = resolved.backdropUrl.ifBlank { resolved.posterUrl },
+                    synopsis = resolved.synopsis,
+                    tmdbId = resolved.tmdbId,
+                    rating = resolved.rating ?: 0.0,
+                    releaseYear = resolved.releaseYear ?: 0
+                )
+            }
+        }
+        if (context != null && resolved.posterUrl.isNotBlank() && CommunityRepository.isCurrentUserAdmin(context)) {
+            runCatching {
+                CommunityRepository.upsertAnimePosterAsAdmin(
+                    context,
+                    AnimePosterEntry(
+                        workId = CommunityRepository.sanitizeId(work.id),
+                        workTitle = work.titreSerie.trim().take(180).ifBlank { "Animé" },
+                        posterUrl = resolved.posterUrl,
+                        backdropUrl = resolved.backdropUrl.ifBlank { resolved.posterUrl },
+                        synopsis = resolved.synopsis,
+                        tmdbId = resolved.tmdbId ?: 0,
+                        rating = resolved.rating ?: work.rating,
+                        releaseYear = resolved.releaseYear ?: work.releaseYear,
+                        source = resolved.source
+                    )
+                )
+            }
+        }
+
+        applyEnrichedMetadata(work, resolved)
     }
 
     private fun normalizeImageUrl(raw: String, isBackdrop: Boolean): String {
@@ -1433,7 +1580,6 @@ class SupabaseCatalogRepository {
                 .filterNot { used.contains(it.id) }
                 .sortedWith(compareByDescending<GroupedWork> { it.seasons.size }.thenByDescending { it.rating })
                 .take(16 - popular.size)
-                .map { it.copy(posterUrl = "", backdropUrl = "") }
             popular = popular + fallback
         }
 
@@ -1443,7 +1589,6 @@ class SupabaseCatalogRepository {
                 .filterNot { used.contains(it.id) }
                 .sortedByDescending { it.releaseYear }
                 .take(16 - newest.size)
-                .map { it.copy(posterUrl = "", backdropUrl = "") }
             newest = newest + fallback
         }
 
@@ -1655,7 +1800,18 @@ class SupabaseCatalogRepository {
     suspend fun syncBatchToRoom(context: Context, works: List<GroupedWork>) = withContext(Dispatchers.IO) {
         if (works.isEmpty()) return@withContext
         val db = AppDatabase.getDatabase(context)
-        val entities = works.map { it.copy(posterUrl = "", backdropUrl = "").toCachedEntity() }
+        val existingById = runCatching {
+            db.cachedWorkDao().getAllAtoZ().associateBy { it.id }
+        }.getOrDefault(emptyMap())
+        val entities = works.map { work ->
+            val prev = existingById[work.id]
+            work.copy(
+                posterUrl = work.posterUrl.ifBlank { prev?.posterUrl.orEmpty() },
+                backdropUrl = work.backdropUrl.ifBlank { prev?.backdropUrl.orEmpty() },
+                synopsis = work.synopsis.ifBlank { prev?.synopsis.orEmpty() },
+                tmdbId = work.tmdbId ?: prev?.tmdbId
+            ).toCachedEntity()
+        }
         entities.chunked(500).forEach { chunk ->
             db.cachedWorkDao().insertAll(chunk)
         }

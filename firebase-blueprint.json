@@ -213,6 +213,80 @@
         "read",
         "createdAt"
       ]
+    },
+    "AnimePoster": {
+      "title": "AnimePoster",
+      "description": "Cached TMDB/AniList poster, backdrop, and metadata for an anime work so clients do not repeatedly query external APIs.",
+      "type": "object",
+      "properties": {
+        "workId": {
+          "type": "string",
+          "description": "Sanitized anime work identifier matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workTitle": {
+          "type": "string",
+          "description": "Display title of the anime.",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "posterUrl": {
+          "type": "string",
+          "description": "HTTPS poster image URL (or empty string if none).",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^($|https://.*)"
+        },
+        "backdropUrl": {
+          "type": "string",
+          "description": "HTTPS backdrop image URL (or empty string if none).",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^($|https://.*)"
+        },
+        "synopsis": {
+          "type": "string",
+          "description": "Cached anime synopsis (truncated to 2000 chars).",
+          "minLength": 0,
+          "maxLength": 2000
+        },
+        "tmdbId": {
+          "type": "integer",
+          "description": "TMDB numeric identifier (0 if unavailable)."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Average rating on a 0..10 scale."
+        },
+        "releaseYear": {
+          "type": "integer",
+          "description": "Release year (0 if unknown)."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["tmdb", "anilist", "manual"],
+          "description": "Source provider of the cached poster."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "workId",
+        "workTitle",
+        "posterUrl",
+        "backdropUrl",
+        "synopsis",
+        "tmdbId",
+        "rating",
+        "releaseYear",
+        "source",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -227,6 +301,10 @@
     "/visitors/{visitorId}/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/VisitorNotification" },
       "description": "Per-visitor notifications created when an admin resolves a report."
+    },
+    "/anime_posters/{workId}": {
+      "schema": { "$ref": "#/entities/AnimePoster" },
+      "description": "Shared TMDB/AniList poster URL cache populated by administrator import."
     }
   }
 }

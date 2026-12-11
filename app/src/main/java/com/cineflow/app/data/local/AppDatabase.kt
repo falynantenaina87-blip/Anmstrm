@@ -128,6 +128,9 @@ interface CachedWorkDao {
     @Query("SELECT COUNT(*) FROM cached_works WHERE mediaType = :mediaType")
     suspend fun countByType(mediaType: String): Int
 
+    @Query("SELECT COUNT(*) FROM cached_works WHERE posterUrl != ''")
+    suspend fun countWithPoster(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(works: List<CachedWorkEntity>)
 
@@ -137,6 +140,28 @@ interface CachedWorkDao {
         totalEpisodes: Int,
         seasonsCount: Int,
         episodesCached: Boolean = true,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        "UPDATE cached_works SET " +
+            "posterUrl = CASE WHEN :posterUrl != '' THEN :posterUrl ELSE posterUrl END, " +
+            "backdropUrl = CASE WHEN :backdropUrl != '' THEN :backdropUrl ELSE backdropUrl END, " +
+            "synopsis = CASE WHEN synopsis = '' AND :synopsis != '' THEN :synopsis ELSE synopsis END, " +
+            "tmdbId = COALESCE(tmdbId, :tmdbId), " +
+            "rating = CASE WHEN rating <= 0.0 AND :rating > 0.0 THEN :rating ELSE rating END, " +
+            "releaseYear = CASE WHEN :releaseYear > 1900 THEN :releaseYear ELSE releaseYear END, " +
+            "updatedAt = :updatedAt " +
+            "WHERE id = :id"
+    )
+    suspend fun updateEnrichedMetadata(
+        id: String,
+        posterUrl: String,
+        backdropUrl: String,
+        synopsis: String,
+        tmdbId: Int?,
+        rating: Double,
+        releaseYear: Int,
         updatedAt: Long = System.currentTimeMillis()
     )
 

@@ -79,6 +79,19 @@ data class VisitorNotification(
     val createdAt: Long
 )
 
+data class AnimePosterEntry(
+    val workId: String,
+    val workTitle: String,
+    val posterUrl: String,
+    val backdropUrl: String,
+    val synopsis: String,
+    val tmdbId: Int,
+    val rating: Double,
+    val releaseYear: Int,
+    val source: String,
+    val updatedAt: Long = 0L
+)
+
 private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
     addOnSuccessListener { result ->
         if (cont.isActive) cont.resume(result)
@@ -460,6 +473,138 @@ object CommunityRepository {
         val authResult = auth.startActivityForSignInWithProvider(activity, provider).awaitResult()
         return authResult.user ?: throw IllegalStateException("Connexion Google annulée.")
     }
+
+    fun isCurrentUserAdmin(context: Context): Boolean {
+        val user = FirebaseCommunityClient.getAuth(context)?.currentUser ?: return false
+        return user.email?.equals("julianomail08@gmail.com", ignoreCase = true) == true &&
+            user.isEmailVerified
+    }
+
+    private fun normalizeHttpsUrlForFirestore(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isBlank() || clean.length > 500) return ""
+        return if (clean.startsWith("https://")) clean else ""
+    }
+
+    private fun buildAnimePosterPayload(entry: AnimePosterEntry): HashMap<String, Any?> {
+        val safeWorkId = sanitizeId(entry.workId)
+        val safeTitle = entry.workTitle.trim().take(180).ifBlank { "Animé" }
+        val safePoster = normalizeHttpsUrlForFirestore(entry.posterUrl)
+        val safeBackdrop = normalizeHttpsUrlForFirestore(entry.backdropUrl)
+        val safeSynopsis = entry.synopsis.trim().take(2000)
+        val safeTmdbId = entry.tmdbId.coerceIn(0, 100_000_000)
+        val safeRating = entry.rating.coerceIn(0.0, 10.0)
+        val safeYear = entry.releaseYear.coerceIn(0, 2100)
+        val safeSource = when (entry.source.trim().lowercase()) {
+            "tmdb", "anilist", "manual" -> entry.source.trim().lowercase()
+            else -> "tmdb"
+        }
+        return hashMapOf<String, Any?>(
+            "workId" to safeWorkId,
+            "workTitle" to safeTitle,
+            "posterUrl" to safePoster,
+            "backdropUrl" to safeBackdrop,
+            "synopsis" to safeSynopsis,
+            "tmdbId" to safeTmdbId,
+            "rating" to safeRating,
+            "releaseYear" to safeYear,
+            "source" to safeSource,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    suspend fun fetchAnimePoster(context: Context, workId: String): AnimePosterEntry? =
+        withContext(Dispatchers.IO) {
+            val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext null
+            val safeWorkId = sanitizeId(workId)
+            val doc = db.collection("anime_posters")
+                .document(safeWorkId)
+                .get()
+                .awaitResult()
+            if (!doc.exists()) return@withContext null
+            AnimePosterEntry(
+                workId = doc.getString("workId") ?: safeWorkId,
+                workTitle = doc.getString("workTitle").orEmpty(),
+                posterUrl = doc.getString("posterUrl").orEmpty(),
+                backdropUrl = doc.getString("backdropUrl").orEmpty(),
+                synopsis = doc.getString("synopsis").orEmpty(),
+                tmdbId = (doc.getLong("tmdbId") ?: 0L).toInt(),
+                rating = doc.getDouble("rating") ?: 0.0,
+                releaseYear = (doc.getLong("releaseYear") ?: 0L).toInt(),
+                source = doc.getString("source") ?: "tmdb",
+                updatedAt = doc.getMillis("updatedAt", 0L)
+            )
+        }
+
+    suspend fun upsertAnimePosterAsAdmin(context: Context, entry: AnimePosterEntry) =
+        withContext(Dispatchers.IO) {
+            val db = FirebaseCommunityClient.getFirestore(context)
+                ?: throw IllegalStateException("Firebase non configuré.")
+            val safeWorkId = sanitizeId(entry.workId)
+            db.collection("anime_posters")
+                .document(safeWorkId)
+                .set(buildAnimePosterPayload(entry.copy(workId = safeWorkId)))
+                .awaitResult()
+        }
+
+    suspend fun upsertAnimePostersBatchAsAdmin(
+        context: Context,
+        entries: List<AnimePosterEntry>
+    ): Int = withContext(Dispatchers.IO) {
+        if (entries.isEmpty()) return@withContext 0
+        val db = FirebaseCommunityClient.getFirestore(context)
+            ?: throw IllegalStateException("Firebase non configuré.")
+        var written = 0
+        entries.chunked(400).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { entry ->
+                val safeWorkId = sanitizeId(entry.workId)
+                val ref = db.collection("anime_posters").document(safeWorkId)
+                batch.set(ref, buildAnimePosterPayload(entry.copy(workId = safeWorkId)))
+            }
+            batch.commit().awaitResult()
+            written += chunk.size
+        }
+        written
+    }
+
+    suspend fun fetchAllPosterEntriesForAdmin(context: Context): List<AnimePosterEntry> =
+        withContext(Dispatchers.IO) {
+            val db = FirebaseCommunityClient.getFirestore(context)
+                ?: throw IllegalStateException("Firebase non configuré.")
+            val results = mutableListOf<AnimePosterEntry>()
+            var lastDoc: DocumentSnapshot? = null
+            while (true) {
+                var query = db.collection("anime_posters")
+                    .whereGreaterThan("workId", "")
+                    .orderBy("workId")
+                    .limit(500)
+                if (lastDoc != null) {
+                    query = query.startAfter(lastDoc)
+                }
+                val snap = query.get().awaitResult()
+                if (snap.isEmpty) break
+                snap.documents.forEach { doc ->
+                    results.add(
+                        AnimePosterEntry(
+                            workId = doc.getString("workId") ?: doc.id,
+                            workTitle = doc.getString("workTitle").orEmpty(),
+                            posterUrl = doc.getString("posterUrl").orEmpty(),
+                            backdropUrl = doc.getString("backdropUrl").orEmpty(),
+                            synopsis = doc.getString("synopsis").orEmpty(),
+                            tmdbId = (doc.getLong("tmdbId") ?: 0L).toInt(),
+                            rating = doc.getDouble("rating") ?: 0.0,
+                            releaseYear = (doc.getLong("releaseYear") ?: 0L).toInt(),
+                            source = doc.getString("source") ?: "tmdb",
+                            updatedAt = doc.getMillis("updatedAt", 0L)
+                        )
+                    )
+                }
+                if (snap.size() < 500) break
+                lastDoc = snap.documents.last()
+            }
+            results
+        }
 
     fun signOutAdmin(context: Context) {
         FirebaseCommunityClient.getAuth(context)?.signOut()

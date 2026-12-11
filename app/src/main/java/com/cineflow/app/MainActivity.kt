@@ -596,8 +596,6 @@ private fun AnimstreamApp() {
             catalog = catalog.map { item ->
                 if (item.id == hydrated.id) {
                     hydrated.copy(
-                        posterUrl = "",
-                        backdropUrl = "",
                         episodes = emptyList(),
                         episodesCached = hydrated.episodesCached,
                         cachedEpisodesCount = hydrated.cachedEpisodesCount
@@ -608,7 +606,23 @@ private fun AnimstreamApp() {
             }
             if (selectedWork?.id == hydrated.id) {
                 selectedWork = hydrated
-                val withPoster = repository.fetchSingleWorkTmdbDetail(hydrated)
+                val withPoster = repository.fetchSingleWorkTmdbDetail(hydrated, context)
+                if (withPoster.posterUrl.isNotBlank() || withPoster.backdropUrl.isNotBlank()) {
+                    catalog = catalog.map { item ->
+                        if (item.id == withPoster.id) {
+                            item.copy(
+                                posterUrl = withPoster.posterUrl.ifBlank { item.posterUrl },
+                                backdropUrl = withPoster.backdropUrl.ifBlank { item.backdropUrl },
+                                synopsis = withPoster.synopsis.ifBlank { item.synopsis },
+                                tmdbId = withPoster.tmdbId ?: item.tmdbId,
+                                rating = maxOf(item.rating, withPoster.rating),
+                                releaseYear = if (withPoster.releaseYear > 1900) withPoster.releaseYear else item.releaseYear
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                }
                 if (selectedWork?.id == withPoster.id) {
                     selectedWork = withPoster
                 }
@@ -2332,6 +2346,7 @@ private fun WorkCompactRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            val rowCtx = LocalContext.current
             Box(
                 modifier = Modifier
                     .size(40.dp)
@@ -2344,12 +2359,27 @@ private fun WorkCompactRow(
                     .border(1.dp, aura.primary.copy(alpha = 0.55f), RoundedCornerShape(11.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = work.titreSerie.take(2).uppercase(),
-                    color = aura.primary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Black
-                )
+                if (work.posterUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = remember(work.posterUrl) {
+                            ImageRequest.Builder(rowCtx)
+                                .data(work.posterUrl)
+                                .size(120, 160)
+                                .crossfade(true)
+                                .build()
+                        },
+                        contentDescription = work.titreSerie,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        text = work.titreSerie.take(2).uppercase(),
+                        color = aura.primary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(12.dp))
@@ -2433,6 +2463,7 @@ private fun WorkCatalogCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val cardCtx = LocalContext.current
                 Box(
                     modifier = Modifier
                         .size(38.dp)
@@ -2441,12 +2472,27 @@ private fun WorkCatalogCard(
                         .border(1.dp, aura.primary.copy(alpha = 0.6f), RoundedCornerShape(11.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = work.titreSerie.take(2).uppercase(),
-                        color = aura.primary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Black
-                    )
+                    if (work.posterUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = remember(work.posterUrl) {
+                                ImageRequest.Builder(cardCtx)
+                                    .data(work.posterUrl)
+                                    .size(120, 160)
+                                    .crossfade(true)
+                                    .build()
+                            },
+                            contentDescription = work.titreSerie,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text(
+                            text = work.titreSerie.take(2).uppercase(),
+                            color = aura.primary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
                 }
 
                 Icon(

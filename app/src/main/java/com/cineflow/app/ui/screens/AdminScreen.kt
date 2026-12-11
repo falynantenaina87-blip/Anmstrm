@@ -12,6 +12,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,14 +27,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.cineflow.app.data.FirebaseCommunityClient
+import com.cineflow.app.data.local.AppDatabase
+import com.cineflow.app.data.model.toGroupedWork
 import com.cineflow.app.data.repository.AnimeComment
+import com.cineflow.app.data.repository.AnimePosterEntry
 import com.cineflow.app.data.repository.AnimeReport
 import com.cineflow.app.data.repository.CommunityRepository
+import com.cineflow.app.data.repository.SupabaseCatalogRepository
 import com.cineflow.app.ui.components.formatCommunityDate
 import com.cineflow.app.ui.icons.CineFlowIcons
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val AdminBg = Color(0xFF08090C)
@@ -84,7 +93,7 @@ fun AdminScreen(
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
-    var activeSection by remember { mutableIntStateOf(0) } // 0 = Signalements, 1 = Commentaires
+    var activeSection by remember { mutableIntStateOf(0) } // 0 = Signalements, 1 = Commentaires, 2 = Affiches
     var reportFilter by remember { mutableStateOf("open") } // open, resolved, all
     var commentFilter by remember { mutableStateOf("unanswered") } // unanswered, all
 
@@ -93,10 +102,59 @@ fun AdminScreen(
     var isLoadingData by remember { mutableStateOf(false) }
     var dataError by remember { mutableStateOf<String?>(null) }
 
+    var catalogTotalCount by remember { mutableIntStateOf(0) }
+    var roomPosterCount by remember { mutableIntStateOf(0) }
+    var firestorePosterIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isSyncingPosters by remember { mutableStateOf(false) }
+    var isImportingPosters by remember { mutableStateOf(false) }
+    var importStopRequested by remember { mutableStateOf(false) }
+    var importForceOverwrite by remember { mutableStateOf(false) }
+    var importProcessed by remember { mutableIntStateOf(0) }
+    var importTotal by remember { mutableIntStateOf(0) }
+    var importSuccess by remember { mutableIntStateOf(0) }
+    var importNotFound by remember { mutableIntStateOf(0) }
+    var importCurrentTitle by remember { mutableStateOf("") }
+    var importStatusMessage by remember { mutableStateOf<String?>(null) }
+    var importError by remember { mutableStateOf<String?>(null) }
+
     val noteDrafts = remember { mutableStateMapOf<String, String>() }
     val replyDrafts = remember { mutableStateMapOf<String, String>() }
     var busyItemId by remember { mutableStateOf<String?>(null) }
     var pendingDeleteComment by remember { mutableStateOf<AnimeComment?>(null) }
+
+    suspend fun syncPosterIndexFromFirestore(): Set<String> {
+        val db = AppDatabase.getDatabase(context)
+        catalogTotalCount = runCatching { db.cachedWorkDao().countAll() }.getOrDefault(0)
+        roomPosterCount = runCatching { db.cachedWorkDao().countWithPoster() }.getOrDefault(0)
+
+        val entries = CommunityRepository.fetchAllPosterEntriesForAdmin(context)
+        val worksBySanitizedId = runCatching {
+            db.cachedWorkDao().getAllAtoZ().associateBy { CommunityRepository.sanitizeId(it.id) }
+        }.getOrDefault(emptyMap())
+
+        entries.forEach { entry ->
+            if (entry.posterUrl.isNotBlank()) {
+                val matchedRoom = worksBySanitizedId[entry.workId]
+                if (matchedRoom != null && matchedRoom.posterUrl.isBlank()) {
+                    runCatching {
+                        db.cachedWorkDao().updateEnrichedMetadata(
+                            id = matchedRoom.id,
+                            posterUrl = entry.posterUrl,
+                            backdropUrl = entry.backdropUrl.ifBlank { entry.posterUrl },
+                            synopsis = entry.synopsis,
+                            tmdbId = entry.tmdbId.takeIf { it > 0 },
+                            rating = entry.rating,
+                            releaseYear = entry.releaseYear
+                        )
+                    }
+                }
+            }
+        }
+        roomPosterCount = runCatching { db.cachedWorkDao().countWithPoster() }.getOrDefault(roomPosterCount)
+        val ids = entries.filter { it.posterUrl.isNotBlank() }.map { it.workId }.toSet()
+        firestorePosterIds = ids
+        return ids
+    }
 
     fun refreshAdminData() {
         if (currentUser == null) return
@@ -118,7 +176,144 @@ fun AdminScreen(
             }.onFailure { err ->
                 dataError = mapAdminError(err)
             }
+            runCatching { syncPosterIndexFromFirestore() }
+                .onFailure { err -> importError = mapAdminError(err) }
             isLoadingData = false
+        }
+    }
+
+    fun startPosterBatchImport() {
+        if (isImportingPosters) return
+        scope.launch {
+            isImportingPosters = true
+            importStopRequested = false
+            importProcessed = 0
+            importTotal = 0
+            importSuccess = 0
+            importNotFound = 0
+            importCurrentTitle = ""
+            importStatusMessage = null
+            importError = null
+
+            val repo = SupabaseCatalogRepository()
+            val db = AppDatabase.getDatabase(context)
+
+            try {
+                var works = db.cachedWorkDao().getAllAtoZ().map { it.toGroupedWork() }
+                if (works.isEmpty()) {
+                    importCurrentTitle = "Synchronisation du catalogue A–Z…"
+                    works = repo.syncAllTitlesAtoZ(context)
+                }
+                catalogTotalCount = works.size
+
+                importCurrentTitle = "Vérification des affiches déjà sur Firestore…"
+                val existingIds = syncPosterIndexFromFirestore().toMutableSet()
+
+                val targets = if (importForceOverwrite) {
+                    works
+                } else {
+                    works.filter { CommunityRepository.sanitizeId(it.id) !in existingIds }
+                }
+
+                if (targets.isEmpty()) {
+                    importStatusMessage = "Toutes les affiches du catalogue (${works.size}) sont déjà importées sur Firestore !"
+                    isImportingPosters = false
+                    return@launch
+                }
+
+                importTotal = targets.size
+                val pendingBatch = mutableListOf<AnimePosterEntry>()
+
+                for (groupChunk in targets.chunked(20)) {
+                    if (importStopRequested) break
+
+                    for (subChunk in groupChunk.chunked(4)) {
+                        if (importStopRequested) break
+                        importCurrentTitle = subChunk.firstOrNull()?.titreSerie.orEmpty()
+
+                        val resolvedList = coroutineScope {
+                            subChunk.map { work ->
+                                async {
+                                    val entry = if (work.posterUrl.startsWith("https://")) {
+                                        AnimePosterEntry(
+                                            workId = CommunityRepository.sanitizeId(work.id),
+                                            workTitle = work.titreSerie.trim().take(180).ifBlank { "Animé" },
+                                            posterUrl = work.posterUrl,
+                                            backdropUrl = work.backdropUrl.ifBlank { work.posterUrl },
+                                            synopsis = work.synopsis,
+                                            tmdbId = work.tmdbId ?: 0,
+                                            rating = work.rating,
+                                            releaseYear = work.releaseYear,
+                                            source = "tmdb"
+                                        )
+                                    } else {
+                                        runCatching { repo.fetchExternalPosterEntryForAdminImport(work) }.getOrNull()
+                                    }
+                                    work to entry
+                                }
+                            }.map { it.await() }
+                        }
+
+                        resolvedList.forEach { (work, entry) ->
+                            importProcessed++
+                            if (entry != null && entry.posterUrl.isNotBlank()) {
+                                pendingBatch.add(entry)
+                                runCatching {
+                                    db.cachedWorkDao().updateEnrichedMetadata(
+                                        id = work.id,
+                                        posterUrl = entry.posterUrl,
+                                        backdropUrl = entry.backdropUrl,
+                                        synopsis = entry.synopsis,
+                                        tmdbId = entry.tmdbId.takeIf { it > 0 },
+                                        rating = entry.rating,
+                                        releaseYear = entry.releaseYear
+                                    )
+                                }
+                            } else {
+                                importNotFound++
+                            }
+                        }
+                        delay(150L)
+                    }
+
+                    if (pendingBatch.isNotEmpty()) {
+                        val toWrite = pendingBatch.toList()
+                        CommunityRepository.upsertAnimePostersBatchAsAdmin(context, toWrite)
+                        toWrite.forEach { existingIds.add(it.workId) }
+                        firestorePosterIds = existingIds.toSet()
+                        importSuccess += toWrite.size
+                        pendingBatch.clear()
+                        roomPosterCount = runCatching { db.cachedWorkDao().countWithPoster() }.getOrDefault(roomPosterCount)
+                    }
+                }
+
+                if (pendingBatch.isNotEmpty()) {
+                    val toWrite = pendingBatch.toList()
+                    CommunityRepository.upsertAnimePostersBatchAsAdmin(context, toWrite)
+                    toWrite.forEach { existingIds.add(it.workId) }
+                    firestorePosterIds = existingIds.toSet()
+                    importSuccess += toWrite.size
+                    pendingBatch.clear()
+                    roomPosterCount = runCatching { db.cachedWorkDao().countWithPoster() }.getOrDefault(roomPosterCount)
+                }
+
+                importStatusMessage = if (importStopRequested) {
+                    "Import mis en pause : $importSuccess affiche(s) enregistrée(s) sur Firestore."
+                } else {
+                    "Import terminé : $importSuccess affiche(s) envoyée(s) vers Firestore ($importNotFound introuvable(s))."
+                }
+            } catch (err: Throwable) {
+                importError = if (err is FirebaseFirestoreException &&
+                    err.code == FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED
+                ) {
+                    "Quota journalier Firestore atteint. Les $importSuccess affiches déjà envoyées sont sauvegardées ; reprenez demain."
+                } else {
+                    mapAdminError(err)
+                }
+            } finally {
+                importCurrentTitle = ""
+                isImportingPosters = false
+            }
         }
     }
 
@@ -128,7 +323,9 @@ fun AdminScreen(
         } else {
             reports = emptyList()
             comments = emptyList()
+            firestorePosterIds = emptySet()
             dataError = null
+            importError = null
         }
     }
 
@@ -357,7 +554,7 @@ fun AdminScreen(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Surface(
                     onClick = { activeSection = 0 },
@@ -368,11 +565,13 @@ fun AdminScreen(
                         .border(1.dp, if (activeSection == 0) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
                 ) {
                     Text(
-                        text = "Signalements ($openCount)",
+                        text = "Signal. ($openCount)",
                         color = if (activeSection == 0) Color.White else AdminMuted,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
                     )
                 }
                 Surface(
@@ -384,11 +583,31 @@ fun AdminScreen(
                         .border(1.dp, if (activeSection == 1) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
                 ) {
                     Text(
-                        text = "Commentaires ($unansweredCount)",
+                        text = "Avis ($unansweredCount)",
                         color = if (activeSection == 1) Color.White else AdminMuted,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
+                    )
+                }
+                Surface(
+                    onClick = { activeSection = 2 },
+                    color = if (activeSection == 2) AdminCrimson else AdminSurface,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .border(1.dp, if (activeSection == 2) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                ) {
+                    Text(
+                        text = "Affiches (${firestorePosterIds.size})",
+                        color = if (activeSection == 2) Color.White else AdminMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
                     )
                 }
             }
@@ -431,7 +650,7 @@ fun AdminScreen(
                         )
                     )
                 }
-            } else {
+            } else if (activeSection == 1) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = commentFilter == "unanswered",
@@ -655,7 +874,7 @@ fun AdminScreen(
                         }
                     }
                 }
-            } else {
+            } else if (activeSection == 1) {
                 val displayedComments = remember(comments, commentFilter) {
                     if (commentFilter == "unanswered") comments.filter { it.adminReply.isBlank() }
                     else comments
@@ -794,6 +1013,290 @@ fun AdminScreen(
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    item {
+                        Surface(
+                            color = AdminSurface,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, AdminBorder, RoundedCornerShape(16.dp))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = CineFlowIcons.CloudDownload,
+                                        contentDescription = null,
+                                        tint = AdminCrimsonBright,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = "Cache d'affiches TMDB -> Firestore",
+                                        color = Color.White,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                Text(
+                                    text = "Importe les URLs d'affiches TMDB/AniList dans Firestore (/anime_posters). Les utilisateurs chargent ensuite les images directement depuis Firestore puis Room sans rappeler l'API TMDB.",
+                                    color = AdminMuted,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        color = AdminBg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .border(1.dp, AdminBorder, RoundedCornerShape(10.dp))
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Text("Catalogue", color = AdminSubtle, fontSize = 10.sp)
+                                            Text(
+                                                text = "$catalogTotalCount",
+                                                color = Color.White,
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        color = AdminBg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .border(1.dp, AdminBorder, RoundedCornerShape(10.dp))
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Text("Firestore", color = AdminSubtle, fontSize = 10.sp)
+                                            Text(
+                                                text = "${firestorePosterIds.size}",
+                                                color = Color(0xFF34D399),
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        color = AdminBg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .border(1.dp, AdminBorder, RoundedCornerShape(10.dp))
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Text("Cache local", color = AdminSubtle, fontSize = 10.sp)
+                                            Text(
+                                                text = "$roomPosterCount",
+                                                color = AdminCrimsonBright,
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Ré-importer les animés déjà présents",
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Laissez désactivé pour reprendre uniquement les manquants.",
+                                            color = AdminSubtle,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    Switch(
+                                        checked = importForceOverwrite,
+                                        onCheckedChange = { if (!isImportingPosters) importForceOverwrite = it },
+                                        enabled = !isImportingPosters
+                                    )
+                                }
+
+                                if (isImportingPosters) {
+                                    val progress = if (importTotal > 0) {
+                                        (importProcessed.toFloat() / importTotal.toFloat()).coerceIn(0f, 1f)
+                                    } else {
+                                        0f
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (importTotal > 0) {
+                                            LinearProgressIndicator(
+                                                progress = { progress },
+                                                color = AdminCrimson,
+                                                trackColor = AdminBorder,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(6.dp)
+                                            )
+                                        } else {
+                                            LinearProgressIndicator(
+                                                color = AdminCrimson,
+                                                trackColor = AdminBorder,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(6.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = if (importTotal > 0) {
+                                                "$importProcessed / $importTotal traités · $importSuccess importés · $importNotFound absents"
+                                            } else {
+                                                importCurrentTitle.ifBlank { "Préparation de l'import…" }
+                                            },
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (importCurrentTitle.isNotBlank() && importTotal > 0) {
+                                            Text(
+                                                text = "En cours : $importCurrentTitle",
+                                                color = AdminMuted,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (!importStatusMessage.isNullOrBlank()) {
+                                    Surface(
+                                        color = Color(0xFF064E3B),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = importStatusMessage.orEmpty(),
+                                            color = Color(0xFF6EE7B7),
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
+
+                                if (!importError.isNullOrBlank()) {
+                                    Surface(
+                                        color = Color(0x33EF4444),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = importError.orEmpty(),
+                                            color = Color(0xFFFCA5A5),
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (!isImportingPosters) {
+                                        Button(
+                                            onClick = { startPosterBatchImport() },
+                                            colors = ButtonDefaults.buttonColors(containerColor = AdminCrimson),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.PlayArrow,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "Importer vers Firestore",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = { importStopRequested = true },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF991B1B)),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = if (importStopRequested) "Arrêt en cours…" else "Mettre en pause",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+
+                                    OutlinedButton(
+                                        enabled = !isImportingPosters && !isSyncingPosters,
+                                        onClick = {
+                                            scope.launch {
+                                                isSyncingPosters = true
+                                                importError = null
+                                                runCatching { syncPosterIndexFromFirestore() }
+                                                    .onSuccess { ids ->
+                                                        importStatusMessage = "${ids.size} affiche(s) synchronisée(s) depuis Firestore."
+                                                    }
+                                                    .onFailure { err ->
+                                                        importError = mapAdminError(err)
+                                                    }
+                                                isSyncingPosters = false
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        if (isSyncingPosters) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = AdminCrimsonBright
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Default.Refresh,
+                                                contentDescription = "Synchroniser",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }

@@ -240,6 +240,45 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidAnimePoster(data) {
+      return data.keys().hasAll([
+          'workId',
+          'workTitle',
+          'posterUrl',
+          'backdropUrl',
+          'synopsis',
+          'tmdbId',
+          'rating',
+          'releaseYear',
+          'source',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'workId',
+          'workTitle',
+          'posterUrl',
+          'backdropUrl',
+          'synopsis',
+          'tmdbId',
+          'rating',
+          'releaseYear',
+          'source',
+          'updatedAt'
+        ]) &&
+        isValidId(data.workId) &&
+        data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
+        data.posterUrl is string && data.posterUrl.size() <= 500 &&
+        (data.posterUrl.size() == 0 || data.posterUrl.matches('^https://.*')) &&
+        data.backdropUrl is string && data.backdropUrl.size() <= 500 &&
+        (data.backdropUrl.size() == 0 || data.backdropUrl.matches('^https://.*')) &&
+        data.synopsis is string && data.synopsis.size() <= 2000 &&
+        data.tmdbId is int && data.tmdbId >= 0 && data.tmdbId <= 100000000 &&
+        data.rating is number && data.rating >= 0 && data.rating <= 10 &&
+        data.releaseYear is int && data.releaseYear >= 0 && data.releaseYear <= 2100 &&
+        data.source in ['tmdb', 'anilist', 'manual'] &&
+        data.updatedAt == request.time;
+    }
+
     match /admins/{adminUid} {
       allow get: if isSignedIn() && request.auth.uid == adminUid;
       allow list, create, update, delete: if false;
@@ -303,6 +342,31 @@ service cloud.firestore {
         incoming().message == existing().message &&
         incoming().createdAt == existing().createdAt;
       allow delete: if isValidVisitorId(visitorId) && isValidId(notificationId) && (resource.data.visitorId == visitorId || isAdmin());
+    }
+
+    match /anime_posters/{workId} {
+      allow get: if isValidId(workId);
+      allow list: if isAdmin() && resource.data.workId is string && resource.data.workId.size() >= 1;
+      allow create: if isValidId(workId) &&
+        isAdmin() &&
+        isValidAnimePoster(incoming()) &&
+        incoming().workId == workId;
+      allow update: if isValidId(workId) &&
+        isAdmin() &&
+        isValidAnimePoster(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'workTitle',
+          'posterUrl',
+          'backdropUrl',
+          'synopsis',
+          'tmdbId',
+          'rating',
+          'releaseYear',
+          'source',
+          'updatedAt'
+        ]) &&
+        incoming().workId == existing().workId;
+      allow delete: if isValidId(workId) && isAdmin();
     }
   }
 }
