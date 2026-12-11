@@ -1,10 +1,22 @@
 package com.cineflow.app.ui.screens
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,6 +31,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -28,9 +41,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cineflow.app.data.local.DownloadPreferences
 import com.cineflow.app.data.local.DownloadStatus
 import com.cineflow.app.data.local.DownloadedEpisodeEntity
 import com.cineflow.app.data.local.PlaybackProgressEntity
+import com.cineflow.app.ui.components.CircularVaultProgressRing
+import com.cineflow.app.ui.components.NeonTagBadge
+import com.cineflow.app.ui.components.ShimmerProgressBar
+import com.cineflow.app.ui.components.rememberHapticTrigger
+import com.cineflow.app.ui.components.resolveAnimeAura
+import com.cineflow.app.ui.components.tactilePressScale
 import com.cineflow.app.ui.icons.CineFlowIcons
 import com.cineflow.app.worker.OfflineVideoThumbnails
 
@@ -138,10 +158,38 @@ fun DownloadsScreen(
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
     onDelete: (String) -> Unit,
-    onResumeAll: (Set<String>?) -> Unit = {}
+    onResumeAll: (Set<String>?) -> Unit = {},
+    onWifiOnlyChanged: (Boolean) -> Unit = {},
+    onSuperSpeedChanged: (Boolean) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val playlists = remember(downloads) { buildAnimePlaylists(downloads) }
     var selectedPlaylistKey by remember { mutableStateOf<String?>(null) }
+
+    var wifiOnlyEnabled by remember { mutableStateOf(DownloadPreferences.isWifiOnly(context)) }
+    var superSpeedEnabled by remember { mutableStateOf(DownloadPreferences.isSuperSpeed(context)) }
+    var isWifiConnected by remember { mutableStateOf(DownloadPreferences.isWifiConnected(context)) }
+
+    DisposableEffect(context) {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                isWifiConnected = DownloadPreferences.isWifiConnected(context)
+            }
+
+            override fun onLost(network: Network) {
+                isWifiConnected = DownloadPreferences.isWifiConnected(context)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                isWifiConnected = DownloadPreferences.isWifiConnected(context)
+            }
+        }
+        runCatching { cm?.registerDefaultNetworkCallback(callback) }
+        onDispose {
+            runCatching { cm?.unregisterNetworkCallback(callback) }
+        }
+    }
 
     val activePlaylist = remember(playlists, selectedPlaylistKey) {
         playlists.firstOrNull { it.key == selectedPlaylistKey }
@@ -162,52 +210,105 @@ fun DownloadsScreen(
         it.status == DownloadStatus.ERROR.name || it.status == DownloadStatus.PAUSED.name
     }
 
-    Column(
+    val triggerHaptic = rememberHapticTrigger()
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF08090C))
-            .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        if (activePlaylist == null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Playlists Hors-ligne",
-                        color = Color.White,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${playlists.size} playlist(s) • $totalCompletedCount épisode(s) disponible(s) sans connexion",
-                        color = Color(0xFFA1A1AA),
-                        fontSize = 13.sp
-                    )
-                }
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x24E11D48), Color.Transparent),
+                    center = Offset(size.width * 0.85f, 36.dp.toPx()),
+                    radius = size.width * 0.65f
+                ),
+                center = Offset(size.width * 0.85f, 36.dp.toPx()),
+                radius = size.width * 0.65f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x1838BDF8), Color.Transparent),
+                    center = Offset(size.width * 0.14f, 110.dp.toPx()),
+                    radius = size.width * 0.55f
+                ),
+                center = Offset(size.width * 0.14f, 110.dp.toPx()),
+                radius = size.width * 0.55f
+            )
+        }
 
-                if (recoverableCount > 0) {
-                    OutlinedButton(
-                        onClick = { onResumeAll(null) },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            tint = Color(0xFFF43F5E),
-                            modifier = Modifier.size(16.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            if (activePlaylist == null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        NeonTagBadge(
+                            text = "COFFRE HORS-LIGNE",
+                            accentColor = Color(0xFFF43F5E),
+                            containerColor = Color(0xFF1A0E16)
                         )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Tout reprendre", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Playlists Hors-ligne",
+                            color = Color.White,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "${playlists.size} playlist(s) • $totalCompletedCount épisode(s) prêt(s)",
+                            color = Color(0xFFA1A1AA),
+                            fontSize = 13.sp
+                        )
+                    }
+
+                    if (recoverableCount > 0) {
+                        OutlinedButton(
+                            onClick = {
+                                triggerHaptic()
+                                onResumeAll(null)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color(0xFFF43F5E),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Tout reprendre", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
+
+            DownloadModesCard(
+                wifiOnlyEnabled = wifiOnlyEnabled,
+                isWifiConnected = isWifiConnected,
+                superSpeedEnabled = superSpeedEnabled,
+                onToggleWifiOnly = { enabled ->
+                    wifiOnlyEnabled = enabled
+                    DownloadPreferences.setWifiOnly(context, enabled)
+                    onWifiOnlyChanged(enabled)
+                },
+                onToggleSuperSpeed = { enabled ->
+                    superSpeedEnabled = enabled
+                    DownloadPreferences.setSuperSpeed(context, enabled)
+                    onSuperSpeedChanged(enabled)
+                }
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
 
             if (playlists.isEmpty()) {
                 Box(
@@ -379,12 +480,245 @@ fun DownloadsScreen(
                     DownloadItemCard(
                         item = item,
                         playbackProgress = playbackProgressMap[item.id],
+                        wifiOnlyEnabled = wifiOnlyEnabled,
+                        isWifiConnected = isWifiConnected,
                         onPlayOffline = { onPlayOffline(item) },
                         onPause = { onPause(item.id) },
                         onResume = { onResume(item.id) },
                         onDelete = { onDelete(item.id) }
                     )
                 }
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun DownloadModesCard(
+    wifiOnlyEnabled: Boolean,
+    isWifiConnected: Boolean,
+    superSpeedEnabled: Boolean,
+    onToggleWifiOnly: (Boolean) -> Unit,
+    onToggleSuperSpeed: (Boolean) -> Unit
+) {
+    val triggerHaptic = rememberHapticTrigger()
+    val infiniteTransition = rememberInfiniteTransition(label = "superSpeedRadar")
+    val radarPulse by infiniteTransition.animateFloat(
+        initialValue = 0.40f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1050),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "radarPulse"
+    )
+
+    val borderBrush = when {
+        superSpeedEnabled -> Brush.horizontalGradient(
+            colors = listOf(
+                Color(0xFFE11D48).copy(alpha = radarPulse),
+                Color(0xFFFBBF24).copy(alpha = radarPulse),
+                Color(0xFFA855F7).copy(alpha = radarPulse)
+            )
+        )
+        wifiOnlyEnabled -> Brush.horizontalGradient(
+            colors = listOf(Color(0x7738BDF8), Color(0xFF242938))
+        )
+        else -> Brush.horizontalGradient(
+            colors = listOf(Color(0xFF242938), Color(0xFF242938))
+        )
+    }
+
+    Surface(
+        color = Color(0xFF10131C),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(if (superSpeedEnabled) 1.3.dp else 1.dp, borderBrush, RoundedCornerShape(18.dp))
+    ) {
+        Column(
+            modifier = Modifier
+                .then(
+                    if (superSpeedEnabled) {
+                        Modifier.background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color(0x1CE11D48),
+                                    Color(0x10FBBF24),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        triggerHaptic()
+                        onToggleWifiOnly(!wifiOnlyEnabled)
+                    }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            if (wifiOnlyEnabled) Color(0x2838BDF8) else Color(0xFF171A24)
+                        )
+                        .border(
+                            0.8.dp,
+                            if (wifiOnlyEnabled) Color(0x6638BDF8) else Color(0xFF242938),
+                            RoundedCornerShape(11.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = CineFlowIcons.Wifi,
+                        contentDescription = null,
+                        tint = if (wifiOnlyEnabled) Color(0xFF38BDF8) else Color(0xFFA1A1AA),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Mode Wi-Fi uniquement",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val wifiSubtitle = when {
+                        wifiOnlyEnabled && !isWifiConnected ->
+                            "En attente du Wi-Fi (données mobiles)"
+                        wifiOnlyEnabled ->
+                            "Actif · Télécharge uniquement en Wi-Fi"
+                        else ->
+                            "Désactivé · Wi-Fi et données mobiles"
+                    }
+                    Text(
+                        text = wifiSubtitle,
+                        color = if (wifiOnlyEnabled && !isWifiConnected) Color(0xFFFBBF24) else Color(0xFFA1A1AA),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = wifiOnlyEnabled,
+                    onCheckedChange = {
+                        triggerHaptic()
+                        onToggleWifiOnly(it)
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = Color(0xFF0284C7),
+                        uncheckedThumbColor = Color(0xFFA1A1AA),
+                        uncheckedTrackColor = Color(0xFF1F2433)
+                    )
+                )
+            }
+
+            HorizontalDivider(
+                color = Color(0xFF1F2433),
+                modifier = Modifier.padding(vertical = 6.dp)
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        triggerHaptic()
+                        onToggleSuperSpeed(!superSpeedEnabled)
+                    }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            if (superSpeedEnabled) {
+                                Brush.linearGradient(
+                                    colors = listOf(Color(0x44E11D48), Color(0x33FBBF24))
+                                )
+                            } else {
+                                Brush.linearGradient(
+                                    colors = listOf(Color(0xFF171A24), Color(0xFF171A24))
+                                )
+                            }
+                        )
+                        .border(
+                            0.9.dp,
+                            if (superSpeedEnabled) Color(0xFFFBBF24).copy(alpha = radarPulse) else Color(0xFF242938),
+                            RoundedCornerShape(11.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = CineFlowIcons.Bolt,
+                        contentDescription = null,
+                        tint = if (superSpeedEnabled) Color(0xFFFBBF24) else Color(0xFFA1A1AA),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Mode Super Vitesse",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (superSpeedEnabled) {
+                            NeonTagBadge(
+                                text = "TURBO",
+                                accentColor = Color(0xFFFBBF24),
+                                containerColor = Color(0xFF23131A)
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (superSpeedEnabled) {
+                            "Activé · Vitesse maximale (100% du débit)"
+                        } else {
+                            "Mode normal · Vitesse réduite 1,8×"
+                        },
+                        color = if (superSpeedEnabled) Color(0xFFFDA4AF) else Color(0xFFA1A1AA),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = superSpeedEnabled,
+                    onCheckedChange = {
+                        triggerHaptic()
+                        onToggleSuperSpeed(it)
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = Color(0xFFE11D48),
+                        uncheckedThumbColor = Color(0xFFA1A1AA),
+                        uncheckedTrackColor = Color(0xFF1F2433)
+                    )
+                )
             }
         }
     }
@@ -399,6 +733,8 @@ private fun AnimePlaylistCard(
     onResumePlaylist: () -> Unit
 ) {
     val context = LocalContext.current
+    val aura = remember(playlist.key) { resolveAnimeAura(playlist.key) }
+    val interactionSource = remember { MutableInteractionSource() }
     val recoverable = playlist.errorCount + playlist.pausedCount
     val ratio = if (playlist.items.isNotEmpty()) {
         playlist.completedCount.toFloat() / playlist.items.size.toFloat()
@@ -427,64 +763,108 @@ private fun AnimePlaylistCard(
 
     Surface(
         onClick = onOpen,
+        interactionSource = interactionSource,
         color = Color(0xFF11131B),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, Color(0xFF242938), RoundedCornerShape(16.dp))
+            .tactilePressScale(interactionSource, pressedScale = 0.98f)
+            .border(
+                1.dp,
+                Brush.horizontalGradient(
+                    colors = listOf(aura.primary.copy(alpha = 0.50f), Color(0xFF242938))
+                ),
+                RoundedCornerShape(18.dp)
+            )
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(
+            modifier = Modifier
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(aura.surfaceTint.copy(alpha = 0.35f), Color.Transparent)
+                    )
+                )
+                .padding(14.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // Boîtier collector empilé (effet de profondeur derrière la vignette)
                 Box(
                     modifier = Modifier
-                        .width(96.dp)
-                        .height(60.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF171A24))
-                        .border(1.dp, Color(0xFF242938), RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center
+                        .width(104.dp)
+                        .height(68.dp)
                 ) {
-                    val bmp = playlistThumb
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = playlist.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(Color.Transparent, Color(0xAA000000))
-                                    )
-                                )
-                        )
-                        Text(
-                            text = "${playlist.items.size} ép.",
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(horizontal = 6.dp, vertical = 4.dp)
-                        )
-                    } else {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = playlist.title.take(2).uppercase(),
-                                color = Color(0xFFF43F5E),
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Black
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 0.dp, y = 0.dp)
+                            .width(92.dp)
+                            .height(56.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF191D2B))
+                            .border(0.8.dp, aura.primary.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .offset(x = (-2).dp, y = 1.dp)
+                            .width(94.dp)
+                            .height(58.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF161926))
+                            .border(0.8.dp, aura.primary.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .width(96.dp)
+                            .height(60.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(aura.surfaceTint)
+                            .border(1.1.dp, aura.primary.copy(alpha = 0.65f), RoundedCornerShape(11.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bmp = playlistThumb
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = playlist.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
-                            Spacer(modifier = Modifier.height(2.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(Color.Transparent, Color(0xBB000000))
+                                        )
+                                    )
+                            )
                             Text(
                                 text = "${playlist.items.size} ép.",
-                                color = Color(0xFFA1A1AA),
+                                color = Color.White,
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Black,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
                             )
+                        } else {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = playlist.title.take(2).uppercase(),
+                                    color = aura.primary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${playlist.items.size} ép.",
+                                    color = Color(0xFFA1A1AA),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
@@ -499,14 +879,15 @@ private fun AnimePlaylistCard(
                         Icon(
                             imageVector = CineFlowIcons.PlaylistPlay,
                             contentDescription = null,
-                            tint = Color(0xFFF43F5E),
+                            tint = aura.primary,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "Playlist",
-                            color = Color(0xFFF43F5E),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            text = "BOÎTIER COLLECTOR",
+                            color = aura.primary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.7.sp
                         )
                     }
 
@@ -516,7 +897,7 @@ private fun AnimePlaylistCard(
                         text = playlist.title,
                         color = Color.White,
                         fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -561,20 +942,30 @@ private fun AnimePlaylistCard(
                             )
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    LinearProgressIndicator(
-                        progress = { ratio.coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = Color(0xFFE11D48),
-                        trackColor = Color(0xFF242938)
-                    )
                 }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                CircularVaultProgressRing(
+                    completed = playlist.completedCount,
+                    total = playlist.items.size,
+                    accentColor = aura.primary,
+                    size = 44.dp
+                )
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            ShimmerProgressBar(
+                progress = ratio.coerceIn(0f, 1f),
+                accentColor = aura.primary,
+                secondaryColor = if (playlist.completedCount >= playlist.items.size && playlist.items.isNotEmpty()) {
+                    Color(0xFF34D399)
+                } else {
+                    Color(0xFFFBBF24)
+                },
+                height = 5.dp
+            )
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -642,6 +1033,8 @@ private fun AnimePlaylistCard(
 private fun DownloadItemCard(
     item: DownloadedEpisodeEntity,
     playbackProgress: PlaybackProgressEntity? = null,
+    wifiOnlyEnabled: Boolean = false,
+    isWifiConnected: Boolean = true,
     onPlayOffline: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
@@ -652,8 +1045,9 @@ private fun DownloadItemCard(
     val isDetecting = item.status == DownloadStatus.DETECTING.name
     val isDownloading = item.status == DownloadStatus.DOWNLOADING.name
     val isQueued = item.status == DownloadStatus.QUEUED.name
-    val isPreDetecting = isQueued && item.preDetectStatus == "DETECTING"
-    val isPreReady = isQueued && item.preDetectStatus == "READY"
+    val isWaitingWifi = isQueued && (item.errorMessage.contains("Wi-Fi", ignoreCase = true) || (wifiOnlyEnabled && !isWifiConnected))
+    val isPreDetecting = isQueued && !isWaitingWifi && item.preDetectStatus == "DETECTING"
+    val isPreReady = isQueued && !isWaitingWifi && item.preDetectStatus == "READY"
     val isPaused = item.status == DownloadStatus.PAUSED.name
     val isError = item.status == DownloadStatus.ERROR.name
     val isWaitingBytes = isDetecting || isPreDetecting || (isDownloading && item.progress <= 0)
@@ -683,12 +1077,20 @@ private fun DownloadItemCard(
         }
     }
 
+    val itemBorderBrush = when {
+        isCompleted -> Brush.horizontalGradient(listOf(Color(0x7710B981), Color(0xFF242938)))
+        isDownloading || isDetecting -> Brush.horizontalGradient(listOf(Color(0x99F43F5E), Color(0x66FBBF24)))
+        isWaitingWifi -> Brush.horizontalGradient(listOf(Color(0x77FBBF24), Color(0xFF242938)))
+        isError -> Brush.horizontalGradient(listOf(Color(0x77F87171), Color(0xFF242938)))
+        else -> Brush.horizontalGradient(listOf(Color(0xFF242938), Color(0xFF242938)))
+    }
+
     Surface(
         color = Color(0xFF11131B),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, Color(0xFF242938), RoundedCornerShape(16.dp))
+            .border(1.dp, itemBorderBrush, RoundedCornerShape(16.dp))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -789,6 +1191,7 @@ private fun DownloadItemCard(
                         isDetecting -> "Détection multi-robots… (0%) • ${item.language} • $qualityTag"
                         isDownloading && item.progress <= 0 -> "Connexion au flux (0%) • ${item.language} • $qualityTag$sizeSuffix"
                         isDownloading -> "Téléchargement ${item.progress}% • ${item.language} • $qualityTag$sizeSuffix"
+                        isWaitingWifi -> "En attente du Wi-Fi (${item.progress}%) • ${item.language} • $qualityTag"
                         isPreDetecting -> "Pré-détection du flux… (0%) • ${item.language} • $qualityTag"
                         isPreReady -> "En attente · Flux prêt • ${item.language} • $qualityTag"
                         isPaused -> "En pause (${item.progress}%) • ${item.language} • $qualityTag$sizeSuffix"
@@ -799,7 +1202,7 @@ private fun DownloadItemCard(
                         isCompleted -> Color(0xFF34D399)
                         isError -> Color(0xFFF87171)
                         isPreReady -> Color(0xFF38BDF8)
-                        isPaused || isDetecting || isPreDetecting -> Color(0xFFFBBF24)
+                        isWaitingWifi || isPaused || isDetecting || isPreDetecting -> Color(0xFFFBBF24)
                         else -> Color(0xFFE4E4E7)
                     }
                     Row(
@@ -880,26 +1283,20 @@ private fun DownloadItemCard(
 
             if (!isCompleted) {
                 Spacer(modifier = Modifier.height(10.dp))
-                if (isWaitingBytes) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = Color(0xFFE11D48),
-                        trackColor = Color(0xFF242938)
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        progress = { (item.progress.coerceIn(0, 100)) / 100f },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = if (isError) Color(0xFFF43F5E) else Color(0xFFE11D48),
-                        trackColor = Color(0xFF242938)
-                    )
-                }
+                ShimmerProgressBar(
+                    progress = if (isWaitingBytes) null else (item.progress.coerceIn(0, 100)) / 100f,
+                    accentColor = when {
+                        isError -> Color(0xFFF87171)
+                        isWaitingWifi || isPaused -> Color(0xFFFBBF24)
+                        else -> Color(0xFFE11D48)
+                    },
+                    secondaryColor = when {
+                        isError -> Color(0xFFF43F5E)
+                        isWaitingWifi || isPaused -> Color(0xFFFDE047)
+                        else -> Color(0xFFFBBF24)
+                    },
+                    height = 6.dp
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))

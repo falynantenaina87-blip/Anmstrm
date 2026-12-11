@@ -196,4 +196,32 @@ object CineFlowIcons {
             "M11 7L9.6 8.4l2.6 2.6H2v2h10.2l-2.6 2.6L11 17l5-5-5-5zm9 12h-8v2h8c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2h-8v2h8v14z"
         )
     }
+
+    val Wifi: ImageVector by lazy {
+        buildIcon(
+            "Wifi",
+            "M1 9l2 2c4.97-4.97 13.03-4.97 18 0l2-2C16.93 2.93 7.08 2.93 1 9zm8 8l3 3 3-3c-1.65-1.66-4.34-1.66-6 0zm-4-4l2 2c2.76-2.76 7.24-2.76 10 0l2-2C15.14 9.14 8.87 9.14 5 13z"
+        )
+    }
+
+    val Bolt: ImageVector by lazy {
+        buildIcon(
+            "Bolt",
+            "M13 2L4 14h7l-1 8 9-12h-7l1-8z"
+        )
+    }
+
+    val CloudDownload: ImageVector by lazy {
+        buildIcon(
+            "CloudDownload",
+            "M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"
+        )
+    }
+
+    val ArrowDownward: ImageVector by lazy {
+        buildIcon(
+            "ArrowDownward",
+            "M20 12l-1.41-1.41L13 16.17V4h-2v12.17l-5.58-5.59L4 12l8 8 8-8z"
+        )
+    }
 }

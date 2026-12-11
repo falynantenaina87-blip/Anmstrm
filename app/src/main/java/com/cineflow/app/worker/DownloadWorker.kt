@@ -20,6 +20,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.cineflow.app.data.local.AppDatabase
+import com.cineflow.app.data.local.DownloadPreferences
 import com.cineflow.app.data.local.DownloadStatus
 import com.cineflow.app.data.model.DownloadQuality
 import com.cineflow.app.data.model.GroupedEpisode
@@ -193,6 +194,19 @@ class DownloadWorker(
         CineFlowDownloadService.ensureNotificationChannel(applicationContext)
 
         val preservedProgress = entity.progress.coerceIn(0, 99)
+
+        // Vérifier si le mode Wi-Fi uniquement est actif sans connexion Wi-Fi
+        if (DownloadPreferences.isWifiOnly(applicationContext) && !DownloadPreferences.isWifiConnected(applicationContext)) {
+            dao.updateError(
+                id = episodeKey,
+                status = DownloadStatus.QUEUED.name,
+                progress = preservedProgress,
+                errorMessage = "En attente du Wi-Fi"
+            )
+            safeSetForeground(entity.title, "En attente de connexion Wi-Fi…")
+            DownloadQueueManager.schedulePendingWork(applicationContext, forceReplace = true)
+            return Result.success()
+        }
 
         // 1. Vérifier si un téléchargement direct ou Media3 existe déjà sur disque
         val existingDirectFile = DirectDownloader.getCompletedFileIfExists(applicationContext, episodeKey)
@@ -432,6 +446,7 @@ class DownloadWorker(
                     var lastDirectPct = preservedProgress
 
                     try {
+                        val isSuperSpeed = DownloadPreferences.isSuperSpeed(applicationContext)
                         val result = DirectDownloader.parallel(
                             context = applicationContext,
                             taskId = episodeKey,
@@ -441,8 +456,12 @@ class DownloadWorker(
                                 userAgent = extracted.userAgent,
                                 origin = extracted.origin,
                                 cookie = extracted.cookie
-                            )
+                            ),
+                            isSuperSpeed = isSuperSpeed
                         ) { pct, bytes, totalBytes, speedBps ->
+                            if (DownloadPreferences.isWifiOnly(applicationContext) && !DownloadPreferences.isWifiConnected(applicationContext)) {
+                                throw CancellationException("En attente du Wi-Fi (Mode Wi-Fi uniquement actif)")
+                            }
                             val dbRow = dao.getDownloadById(episodeKey)
                             if (dbRow == null || dbRow.status == DownloadStatus.PAUSED.name) {
                                 throw CancellationException("Paused")
@@ -498,8 +517,19 @@ class DownloadWorker(
                         DownloadQueueManager.schedulePendingWork(applicationContext)
                         return Result.success()
                     } catch (ce: CancellationException) {
+                        if (ce.message?.contains("Wi-Fi") == true) {
+                            dao.updateError(
+                                id = episodeKey,
+                                status = DownloadStatus.QUEUED.name,
+                                progress = lastDirectPct,
+                                errorMessage = "En attente du Wi-Fi"
+                            )
+                            safeSetForeground(entity.title, "En attente de connexion Wi-Fi…")
+                            DownloadQueueManager.schedulePendingWork(applicationContext, forceReplace = true)
+                            return Result.success()
+                        }
                         val dbRow = runCatching { dao.getDownloadById(episodeKey) }.getOrNull()
-                        if (dbRow?.status == DownloadStatus.PAUSED.name) {
+                        if (dbRow?.status == DownloadStatus.PAUSED.name || dbRow?.status == DownloadStatus.QUEUED.name) {
                             return Result.success()
                         }
                         throw ce
@@ -558,6 +588,7 @@ class DownloadWorker(
                     var lastHlsPct = preservedProgress
 
                     try {
+                        val isSuperSpeed = DownloadPreferences.isSuperSpeed(applicationContext)
                         val result = HlsDownloader.download(
                             context = applicationContext,
                             episodeKey = episodeKey,
@@ -569,10 +600,14 @@ class DownloadWorker(
                                 cookie = extracted.cookie
                             ),
                             targetQuality = targetQuality,
+                            isSuperSpeed = isSuperSpeed,
                             onPhaseMerging = {
                                 DownloadQueueManager.schedulePendingWork(applicationContext)
                             }
                         ) { pct, bytes, totalBytes, speedBps ->
+                            if (DownloadPreferences.isWifiOnly(applicationContext) && !DownloadPreferences.isWifiConnected(applicationContext)) {
+                                throw CancellationException("En attente du Wi-Fi (Mode Wi-Fi uniquement actif)")
+                            }
                             val dbRow = dao.getDownloadById(episodeKey)
                             if (dbRow == null || dbRow.status == DownloadStatus.PAUSED.name) {
                                 throw CancellationException("Paused")
@@ -629,8 +664,19 @@ class DownloadWorker(
                         DownloadQueueManager.schedulePendingWork(applicationContext)
                         return Result.success()
                     } catch (ce: CancellationException) {
+                        if (ce.message?.contains("Wi-Fi") == true) {
+                            dao.updateError(
+                                id = episodeKey,
+                                status = DownloadStatus.QUEUED.name,
+                                progress = lastHlsPct,
+                                errorMessage = "En attente du Wi-Fi"
+                            )
+                            safeSetForeground(entity.title, "En attente de connexion Wi-Fi…")
+                            DownloadQueueManager.schedulePendingWork(applicationContext, forceReplace = true)
+                            return Result.success()
+                        }
                         val dbRow = runCatching { dao.getDownloadById(episodeKey) }.getOrNull()
-                        if (dbRow?.status == DownloadStatus.PAUSED.name) {
+                        if (dbRow?.status == DownloadStatus.PAUSED.name || dbRow?.status == DownloadStatus.QUEUED.name) {
                             return Result.success()
                         }
                         throw ce

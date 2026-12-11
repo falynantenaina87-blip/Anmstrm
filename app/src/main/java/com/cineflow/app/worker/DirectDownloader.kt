@@ -263,6 +263,7 @@ object DirectDownloader {
         context: Context,
         taskId: String,
         video: DirectVideoSource,
+        isSuperSpeed: Boolean = false,
         onProgress: suspend (percent: Int, downloadedBytes: Long, totalBytes: Long, speedBps: Long) -> Unit
     ): DirectDownloadResult = coroutineScope {
         val scope = this
@@ -286,6 +287,7 @@ object DirectDownloader {
                 video = video,
                 out = out,
                 completeMarker = completeMarker,
+                isSuperSpeed = isSuperSpeed,
                 onProgress = onProgress,
                 isActive = { scope.isActive }
             )
@@ -398,6 +400,7 @@ object DirectDownloader {
                                         ws = ws,
                                         workerLimit = workerLimit,
                                         successStreak = successStreak,
+                                        isSuperSpeed = isSuperSpeed,
                                         isActive = { scope.isActive }
                                     )
                                     done.add(idx)
@@ -473,6 +476,7 @@ object DirectDownloader {
         ws: WorkerState,
         workerLimit: AtomicInteger,
         successStreak: AtomicInteger,
+        isSuperSpeed: Boolean,
         isActive: () -> Boolean
     ) {
         var localFailures = 0
@@ -493,6 +497,7 @@ object DirectDownloader {
                     ws = ws,
                     workerLimit = workerLimit,
                     successStreak = successStreak,
+                    isSuperSpeed = isSuperSpeed,
                     isActive = isActive
                 )
                 return
@@ -506,7 +511,7 @@ object DirectDownloader {
         }
     }
 
-    private fun fetchBlock(
+    private suspend fun fetchBlock(
         context: Context,
         taskId: String,
         video: DirectVideoSource,
@@ -520,6 +525,7 @@ object DirectDownloader {
         ws: WorkerState,
         workerLimit: AtomicInteger,
         successStreak: AtomicInteger,
+        isSuperSpeed: Boolean,
         isActive: () -> Boolean
     ) {
         val blockStart = idx.toLong() * BLOCK
@@ -585,6 +591,7 @@ object DirectDownloader {
                 val buf = ByteArray(BUF)
 
                 body.byteStream().use { input ->
+                    var paceWindowStartNs = System.nanoTime()
                     while (blockReceived < expectedLen) {
                         if (!isActive()) throw CancellationException("Download cancelled")
                         if (ws.stalledByWatchdog) {
@@ -607,6 +614,17 @@ object DirectDownloader {
                         blockWritten.set(idx, blockReceived)
                         downloaded.addAndGet(read.toLong())
                         dirtyCheckpoint.set(true)
+
+                        if (!com.cineflow.app.data.local.DownloadPreferences.isSuperSpeed(context)) {
+                            val activeMs = (System.nanoTime() - paceWindowStartNs) / 1_000_000L
+                            if (activeMs >= 100L) {
+                                val pauseMs = (activeMs * 0.8).toLong().coerceIn(20L, 400L)
+                                delay(pauseMs)
+                                paceWindowStartNs = System.nanoTime()
+                            }
+                        } else {
+                            paceWindowStartNs = System.nanoTime()
+                        }
 
                         val now = System.currentTimeMillis()
                         ws.lastProgressAt = now
@@ -653,6 +671,7 @@ object DirectDownloader {
         video: DirectVideoSource,
         out: File,
         completeMarker: File,
+        isSuperSpeed: Boolean = false,
         onProgress: suspend (percent: Int, downloadedBytes: Long, totalBytes: Long, speedBps: Long) -> Unit,
         isActive: () -> Boolean
     ): DirectDownloadResult {
@@ -685,6 +704,7 @@ object DirectDownloader {
 
                 out.outputStream().buffered(BUF).use { output ->
                     body.byteStream().use { input ->
+                        var paceWindowStartNs = System.nanoTime()
                         while (true) {
                             if (!isActive()) throw CancellationException("Download cancelled")
                             val read = input.read(buf)
@@ -692,6 +712,17 @@ object DirectDownloader {
                             if (read == 0) continue
                             output.write(buf, 0, read)
                             received += read
+
+                            if (!com.cineflow.app.data.local.DownloadPreferences.isSuperSpeed(context)) {
+                                val activeMs = (System.nanoTime() - paceWindowStartNs) / 1_000_000L
+                                if (activeMs >= 100L) {
+                                    val pauseMs = (activeMs * 0.8).toLong().coerceIn(20L, 400L)
+                                    delay(pauseMs)
+                                    paceWindowStartNs = System.nanoTime()
+                                }
+                            } else {
+                                paceWindowStartNs = System.nanoTime()
+                            }
 
                             val now = System.currentTimeMillis()
                             val elapsed = now - lastReportAt

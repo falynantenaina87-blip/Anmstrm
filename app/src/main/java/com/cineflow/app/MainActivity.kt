@@ -76,6 +76,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.cineflow.app.data.SupabaseManager
 import com.cineflow.app.data.local.AppDatabase
+import com.cineflow.app.data.local.DownloadPreferences
 import com.cineflow.app.data.local.DownloadStatus
 import com.cineflow.app.data.local.DownloadedEpisodeEntity
 import com.cineflow.app.data.local.PlaybackProgressEntity
@@ -92,8 +93,16 @@ import com.cineflow.app.data.repository.SupabaseCatalogRepository
 import com.cineflow.app.data.repository.VisitorNotification
 import com.cineflow.app.extractor.WebViewStreamExtractor
 import com.cineflow.app.player.ExoPlayerActivity
+import androidx.compose.foundation.BorderStroke
 import com.cineflow.app.ui.components.AdminAccessDialog
+import com.cineflow.app.ui.components.DownloadBurstStyle
+import com.cineflow.app.ui.components.DownloadReactionBurstOverlay
+import com.cineflow.app.ui.components.NeonTagBadge
 import com.cineflow.app.ui.components.NotificationsDialog
+import com.cineflow.app.ui.components.rememberDownloadBurstState
+import com.cineflow.app.ui.components.rememberHapticTrigger
+import com.cineflow.app.ui.components.resolveAnimeAura
+import com.cineflow.app.ui.components.tactilePressScale
 import com.cineflow.app.ui.icons.CineFlowIcons
 import com.cineflow.app.ui.screens.AdminScreen
 import com.cineflow.app.ui.screens.DownloadsScreen
@@ -174,6 +183,7 @@ private fun AnimstreamApp() {
     val repository = remember { SupabaseCatalogRepository() }
     val extractor = remember { WebViewStreamExtractor(context) }
     val downloadQueueManager = remember { DownloadQueueManager(context) }
+    val downloadBurstState = rememberDownloadBurstState()
     val downloadDao = remember { AppDatabase.getDatabase(context).downloadDao() }
     val progressDao = remember { AppDatabase.getDatabase(context).playbackProgressDao() }
 
@@ -193,6 +203,14 @@ private fun AnimstreamApp() {
                 val normalizedLang: LangueCode = rawLang.toDownloadLanguageOrNull() ?: rawLang
                 item.id to normalizedLang
             }
+    }
+    var previousCompletedKeys by remember { mutableStateOf<Set<String>?>(null) }
+    LaunchedEffect(downloadedKeys) {
+        val prev = previousCompletedKeys
+        if (prev != null && (downloadedKeys - prev).isNotEmpty()) {
+            downloadBurstState.trigger(DownloadBurstStyle.COMPLETED)
+        }
+        previousCompletedKeys = downloadedKeys
     }
 
     val prefs = remember { context.getSharedPreferences("cineflow_prefs", Context.MODE_PRIVATE) }
@@ -769,11 +787,26 @@ private fun AnimstreamApp() {
                         },
                         onDownloadEpisode = { lecteur, lang, quality ->
                             downloadQueueManager.enqueueEpisode(activeWork, activeEpisode, lecteur, quality, lang)
-                            Toast.makeText(context, "Téléchargement ajouté (${lang.label} · ${quality.label})", Toast.LENGTH_SHORT).show()
+                            downloadBurstState.trigger(isSuperSpeed = DownloadPreferences.isSuperSpeed(context))
+                            val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
+                                "Ajouté à la file — en attente du Wi-Fi (${lang.label} · ${quality.label})"
+                            } else {
+                                "Téléchargement ajouté (${lang.label} · ${quality.label})"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         },
                         onBatchDownloadSeason = { episodes, lang, quality ->
                             downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
-                            Toast.makeText(context, "${episodes.size} épisodes ajoutés (${lang.label} · ${quality.label})", Toast.LENGTH_SHORT).show()
+                            val isTurbo = DownloadPreferences.isSuperSpeed(context)
+                            downloadBurstState.trigger(
+                                if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON
+                            )
+                            val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
+                                "${episodes.size} épisode(s) en file — en attente du Wi-Fi (${lang.label} · ${quality.label})"
+                            } else {
+                                "${episodes.size} épisode(s) ajouté(s) (${lang.label} · ${quality.label})"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         }
                     )
                 }
@@ -800,71 +833,97 @@ private fun AnimstreamApp() {
                         },
                         onDownloadSeasonBatch = { _, episodes, lang, quality ->
                             downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
-                            Toast.makeText(context, "${episodes.size} épisode(s) ajouté(s) (${lang.label} · ${quality.label})", Toast.LENGTH_SHORT).show()
+                            val isTurbo = DownloadPreferences.isSuperSpeed(context)
+                            downloadBurstState.trigger(
+                                if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON
+                            )
+                            val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
+                                "${episodes.size} épisode(s) en file — en attente du Wi-Fi (${lang.label} · ${quality.label})"
+                            } else {
+                                "${episodes.size} épisode(s) ajouté(s) (${lang.label} · ${quality.label})"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         }
                     )
                 }
 
                 else -> {
+                    val triggerHaptic = rememberHapticTrigger()
+                    val activeDlCount = downloads.count {
+                        it.status == DownloadStatus.DOWNLOADING.name ||
+                            it.status == DownloadStatus.DETECTING.name ||
+                            it.status == DownloadStatus.QUEUED.name
+                    }
                     Scaffold(
                         containerColor = ObsidianBg,
                         bottomBar = {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(Color(0xFF0D0F16))
-                                    .navigationBarsPadding(),
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color(0xD808090C),
+                                                Color(0xFF08090C)
+                                            )
+                                        )
+                                    )
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                NavigationBar(
-                                    containerColor = Color(0xFF0D0F16),
-                                    windowInsets = WindowInsets(0, 0, 0, 0)
+                                Surface(
+                                    color = Color(0xEB0E111A),
+                                    shape = RoundedCornerShape(24.dp),
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(
+                                                Color(0x55E11D48),
+                                                Color(0x4438BDF8),
+                                                Color(0x55A855F7)
+                                            )
+                                        )
+                                    ),
+                                    shadowElevation = 14.dp,
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    NavigationBarItem(
-                                        selected = activeTab == "catalog",
-                                        onClick = { activeTab = "catalog" },
-                                        icon = { Icon(CineFlowIcons.Movie, contentDescription = null) },
-                                        label = { Text("Animés") },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = CrimsonBright,
-                                            selectedTextColor = Color.White,
-                                            indicatorColor = ObsidianSurfaceMuted,
-                                            unselectedIconColor = TextSubtle,
-                                            unselectedTextColor = TextMuted
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        FloatingDockItem(
+                                            label = "Animés",
+                                            icon = CineFlowIcons.Movie,
+                                            selected = activeTab == "catalog",
+                                            badgeCount = 0,
+                                            onClick = {
+                                                triggerHaptic()
+                                                activeTab = "catalog"
+                                            },
+                                            modifier = Modifier.weight(1f)
                                         )
-                                    )
-                                    NavigationBarItem(
-                                        selected = activeTab == "downloads",
-                                        onClick = { activeTab = "downloads" },
-                                        icon = {
-                                            BadgedBox(
-                                                badge = {
-                                                    val activeDl = downloads.count {
-                                                        it.status == DownloadStatus.DOWNLOADING.name ||
-                                                            it.status == DownloadStatus.DETECTING.name ||
-                                                            it.status == DownloadStatus.QUEUED.name
-                                                    }
-                                                    if (activeDl > 0) {
-                                                        Badge(containerColor = CrimsonAccent) { Text("$activeDl", color = Color.White) }
-                                                    }
-                                                }
-                                            ) {
-                                                Icon(CineFlowIcons.Download, contentDescription = null)
-                                            }
-                                        },
-                                        label = { Text("Hors-ligne") },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = CrimsonBright,
-                                            selectedTextColor = Color.White,
-                                            indicatorColor = ObsidianSurfaceMuted,
-                                            unselectedIconColor = TextSubtle,
-                                            unselectedTextColor = TextMuted
+                                        FloatingDockItem(
+                                            label = "Hors-ligne",
+                                            icon = CineFlowIcons.Download,
+                                            selected = activeTab == "downloads",
+                                            badgeCount = activeDlCount,
+                                            onClick = {
+                                                triggerHaptic()
+                                                activeTab = "downloads"
+                                            },
+                                            modifier = Modifier.weight(1f)
                                         )
-                                    )
+                                    }
                                 }
+
                                 Text(
                                     text = "v${BuildConfig.VERSION_NAME}",
-                                    color = TextSubtle,
+                                    color = TextSubtle.copy(alpha = 0.72f),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier
@@ -875,7 +934,7 @@ private fun AnimstreamApp() {
                                         ) {
                                             adminTapCount = if (adminTapCount >= 21) 0 else adminTapCount + 1
                                         }
-                                        .padding(horizontal = 18.dp, vertical = 6.dp)
+                                        .padding(horizontal = 18.dp, vertical = 4.dp)
                                 )
                             }
                         }
@@ -889,7 +948,21 @@ private fun AnimstreamApp() {
                                     onPause = { downloadQueueManager.pauseDownload(it) },
                                     onResume = { downloadQueueManager.resumeDownload(it) },
                                     onDelete = { downloadQueueManager.deleteDownload(it) },
-                                    onResumeAll = { onlyIds -> downloadQueueManager.resumeAllFailedOrPaused(onlyIds) }
+                                    onResumeAll = { onlyIds -> downloadQueueManager.resumeAllFailedOrPaused(onlyIds) },
+                                    onWifiOnlyChanged = { enabled ->
+                                        downloadQueueManager.onWifiOnlyModeChanged(enabled)
+                                    },
+                                    onSuperSpeedChanged = { enabled ->
+                                        if (enabled) {
+                                            downloadBurstState.trigger(DownloadBurstStyle.SUPER_SPEED)
+                                        }
+                                        val msg = if (enabled) {
+                                            "Mode Super Vitesse activé (débit max 100%)"
+                                        } else {
+                                            "Mode normal activé (vitesse réduite 1,8×)"
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
                                 )
                             } else {
                                 CatalogHomeContent(
@@ -1041,6 +1114,8 @@ private fun AnimstreamApp() {
                     }
                 )
             }
+
+            DownloadReactionBurstOverlay(state = downloadBurstState)
 
             AnimatedVisibility(
                 visible = showIntro,
@@ -1242,154 +1317,237 @@ private fun CatalogHomeContent(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Halo d'ambiance cinéma néon discret en haut de l'écran
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x28E11D48), Color.Transparent),
+                    center = Offset(size.width * 0.12f, 40.dp.toPx()),
+                    radius = size.width * 0.72f
+                ),
+                center = Offset(size.width * 0.12f, 40.dp.toPx()),
+                radius = size.width * 0.72f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x1C6366F1), Color.Transparent),
+                    center = Offset(size.width * 0.92f, 90.dp.toPx()),
+                    radius = size.width * 0.65f
+                ),
+                center = Offset(size.width * 0.92f, 90.dp.toPx()),
+                radius = size.width * 0.65f
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                AnimstreamLogoMark(size = 34.dp)
-                Column {
-                    Text(
-                        text = "Animstream",
-                        color = Color.White,
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = (-0.4).sp
-                    )
-                    if (allWorks.isNotEmpty()) {
-                        Text(
-                            text = "${allWorks.size} animés disponibles",
-                            color = TextSubtle,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(Color(0x33E11D48)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AnimstreamLogoMark(size = 34.dp)
+                    }
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Animstream",
+                                color = Color.White,
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = (-0.4).sp
+                            )
+                            NeonTagBadge(
+                                text = "HD",
+                                accentColor = CrimsonBright,
+                                containerColor = Color(0xFF1A0E16)
+                            )
+                        }
+                        if (allWorks.isNotEmpty()) {
+                            Text(
+                                text = "${allWorks.size} animés · Streaming & Hors-ligne",
+                                color = TextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
-            }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (isSearchActive || sectionTab == "catalog") {
-                    FilterChip(
-                        selected = isListView,
-                        onClick = onToggleListView,
-                        label = {
-                            Text(
-                                text = if (isListView) "Liste" else "Grille",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isSearchActive || sectionTab == "catalog") {
+                        FilterChip(
+                            selected = isListView,
+                            onClick = onToggleListView,
+                            label = {
+                                Text(
+                                    text = if (isListView) "Liste" else "Grille",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = CrimsonAccent,
+                                selectedLabelColor = Color.White,
+                                containerColor = ObsidianSurface,
+                                labelColor = TextMuted
                             )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = CrimsonAccent,
-                            selectedLabelColor = Color.White,
-                            containerColor = ObsidianSurface,
-                            labelColor = TextMuted
                         )
-                    )
-                }
-                IconButton(onClick = onOpenNotifications) {
-                    BadgedBox(
-                        badge = {
-                            if (unreadNotificationsCount > 0) {
-                                Badge(containerColor = CrimsonAccent) {
-                                    Text("$unreadNotificationsCount", color = Color.White)
+                    }
+                    Surface(
+                        onClick = onOpenNotifications,
+                        color = ObsidianSurface,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .border(
+                                1.dp,
+                                if (unreadNotificationsCount > 0) Color(0x88F43F5E) else ObsidianBorder,
+                                CircleShape
+                            )
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    if (unreadNotificationsCount > 0) {
+                                        Badge(containerColor = CrimsonAccent) {
+                                            Text("$unreadNotificationsCount", color = Color.White)
+                                        }
+                                    }
                                 }
+                            ) {
+                                Icon(
+                                    imageVector = CineFlowIcons.Notifications,
+                                    contentDescription = "Notifications",
+                                    tint = if (unreadNotificationsCount > 0) CrimsonBright else TextMuted,
+                                    modifier = Modifier.size(19.dp)
+                                )
                             }
                         }
+                    }
+                    Surface(
+                        onClick = onRetry,
+                        color = ObsidianSurface,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .border(1.dp, ObsidianBorder, CircleShape)
                     ) {
-                        Icon(
-                            imageVector = CineFlowIcons.Notifications,
-                            contentDescription = "Notifications",
-                            tint = if (unreadNotificationsCount > 0) CrimsonBright else TextMuted
-                        )
-                    }
-                }
-                IconButton(onClick = onRetry) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Actualiser", tint = TextMuted)
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchChange,
-            placeholder = { Text("Rechercher un animé (FR ou EN)…", color = TextSubtle, fontSize = 14.sp) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextMuted) },
-            trailingIcon = {
-                when {
-                    isSearchingRemote -> {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = CrimsonAccent
-                        )
-                    }
-                    searchQuery.isNotBlank() -> {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Default.Close, contentDescription = "Effacer", tint = TextMuted)
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = "Actualiser",
+                                tint = TextMuted,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
                     }
                 }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = CrimsonAccent,
-                unfocusedBorderColor = ObsidianBorder,
-                focusedContainerColor = ObsidianSurface,
-                unfocusedContainerColor = ObsidianSurface,
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White
-            ),
-            modifier = Modifier.fillMaxWidth()
-        )
+            }
 
-        if (!isSearchActive) {
             Spacer(modifier = Modifier.height(10.dp))
-            val tabs = listOf(
-                "discover" to "Découvrir",
-                "popular" to "Populaires",
-                "newest" to "Nouveautés",
-                "catalog" to "Catalogue A–Z"
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchChange,
+                placeholder = { Text("Rechercher un animé (FR ou EN)…", color = TextSubtle, fontSize = 14.sp) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = CrimsonBright) },
+                trailingIcon = {
+                    when {
+                        isSearchingRemote -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = CrimsonAccent
+                            )
+                        }
+                        searchQuery.isNotBlank() -> {
+                            IconButton(onClick = { onSearchChange("") }) {
+                                Icon(Icons.Default.Close, contentDescription = "Effacer", tint = TextMuted)
+                            }
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = CrimsonBright,
+                    unfocusedBorderColor = ObsidianBorder,
+                    focusedContainerColor = Color(0xE6111420),
+                    unfocusedContainerColor = Color(0xCC10121B),
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White
+                ),
+                modifier = Modifier.fillMaxWidth()
             )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(tabs) { (key, label) ->
-                    val selected = sectionTab == key
-                    Surface(
-                        onClick = { onSectionSelect(key) },
-                        color = if (selected) CrimsonAccent else ObsidianSurface,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.border(
-                            1.dp,
-                            if (selected) CrimsonAccent else ObsidianBorder,
-                            RoundedCornerShape(10.dp)
-                        )
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (selected) Color.White else TextMuted,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
-                        )
+
+            if (!isSearchActive) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val tabs = listOf(
+                    "discover" to "Découvrir",
+                    "popular" to "Populaires",
+                    "newest" to "Nouveautés",
+                    "catalog" to "Catalogue A–Z"
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(tabs) { (key, label) ->
+                        val selected = sectionTab == key
+                        Surface(
+                            onClick = { onSectionSelect(key) },
+                            color = if (selected) Color.Transparent else Color(0xCC11131B),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .then(
+                                    if (selected) {
+                                        Modifier.background(
+                                            Brush.horizontalGradient(
+                                                colors = listOf(CrimsonAccent, Color(0xFFBE123C))
+                                            )
+                                        )
+                                    } else {
+                                        Modifier.border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                                    }
+                                )
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) Color.White else TextMuted,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
                     }
                 }
             }
-        }
 
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -1573,6 +1731,78 @@ private fun CatalogHomeContent(
                 }
             }
         }
+        }
+    }
+}
+
+@Composable
+private fun FloatingDockItem(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    badgeCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        color = Color.Transparent,
+        shape = RoundedCornerShape(18.dp),
+        modifier = modifier
+            .tactilePressScale(interactionSource, pressedScale = 0.95f)
+            .clip(RoundedCornerShape(18.dp))
+            .then(
+                if (selected) {
+                    Modifier
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(Color(0x3BE11D48), Color(0x28A855F7))
+                            )
+                        )
+                        .border(
+                            1.dp,
+                            Brush.horizontalGradient(
+                                colors = listOf(Color(0x88F43F5E), Color(0x5538BDF8))
+                            ),
+                            RoundedCornerShape(18.dp)
+                        )
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BadgedBox(
+                badge = {
+                    if (badgeCount > 0) {
+                        Badge(containerColor = CrimsonAccent) {
+                            Text("$badgeCount", color = Color.White, fontSize = 9.sp)
+                        }
+                    }
+                }
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (selected) CrimsonBright else TextSubtle,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = label,
+                color = if (selected) Color.White else TextMuted,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -1654,16 +1884,31 @@ private fun DiscoverOverviewContent(
 
         if (totalCatalogCount > 0) {
             item {
+                val catInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = onOpenCatalog,
+                    interactionSource = catInteraction,
                     color = ObsidianSurface,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
+                        .tactilePressScale(catInteraction)
+                        .border(
+                            1.dp,
+                            Brush.horizontalGradient(
+                                colors = listOf(Color(0x66E11D48), ObsidianBorder, Color(0x5538BDF8))
+                            ),
+                            RoundedCornerShape(18.dp)
+                        )
                 ) {
                     Row(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(Color(0x1EE11D48), Color.Transparent)
+                                )
+                            )
+                            .padding(16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1672,7 +1917,7 @@ private fun DiscoverOverviewContent(
                                 text = "Catalogue complet A–Z",
                                 color = Color.White,
                                 fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Black
                             )
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
@@ -1683,7 +1928,7 @@ private fun DiscoverOverviewContent(
                         }
                         Surface(
                             color = CrimsonAccent,
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(
                                 text = "Parcourir",
@@ -1707,15 +1952,31 @@ private fun SectionHeaderRow(title: String, onSeeAll: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = title,
-            color = Color.White,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(18.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(CrimsonBright, Color(0xFFA855F7))
+                        )
+                    )
+            )
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
         TextButton(onClick = onSeeAll, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
             Text(
-                text = "Tout voir",
+                text = "Tout voir →",
                 color = CrimsonBright,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
@@ -1731,15 +1992,25 @@ private fun FeaturedSpotlightHero(
 ) {
     val ctx = LocalContext.current
     val heroImg = work.backdropUrl.ifBlank { work.posterUrl }
+    val aura = remember(work.id, work.genres) { resolveAnimeAura(work.id, work.genres) }
+    val interactionSource = remember { MutableInteractionSource() }
 
     Surface(
         onClick = onClick,
+        interactionSource = interactionSource,
         color = ObsidianSurface,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .height(210.dp)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(20.dp))
+            .height(236.dp)
+            .tactilePressScale(interactionSource, pressedScale = 0.98f)
+            .border(
+                1.2.dp,
+                Brush.linearGradient(
+                    colors = listOf(aura.primary.copy(alpha = 0.72f), ObsidianBorder, aura.secondary.copy(alpha = 0.55f))
+                ),
+                RoundedCornerShape(22.dp)
+            )
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (heroImg.isNotBlank()) {
@@ -1747,7 +2018,7 @@ private fun FeaturedSpotlightHero(
                     model = remember(heroImg) {
                         ImageRequest.Builder(ctx)
                             .data(heroImg)
-                            .size(720, 420)
+                            .size(720, 440)
                             .crossfade(true)
                             .build()
                     },
@@ -1761,7 +2032,7 @@ private fun FeaturedSpotlightHero(
                         .fillMaxSize()
                         .background(
                             Brush.linearGradient(
-                                colors = listOf(Color(0xFF28101C), ObsidianSurface)
+                                colors = listOf(aura.surfaceTint, ObsidianSurface)
                             )
                         )
                 )
@@ -1773,13 +2044,46 @@ private fun FeaturedSpotlightHero(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0x2208090C),
-                                Color(0xBB08090C),
-                                Color(0xF508090C)
+                                Color(0x1A08090C),
+                                Color(0x9908090C),
+                                Color(0xFA08090C)
                             )
                         )
                     )
             )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                aura.glow.copy(alpha = 0.24f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                NeonTagBadge(
+                    text = "À LA UNE · TENDANCE",
+                    accentColor = aura.primary,
+                    containerColor = Color(0xDD0A0C12)
+                )
+                if (work.rating > 0.0) {
+                    NeonTagBadge(
+                        text = "★ ${work.rating}",
+                        accentColor = Color(0xFFFBBF24),
+                        containerColor = Color(0xDD0A0C12)
+                    )
+                }
+            }
 
             Column(
                 modifier = Modifier
@@ -1787,46 +2091,64 @@ private fun FeaturedSpotlightHero(
                     .padding(16.dp)
             ) {
                 Text(
-                    text = "À LA UNE · TENDANCE",
-                    color = CrimsonBright,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 1.4.sp
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
                     text = work.titreSerie,
                     color = Color.White,
-                    fontSize = 20.sp,
+                    fontSize = 21.sp,
                     fontWeight = FontWeight.Black,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                if (work.genres.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        work.genres.take(2).forEach { g ->
+                            Surface(
+                                color = Color(0x99121623),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.border(0.6.dp, Color(0x44FFFFFF), RoundedCornerShape(6.dp))
+                            ) {
+                                Text(
+                                    text = g,
+                                    color = Color(0xFFE4E4E7),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     val meta = buildString {
-                        if (work.rating > 0.0) append("★ ${work.rating} · ")
                         append("${work.releaseYear}")
                         append(" · ${work.seasons.size} saison(s)")
                     }
                     Text(
                         text = meta,
-                        color = TextMuted,
+                        color = Color(0xFFCBD5E1),
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.SemiBold
                     )
                     Surface(
-                        color = CrimsonAccent,
-                        shape = RoundedCornerShape(10.dp)
+                        color = Color.Transparent,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(CrimsonAccent, aura.primary)
+                                )
+                            )
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(
                                 Icons.Default.PlayArrow,
@@ -1838,7 +2160,7 @@ private fun FeaturedSpotlightHero(
                                 text = "Regarder",
                                 color = Color.White,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.ExtraBold
                             )
                         }
                     }
@@ -1856,18 +2178,30 @@ private fun SpotlightPosterCard(
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
+    val aura = remember(work.id, work.genres) { resolveAnimeAura(work.id, work.genres) }
+    val interactionSource = remember { MutableInteractionSource() }
+
     Surface(
         onClick = onClick,
+        interactionSource = interactionSource,
         color = ObsidianSurface,
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier.border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .tactilePressScale(interactionSource)
+            .border(
+                1.dp,
+                Brush.verticalGradient(
+                    colors = listOf(aura.primary.copy(alpha = 0.42f), ObsidianBorder)
+                ),
+                RoundedCornerShape(16.dp)
+            )
     ) {
         Column {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(0.70f)
-                    .background(ObsidianSurfaceMuted),
+                    .background(aura.surfaceTint),
                 contentAlignment = Alignment.Center
             ) {
                 if (work.posterUrl.isNotBlank()) {
@@ -1886,28 +2220,60 @@ private fun SpotlightPosterCard(
                 } else {
                     Text(
                         text = work.titreSerie.take(2).uppercase(),
-                        color = TextSubtle,
+                        color = aura.primary,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Black
                     )
                 }
 
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color.Transparent, Color(0xB808090C))
+                            )
+                        )
+                )
+
                 if (!badgeLabel.isNullOrBlank()) {
+                    NeonTagBadge(
+                        text = badgeLabel.uppercase(),
+                        accentColor = aura.primary,
+                        containerColor = Color(0xD808090C),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                    )
+                }
+
+                if (work.rating > 0.0) {
                     Surface(
                         color = Color(0xCC08090C),
                         shape = RoundedCornerShape(6.dp),
                         modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp)
-                            .border(1.dp, Color(0x44F43F5E), RoundedCornerShape(6.dp))
+                            .align(Alignment.BottomEnd)
+                            .padding(7.dp)
+                            .border(0.7.dp, Color(0x66FBBF24), RoundedCornerShape(6.dp))
                     ) {
-                        Text(
-                            text = badgeLabel,
-                            color = CrimsonBright,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Star,
+                                contentDescription = null,
+                                tint = Color(0xFFFBBF24),
+                                modifier = Modifier.size(10.dp)
+                            )
+                            Text(
+                                text = "${work.rating}",
+                                color = Color(0xFFFBBF24),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
                     }
                 }
             }
@@ -1922,31 +2288,12 @@ private fun SpotlightPosterCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (work.rating > 0.0) {
-                        Icon(
-                            Icons.Default.Star,
-                            contentDescription = null,
-                            tint = Color(0xFFFBBF24),
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = "${work.rating}",
-                            color = Color(0xFFFBBF24),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(text = "·", color = TextSubtle, fontSize = 11.sp)
-                    }
-                    Text(
-                        text = "${work.releaseYear}",
-                        color = TextMuted,
-                        fontSize = 11.sp
-                    )
-                }
+                Text(
+                    text = "${work.releaseYear} · ${work.seasons.size} S",
+                    color = TextMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
             }
         }
     }
@@ -1957,6 +2304,8 @@ private fun WorkCompactRow(
     work: GroupedWork,
     onClick: () -> Unit
 ) {
+    val aura = remember(work.id, work.genres) { resolveAnimeAura(work.id, work.genres) }
+    val interactionSource = remember { MutableInteractionSource() }
     val cachedCount = if (work.episodesCached) {
         maxOf(work.cachedEpisodesCount, work.episodes.size)
     } else 0
@@ -1970,10 +2319,12 @@ private fun WorkCompactRow(
 
     Surface(
         onClick = onClick,
+        interactionSource = interactionSource,
         color = ObsidianSurface,
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .tactilePressScale(interactionSource, pressedScale = 0.98f)
             .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
     ) {
         Row(
@@ -1983,16 +2334,20 @@ private fun WorkCompactRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(ObsidianSurfaceMuted)
-                    .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp)),
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(aura.surfaceTint, ObsidianSurfaceMuted)
+                        )
+                    )
+                    .border(1.dp, aura.primary.copy(alpha = 0.55f), RoundedCornerShape(11.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = work.titreSerie.take(2).uppercase(),
-                    color = CrimsonBright,
-                    fontSize = 12.sp,
+                    color = aura.primary,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Black
                 )
             }
@@ -2017,12 +2372,21 @@ private fun WorkCompactRow(
                 )
             }
 
-            Icon(
-                imageVector = Icons.Default.PlayArrow,
-                contentDescription = null,
-                tint = TextMuted,
-                modifier = Modifier.size(18.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(aura.surfaceTint)
+                    .border(0.8.dp, aura.primary.copy(alpha = 0.45f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    tint = aura.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
     }
 }
@@ -2032,35 +2396,64 @@ private fun WorkCatalogCard(
     work: GroupedWork,
     onClick: () -> Unit
 ) {
+    val aura = remember(work.id, work.genres) { resolveAnimeAura(work.id, work.genres) }
+    val interactionSource = remember { MutableInteractionSource() }
     val cachedCount = if (work.episodesCached) {
         maxOf(work.cachedEpisodesCount, work.episodes.size)
     } else 0
 
     Surface(
         onClick = onClick,
+        interactionSource = interactionSource,
         color = ObsidianSurface,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+            .tactilePressScale(interactionSource)
+            .border(
+                1.dp,
+                Brush.verticalGradient(
+                    colors = listOf(aura.primary.copy(alpha = 0.35f), ObsidianBorder)
+                ),
+                RoundedCornerShape(16.dp)
+            )
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(aura.surfaceTint.copy(alpha = 0.45f), Color.Transparent)
+                    )
+                )
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(ObsidianSurfaceMuted)
-                    .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = work.titreSerie.take(2).uppercase(),
-                    color = CrimsonBright,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Black
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(aura.surfaceTint)
+                        .border(1.dp, aura.primary.copy(alpha = 0.6f), RoundedCornerShape(11.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = work.titreSerie.take(2).uppercase(),
+                        color = aura.primary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    tint = aura.primary.copy(alpha = 0.8f),
+                    modifier = Modifier.size(16.dp)
                 )
             }
 

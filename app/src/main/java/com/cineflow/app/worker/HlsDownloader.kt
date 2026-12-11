@@ -225,6 +225,7 @@ object HlsDownloader {
         m3u8Url: String,
         headers: VideoHttpHeaders,
         targetQuality: DownloadQuality,
+        isSuperSpeed: Boolean = false,
         onPhaseMerging: suspend () -> Unit,
         onProgress: suspend (percent: Int, downloadedBytes: Long, estimatedTotalBytes: Long, speedBps: Long) -> Unit
     ): HlsDownloadResult = coroutineScope {
@@ -342,6 +343,7 @@ object HlsDownloader {
                                     ws = ws,
                                     workerLimit = workerLimit,
                                     successStreak = successStreak,
+                                    isSuperSpeed = isSuperSpeed,
                                     isActive = { scope.isActive }
                                 )
                                 done.add(segIdx)
@@ -444,6 +446,7 @@ object HlsDownloader {
         ws: WorkerState,
         workerLimit: AtomicInteger,
         successStreak: AtomicInteger,
+        isSuperSpeed: Boolean,
         isActive: () -> Boolean
     ) {
         var localFailures = 0
@@ -461,6 +464,7 @@ object HlsDownloader {
                     ws = ws,
                     workerLimit = workerLimit,
                     successStreak = successStreak,
+                    isSuperSpeed = isSuperSpeed,
                     isActive = isActive
                 )
                 return
@@ -472,7 +476,7 @@ object HlsDownloader {
         }
     }
 
-    private fun fetchSegment(
+    private suspend fun fetchSegment(
         context: Context,
         episodeKey: String,
         seg: HlsSegment,
@@ -483,6 +487,7 @@ object HlsDownloader {
         ws: WorkerState,
         workerLimit: AtomicInteger,
         successStreak: AtomicInteger,
+        isSuperSpeed: Boolean,
         isActive: () -> Boolean
     ) {
         if (destFile.exists() && destFile.length() > 0L) return
@@ -543,6 +548,7 @@ object HlsDownloader {
                 val buf = ByteArray(BUF)
                 readStream.use { input ->
                     partFile.outputStream().buffered(BUF).use { output ->
+                        var paceWindowStartNs = System.nanoTime()
                         while (true) {
                             if (!isActive()) throw CancellationException("Download cancelled")
                             if (ws.stalledByWatchdog) {
@@ -555,6 +561,17 @@ object HlsDownloader {
                             output.write(buf, 0, read)
                             segBytesWritten += read
                             downloaded.addAndGet(read.toLong())
+
+                            if (!com.cineflow.app.data.local.DownloadPreferences.isSuperSpeed(context)) {
+                                val activeMs = (System.nanoTime() - paceWindowStartNs) / 1_000_000L
+                                if (activeMs >= 100L) {
+                                    val pauseMs = (activeMs * 0.8).toLong().coerceIn(20L, 400L)
+                                    delay(pauseMs)
+                                    paceWindowStartNs = System.nanoTime()
+                                }
+                            } else {
+                                paceWindowStartNs = System.nanoTime()
+                            }
 
                             val now = System.currentTimeMillis()
                             ws.lastProgressAt = now

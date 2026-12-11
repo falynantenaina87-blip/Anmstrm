@@ -7,6 +7,7 @@ import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.work.*
 import com.cineflow.app.data.local.AppDatabase
+import com.cineflow.app.data.local.DownloadPreferences
 import com.cineflow.app.data.local.DownloadStatus
 import com.cineflow.app.data.local.DownloadedEpisodeEntity
 import com.cineflow.app.data.model.*
@@ -92,6 +93,10 @@ class DownloadQueueManager(private val context: Context) {
                     StreamFreshnessStore.getFreshCachedStream(context, episode.key, targetLang.label)
                 } else null
 
+                val waitingWifiMsg = if (DownloadPreferences.isWifiOnly(context) && !DownloadPreferences.isWifiConnected(context)) {
+                    "En attente du Wi-Fi"
+                } else ""
+
                 dao.insertDownload(
                     DownloadedEpisodeEntity(
                         id = episode.key,
@@ -113,6 +118,7 @@ class DownloadQueueManager(private val context: Context) {
                         cookie = cachedStream?.cookie.orEmpty(),
                         progress = 0,
                         status = DownloadStatus.QUEUED.name,
+                        errorMessage = waitingWifiMsg,
                         preDetectStatus = if (cachedStream != null) "READY" else "IDLE",
                         detectedQualities = cachedStream?.detectedQualities?.joinToString(",").orEmpty()
                     )
@@ -180,6 +186,10 @@ class DownloadQueueManager(private val context: Context) {
 
                     val scopedServersJson = runCatching { Json.encodeToString(langFiltered) }.getOrDefault("[]")
 
+                    val waitingWifiMsg = if (DownloadPreferences.isWifiOnly(context) && !DownloadPreferences.isWifiConnected(context)) {
+                        "En attente du Wi-Fi"
+                    } else ""
+
                     DownloadedEpisodeEntity(
                         id = ep.key,
                         filmId = chosen.filmId,
@@ -200,6 +210,7 @@ class DownloadQueueManager(private val context: Context) {
                         cookie = cachedStream?.cookie.orEmpty(),
                         progress = 0,
                         status = DownloadStatus.QUEUED.name,
+                        errorMessage = waitingWifiMsg,
                         preDetectStatus = if (cachedStream != null) "READY" else "IDLE",
                         detectedQualities = cachedStream?.detectedQualities?.joinToString(",").orEmpty()
                     )
@@ -299,6 +310,55 @@ class DownloadQueueManager(private val context: Context) {
         }
     }
 
+    fun onWifiOnlyModeChanged(enabled: Boolean) {
+        DownloadPreferences.setWifiOnly(context, enabled)
+        scope.launch {
+            runCatching {
+                val all = dao.getAllDownloadsSync()
+                val isWifi = DownloadPreferences.isWifiConnected(context)
+                if (enabled && !isWifi) {
+                    all.forEach { item ->
+                        if (item.status == DownloadStatus.DOWNLOADING.name || item.status == DownloadStatus.DETECTING.name) {
+                            runCatching { Http.cancelEpisodeCalls(item.id) }
+                            runCatching { workManager.cancelUniqueWork("dl_${item.id}") }
+                            runCatching { workManager.cancelUniqueWork("predetect_${item.id}") }
+                            runCatching {
+                                DownloadService.sendSetStopReason(
+                                    context, CineFlowDownloadService::class.java, item.id, 1, false
+                                )
+                            }
+                            dao.updateError(
+                                id = item.id,
+                                status = DownloadStatus.QUEUED.name,
+                                progress = item.progress.coerceIn(0, 99),
+                                errorMessage = "En attente du Wi-Fi"
+                            )
+                        } else if (item.status == DownloadStatus.QUEUED.name) {
+                            runCatching { workManager.cancelUniqueWork("dl_${item.id}") }
+                            runCatching { workManager.cancelUniqueWork("predetect_${item.id}") }
+                            dao.updateError(
+                                id = item.id,
+                                status = DownloadStatus.QUEUED.name,
+                                progress = item.progress.coerceIn(0, 99),
+                                errorMessage = "En attente du Wi-Fi"
+                            )
+                        }
+                    }
+                } else {
+                    all.forEach { item ->
+                        val isWaitingWifi = item.errorMessage.contains("Wi-Fi", ignoreCase = true)
+                        if (item.status == DownloadStatus.QUEUED.name ||
+                            (item.status == DownloadStatus.PAUSED.name && isWaitingWifi)
+                        ) {
+                            dao.updateStatusKeepProgress(item.id, DownloadStatus.QUEUED.name)
+                        }
+                    }
+                }
+                scheduleNextIfSlotFree(forceReplace = true)
+            }
+        }
+    }
+
     internal suspend fun scheduleNextIfSlotFree(forceReplace: Boolean = false) {
         schedulePendingWork(context, forceReplace)
     }
@@ -321,13 +381,16 @@ class DownloadQueueManager(private val context: Context) {
                 val promoted = queuedList.take(slotsAvailable)
                 val promotedIds = promoted.map { it.id }.toSet()
 
+                val isWifiOnly = com.cineflow.app.data.local.DownloadPreferences.isWifiOnly(appContext)
+                val requiredNetworkType = if (isWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
+
                 promoted.forEach { entity ->
                     val request = OneTimeWorkRequestBuilder<DownloadWorker>()
                         .setInputData(workDataOf("EPISODE_KEY" to entity.id))
                         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
                         .setConstraints(
                             Constraints.Builder()
-                                .setRequiredNetworkType(NetworkType.CONNECTED)
+                                .setRequiredNetworkType(requiredNetworkType)
                                 .build()
                         )
                         .build()
@@ -351,7 +414,7 @@ class DownloadQueueManager(private val context: Context) {
                             .setInputData(workDataOf("EPISODE_KEY" to queuedEntity.id))
                             .setConstraints(
                                 Constraints.Builder()
-                                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                                    .setRequiredNetworkType(requiredNetworkType)
                                     .build()
                             )
                             .build()

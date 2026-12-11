@@ -31,7 +31,11 @@ import com.cineflow.app.data.model.LangueCode
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
 import com.cineflow.app.extractor.WebViewStreamExtractor
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.graphics.Brush
 import com.cineflow.app.ui.components.ReportDialog
+import com.cineflow.app.ui.components.tactilePressScale
 import com.cineflow.app.worker.DetectedQualityInfo
 import com.cineflow.app.worker.HlsParser
 import kotlinx.coroutines.launch
@@ -960,17 +964,28 @@ fun ServerSelectionScreen(
                     itemsIndexed(filteredLecteurs, key = { idx, item -> "${item.id}_${idx}" }) { _, lecteur ->
                         val isSelected = selectedLecteur?.id == lecteur.id
                         val isActif = lecteur.statut == StatutLecteur.ACTIF
+                        val cardInteraction = remember { MutableInteractionSource() }
 
-                Surface(
+                        Surface(
                             onClick = { if (isActif) selectedLecteur = lecteur },
-                            color = if (isSelected) Color(0xFF171A24) else Color(0xFF11131B),
-                            shape = RoundedCornerShape(14.dp),
+                            interactionSource = cardInteraction,
+                            color = if (isSelected) Color(0xFF171A26) else Color(0xFF11131B),
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .tactilePressScale(cardInteraction, pressedScale = 0.98f)
                                 .border(
                                     width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) Color(0xFFE11D48) else Color(0xFF242938),
-                                    shape = RoundedCornerShape(14.dp)
+                                    brush = if (isSelected) {
+                                        Brush.horizontalGradient(
+                                            colors = listOf(Color(0xFFE11D48), Color(0xFFF43F5E), Color(0xFFA855F7))
+                                        )
+                                    } else {
+                                        Brush.horizontalGradient(
+                                            colors = listOf(Color(0xFF242938), Color(0xFF242938))
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(16.dp)
                                 )
                         ) {
                             Row(
@@ -990,12 +1005,12 @@ fun ServerSelectionScreen(
                                             fontSize = 15.sp
                                         )
                                         Surface(
-                                            color = Color(0xFF242938),
+                                            color = if (isSelected) Color(0x33E11D48) else Color(0xFF242938),
                                             shape = RoundedCornerShape(6.dp)
                                         ) {
                                             Text(
                                                 text = lecteur.langue.label,
-                                                color = Color.White,
+                                                color = if (isSelected) Color(0xFFFDA4AF) else Color.White,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1039,18 +1054,22 @@ fun ServerSelectionScreen(
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text("Lire", fontWeight = FontWeight.Bold)
+                    Text("Lire", fontWeight = FontWeight.ExtraBold)
                 }
 
                 OutlinedButton(
                     onClick = { selectedLecteur?.let { pendingSingleQualityLecteur = it } },
                     enabled = selectedLecteur != null,
                     shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color(0x1EE11D48)
+                    ),
+                    border = BorderStroke(1.dp, Color(0x66F43F5E)),
                     modifier = Modifier
                         .weight(1f)
                         .height(52.dp)
                 ) {
-                    Icon(CineFlowIcons.Download, contentDescription = null, tint = Color.White)
+                    Icon(CineFlowIcons.Download, contentDescription = null, tint = Color(0xFFF43F5E))
                     Spacer(Modifier.width(6.dp))
                     Text("Télécharger", color = Color.White, fontWeight = FontWeight.Bold)
                 }
