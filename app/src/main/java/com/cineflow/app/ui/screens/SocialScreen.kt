@@ -1016,12 +1016,14 @@ private fun SocialPostCard(
                                 .clickable(enabled = !hasVoted) { onVoteOption(idx) }
                         ) {
                             if (hasVoted && animRatio > 0f) {
-                                Box(
-                                    modifier = Modifier
-                                        .matchParentSize()
-                                        .fillMaxWidth(animRatio)
-                                        .background(fillColor)
-                                )
+                                Box(modifier = Modifier.matchParentSize()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .fillMaxWidth(animRatio)
+                                            .background(fillColor)
+                                    )
+                                }
                             }
                             Row(
                                 modifier = Modifier
@@ -1892,7 +1894,7 @@ private fun QuickDownloadSeasonDialog(
     val seasons = remember(work) { work.episodes.map { it.saison }.distinct().sorted() }
     var selectedSeason by remember(work) { mutableIntStateOf(seasons.firstOrNull() ?: 1) }
     var selectedLang by remember { mutableStateOf(LangueCode.VOSTFR) }
-    var selectedQuality by remember { mutableStateOf(DownloadQuality.HIGH) }
+    var selectedQuality by remember { mutableStateOf(DownloadQuality.AUTO) }
 
     val seasonEpisodes = remember(work, selectedSeason) {
         work.episodes.filter { it.saison == selectedSeason }
@@ -1970,8 +1972,8 @@ private fun QuickDownloadSeasonDialog(
                     }
 
                     Text("Qualité :", color = SocialTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(DownloadQuality.HIGH, DownloadQuality.MEDIUM, DownloadQuality.LOW).forEach { q ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(DownloadQuality.entries) { q ->
                             val active = selectedQuality == q
                             Surface(
                                 onClick = { selectedQuality = q },

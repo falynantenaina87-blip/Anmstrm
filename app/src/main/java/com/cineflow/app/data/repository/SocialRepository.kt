@@ -457,7 +457,7 @@ object SocialRepository {
         batch.update(
             postRef,
             mapOf(
-                "commentCount" to FieldValue.increment(1),
+                "commentCount" to FieldValue.increment(1L),
                 "lastActorId" to identity.visitorId,
                 "lastActionRef" to commentId
             )
