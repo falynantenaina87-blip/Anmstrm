@@ -97,7 +97,11 @@ import com.cineflow.app.data.repository.VisitorNotification
 import com.cineflow.app.extractor.WebViewStreamExtractor
 import com.cineflow.app.player.ExoPlayerActivity
 import androidx.compose.foundation.BorderStroke
+import com.cineflow.app.BuildConfig
+import com.cineflow.app.data.repository.AppUpdateConfig
+import com.cineflow.app.data.repository.AppUpdateRepository
 import com.cineflow.app.ui.components.AdminAccessDialog
+import com.cineflow.app.ui.components.AppUpdateDialog
 import com.cineflow.app.ui.components.DownloadBurstStyle
 import com.cineflow.app.ui.components.DownloadReactionBurstOverlay
 import com.cineflow.app.ui.components.NeonTagBadge
@@ -271,6 +275,8 @@ private fun AnimstreamApp() {
     var adminArmedUntilMs by remember { mutableLongStateOf(0L) }
     var monetizationConfig by remember { mutableStateOf(MonetizationConfig()) }
     var showSupportDialog by remember { mutableStateOf(false) }
+    var appUpdateConfig by remember { mutableStateOf(AppUpdateConfig()) }
+    var showAppUpdateDialog by remember { mutableStateOf(false) }
     val triggerHaptic = rememberHapticTrigger()
 
     var currentPlayingWork by remember { mutableStateOf<GroupedWork?>(null) }
@@ -537,6 +543,17 @@ private fun AnimstreamApp() {
                     if (!forceResync) return@launch
                 }
 
+                // Cooldown 30s sur le bouton Actualiser pour éviter le spam et économiser 100% de la bande passante
+                val lastManualRefreshMs = prefs.getLong("last_manual_refresh_ms", 0L)
+                if (forceResync && nowMs - lastManualRefreshMs < 30_000L) {
+                    val remainingSec = ((30_000L - (nowMs - lastManualRefreshMs)) / 1000L).coerceAtLeast(1)
+                    Toast.makeText(context, "Actualisé récemment. Patientez ${remainingSec}s.", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                if (forceResync) {
+                    prefs.edit().putLong("last_manual_refresh_ms", nowMs).apply()
+                }
+
                 // Cooldown 15 min au démarrage pour économiser la bande passante; bouton Actualiser force un delta immédiat
                 if (!forceResync && nowMs - lastCheckMs < 15L * 60L * 1000L) {
                     return@launch
@@ -680,6 +697,13 @@ private fun AnimstreamApp() {
         loadSocial(silent = false)
         launch {
             monetizationConfig = MonetizationRepository.fetchConfig(context)
+        }
+        launch {
+            val cfg = AppUpdateRepository.fetchUpdateConfig(context)
+            appUpdateConfig = cfg
+            if (cfg.isObsolete(BuildConfig.VERSION_CODE) || cfg.isUpdateAvailable(BuildConfig.VERSION_CODE)) {
+                showAppUpdateDialog = true
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -1238,6 +1262,15 @@ private fun AnimstreamApp() {
                 SupportCreatorDialog(
                     config = monetizationConfig,
                     onDismiss = { showSupportDialog = false }
+                )
+            }
+
+            if (showAppUpdateDialog && (appUpdateConfig.isObsolete(BuildConfig.VERSION_CODE) || appUpdateConfig.isUpdateAvailable(BuildConfig.VERSION_CODE))) {
+                AppUpdateDialog(
+                    config = appUpdateConfig,
+                    currentVersionCode = BuildConfig.VERSION_CODE,
+                    currentVersionName = BuildConfig.VERSION_NAME,
+                    onDismiss = { showAppUpdateDialog = false }
                 )
             }
 

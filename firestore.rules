@@ -592,6 +592,35 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidAppUpdateConfig(data) {
+      return data.keys().hasAll([
+          'latestVersionCode',
+          'latestVersionName',
+          'minSupportedVersionCode',
+          'apkUrl',
+          'changelog',
+          'forceUpdate',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'latestVersionCode',
+          'latestVersionName',
+          'minSupportedVersionCode',
+          'apkUrl',
+          'changelog',
+          'forceUpdate',
+          'updatedAt'
+        ]) &&
+        data.latestVersionCode is int && data.latestVersionCode >= 1 && data.latestVersionCode <= 1000000 &&
+        data.latestVersionName is string && data.latestVersionName.size() >= 1 && data.latestVersionName.size() <= 30 &&
+        data.minSupportedVersionCode is int && data.minSupportedVersionCode >= 1 && data.minSupportedVersionCode <= 1000000 &&
+        data.apkUrl is string && data.apkUrl.size() <= 500 &&
+        (data.apkUrl.size() == 0 || data.apkUrl.matches('^https://.*')) &&
+        data.changelog is string && data.changelog.size() <= 1000 &&
+        data.forceUpdate is bool &&
+        data.updatedAt == request.time;
+    }
+
     match /admins/{adminUid} {
       allow get: if isSignedIn() && request.auth.uid == adminUid;
       allow list, create, update, delete: if false;
@@ -854,11 +883,15 @@ service cloud.firestore {
       allow get: if isValidId(configId);
       allow list: if isAdmin();
       allow create: if isValidId(configId) &&
-        isAdmin() &&
-        isValidMonetizationConfig(incoming());
+        isAdmin() && (
+          (configId == 'monetization' && isValidMonetizationConfig(incoming())) ||
+          (configId == 'app_update' && isValidAppUpdateConfig(incoming()))
+        );
       allow update: if isValidId(configId) &&
-        isAdmin() &&
-        isValidMonetizationConfig(incoming());
+        isAdmin() && (
+          (configId == 'monetization' && isValidMonetizationConfig(incoming())) ||
+          (configId == 'app_update' && isValidAppUpdateConfig(incoming()))
+        );
       allow delete: if isValidId(configId) && isAdmin();
     }
   }

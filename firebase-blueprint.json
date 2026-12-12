@@ -646,6 +646,58 @@
       },
       "required": ["visitorId", "createdAt"]
     },
+    "AppUpdateConfig": {
+      "title": "AppUpdateConfig",
+      "description": "Remote version control, obsolescence threshold, and APK download configuration stored at /app_config/app_update.",
+      "type": "object",
+      "properties": {
+        "latestVersionCode": {
+          "type": "integer",
+          "description": "Latest published build number (versionCode)."
+        },
+        "latestVersionName": {
+          "type": "string",
+          "description": "Display version name (e.g. 1.4.7).",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "minSupportedVersionCode": {
+          "type": "integer",
+          "description": "Minimum allowed build number before the app is rendered obsolete."
+        },
+        "apkUrl": {
+          "type": "string",
+          "description": "Direct HTTPS URL to download the new APK (e.g. Supabase Storage / Cloudflare R2 / Firebase).",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^($|https://.*)"
+        },
+        "changelog": {
+          "type": "string",
+          "description": "Release notes / changelog text shown to users.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "forceUpdate": {
+          "type": "boolean",
+          "description": "Whether to enforce an immediate blocking update dialog."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last configuration update."
+        }
+      },
+      "required": [
+        "latestVersionCode",
+        "latestVersionName",
+        "minSupportedVersionCode",
+        "apkUrl",
+        "changelog",
+        "forceUpdate",
+        "updatedAt"
+      ]
+    },
     "MonetizationConfig": {
       "title": "MonetizationConfig",
       "description": "Administrator-managed voluntary creator donation settings stored under /app_config/monetization (100% ad-free).",

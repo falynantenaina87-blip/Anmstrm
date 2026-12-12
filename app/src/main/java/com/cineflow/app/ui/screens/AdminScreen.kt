@@ -36,6 +36,8 @@ import com.cineflow.app.data.repository.AnimePosterEntry
 import com.cineflow.app.data.repository.AnimeReport
 import com.cineflow.app.data.repository.AnimeRequest
 import com.cineflow.app.data.repository.AnimeRequestStatus
+import com.cineflow.app.data.repository.AppUpdateConfig
+import com.cineflow.app.data.repository.AppUpdateRepository
 import com.cineflow.app.data.repository.CommunityRepository
 import com.cineflow.app.data.repository.MonetizationConfig
 import com.cineflow.app.data.repository.MonetizationRepository
@@ -115,6 +117,7 @@ fun AdminScreen(
     var socialPosts by remember { mutableStateOf<List<SocialPost>>(emptyList()) }
     var animeRequests by remember { mutableStateOf<List<AnimeRequest>>(emptyList()) }
     var monetizationConfig by remember { mutableStateOf(MonetizationConfig()) }
+    var appUpdateConfig by remember { mutableStateOf(AppUpdateConfig()) }
     var isLoadingData by remember { mutableStateOf(false) }
     var dataError by remember { mutableStateOf<String?>(null) }
 
@@ -221,6 +224,8 @@ fun AdminScreen(
                 .onFailure { err -> importError = mapAdminError(err) }
             runCatching { MonetizationRepository.fetchConfig(context) }
                 .onSuccess { monetizationConfig = it }
+            runCatching { AppUpdateRepository.fetchUpdateConfig(context) }
+                .onSuccess { appUpdateConfig = it }
             isLoadingData = false
         }
     }
@@ -692,6 +697,24 @@ fun AdminScreen(
                         )
                     }
                 }
+                item {
+                    Surface(
+                        onClick = { activeSection = 5 },
+                        color = if (activeSection == 5) AdminCrimson else AdminSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .border(1.dp, if (activeSection == 5) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                    ) {
+                        Text(
+                            text = if (appUpdateConfig.isUpdateAvailable(com.cineflow.app.BuildConfig.VERSION_CODE)) "MàJ !" else "MàJ & Obsolescence",
+                            color = if (activeSection == 5) Color.White else AdminMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -1113,6 +1136,12 @@ fun AdminScreen(
                 AdminMonetizationPanel(
                     initialConfig = monetizationConfig,
                     onConfigSaved = { monetizationConfig = it },
+                    onError = { err -> dataError = mapAdminError(err) }
+                )
+            } else if (activeSection == 5) {
+                AdminUpdatePanel(
+                    initialConfig = appUpdateConfig,
+                    onConfigSaved = { appUpdateConfig = it },
                     onError = { err -> dataError = mapAdminError(err) }
                 )
             } else {

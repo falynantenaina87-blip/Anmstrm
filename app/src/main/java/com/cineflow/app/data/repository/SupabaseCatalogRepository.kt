@@ -1497,83 +1497,171 @@ class SupabaseCatalogRepository {
      * Charge les sections « Populaires » et « Nouveautés » en 1 seule requête AniList (0 octet Supabase),
      * mise en cache 6h localement et croisée avec le catalogue local A–Z.
      */
+    /**
+     * Récupère les animes les plus récemment ajoutés directement depuis notre base de données
+     * (colonne `date_ajout DESC`), garantissant que le dernier animé ajouté par l'admin est immédiatement en tête.
+     */
+    suspend fun fetchNewestFromDatabase(
+        works: List<GroupedWork>,
+        limit: Int = 16
+    ): List<GroupedWork> = withContext(Dispatchers.IO) {
+        if (works.isEmpty()) return@withContext emptyList()
+        val worksByTitle = works.associateBy { normalizeMatchKey(it.titreSerie) }
+        val worksById = works.associateBy { it.id }
+
+        val dbNewest = if (SupabaseManager.isConfigured) {
+            runCatching {
+                val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS,date_ajout&order=date_ajout.desc.nullslast&limit=60"
+                val res = supabaseGet(url, preferCount = false)
+                if (res.statusCode in 200..299 && res.body.isNotBlank()) {
+                    val rows = jsonParser.decodeFromString<List<FilmRowDto>>(res.body)
+                    val orderedWorks = mutableListOf<GroupedWork>()
+                    val usedIds = mutableSetOf<String>()
+                    for (row in rows) {
+                        val byId = row.id.takeIf { it.isNotEmpty() }?.let { worksById[it] }
+                        val targetTitle = row.titreSerie?.trim() ?: row.titre?.trim().orEmpty()
+                        val byTitle = if (targetTitle.isNotEmpty()) worksByTitle[normalizeMatchKey(targetTitle)] else null
+                        val matched = byId ?: byTitle
+                        if (matched != null && usedIds.add(matched.id)) {
+                            orderedWorks.add(matched)
+                            if (orderedWorks.size >= limit) break
+                        }
+                    }
+                    orderedWorks
+                } else emptyList()
+            }.getOrDefault(emptyList())
+        } else emptyList()
+
+        if (dbNewest.size >= limit) return@withContext dbNewest
+
+        // Compléter avec les œuvres locales triées par date/année
+        val used = dbNewest.map { it.id }.toSet()
+        val complement = works
+            .filterNot { used.contains(it.id) }
+            .sortedByDescending { it.releaseYear }
+            .take(limit - dbNewest.size)
+
+        dbNewest + complement
+    }
+
+    private fun fetchTmdbPopularEntries(): List<AniListDiscoveryEntry> {
+        val apiKey = SupabaseManager.tmdbApiKey
+        if (apiKey.isBlank()) return emptyList()
+        val res = tmdbGet("/discover/tv?with_genres=16&sort_by=popularity.desc&language=fr-FR&page=1", apiKey)
+            ?: tmdbGet("/trending/tv/week?language=fr-FR", apiKey)
+            ?: return emptyList()
+        val results = res["results"]?.jsonArray ?: return emptyList()
+        return results.mapNotNull { elem ->
+            val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()
+            val origName = obj["original_name"]?.jsonPrimitive?.contentOrNull?.trim()
+            val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim()
+            val origTitle = obj["original_title"]?.jsonPrimitive?.contentOrNull?.trim()
+            val titleList = listOfNotNull(name, origName, title, origTitle).filter { it.isNotBlank() }.distinct()
+            if (titleList.isEmpty()) return@mapNotNull null
+            val posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull
+            val poster = if (!posterPath.isNullOrBlank()) "https://image.tmdb.org/t/p/w500$posterPath" else ""
+            val backdropPath = obj["backdrop_path"]?.jsonPrimitive?.contentOrNull
+            val backdrop = if (!backdropPath.isNullOrBlank()) "https://image.tmdb.org/t/p/w780$backdropPath" else poster
+            val rating = obj["vote_average"]?.jsonPrimitive?.doubleOrNull
+                ?.let { kotlin.math.round(it * 10.0) / 10.0 }
+            val dateStr = obj["first_air_date"]?.jsonPrimitive?.contentOrNull
+                ?: obj["release_date"]?.jsonPrimitive?.contentOrNull
+            val year = dateStr?.take(4)?.toIntOrNull()
+            AniListDiscoveryEntry(titleList, poster, backdrop, rating, year)
+        }
+    }
+
+    /**
+     * Charge les sections « Populaires » (TMDB / AniList avec stricte concordance locale)
+     * et « Nouveautés » (directement issu de notre base de données par date_ajout décroissante).
+     */
     suspend fun fetchDiscoverySpotlight(
         context: Context,
         works: List<GroupedWork>
     ): DiscoverySpotlight = withContext(Dispatchers.IO) {
         if (works.isEmpty()) return@withContext DiscoverySpotlight(emptyList(), emptyList())
 
-        val prefs = context.getSharedPreferences(DISCOVERY_PREFS, Context.MODE_PRIVATE)
-        val cachedAt = prefs.getLong("saved_at", 0L)
-        val cachedJson = prefs.getString("payload", null)
-
-        var rawBody: String? = if (
-            !cachedJson.isNullOrBlank() &&
-            System.currentTimeMillis() - cachedAt < DISCOVERY_TTL_MS
-        ) cachedJson else null
-
-        if (rawBody == null) {
-            val gql = """
-                query {
-                  popular: Page(page: 1, perPage: 30) {
-                    media(type: ANIME, sort: TRENDING_DESC) {
-                      title { romaji english native }
-                      synonyms
-                      coverImage { extraLarge large }
-                      bannerImage
-                      averageScore
-                      seasonYear
-                    }
-                  }
-                  newest: Page(page: 1, perPage: 30) {
-                    media(type: ANIME, status: RELEASING, sort: POPULARITY_DESC) {
-                      title { romaji english native }
-                      synonyms
-                      coverImage { extraLarge large }
-                      bannerImage
-                      averageScore
-                      seasonYear
-                    }
-                  }
-                }
-            """.trimIndent()
-            val payload = buildJsonObject { put("query", gql) }.toString()
-            rawBody = runCatching {
-                val conn = (URL("https://graphql.anilist.co").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 5000
-                    readTimeout = 6000
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Accept", "application/json")
-                }
-                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-                if (conn.responseCode in 200..299) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    conn.disconnect()
-                    if (body.isNotBlank()) {
-                        prefs.edit()
-                            .putLong("saved_at", System.currentTimeMillis())
-                            .putString("payload", body)
-                            .apply()
-                    }
-                    body
-                } else {
-                    conn.disconnect()
-                    null
-                }
-            }.getOrNull()
+        // 1. Populaires : récupérer depuis TMDB en premier
+        val tmdbPopularEntries = fetchTmdbPopularEntries()
+        var popular = if (tmdbPopularEntries.isNotEmpty()) {
+            matchSpotlight(tmdbPopularEntries, works, 16)
+        } else {
+            emptyList()
         }
 
-        val dataObj = rawBody?.let {
-            runCatching { jsonParser.parseToJsonElement(it).jsonObject["data"]?.jsonObject }.getOrNull()
+        // Si TMDB n'a pas suffi ou est indisponible, repli vers le cache / AniList
+        if (popular.size < 8) {
+            val prefs = context.getSharedPreferences(DISCOVERY_PREFS, Context.MODE_PRIVATE)
+            val cachedAt = prefs.getLong("saved_at", 0L)
+            val cachedJson = prefs.getString("payload", null)
+
+            var rawBody: String? = if (
+                !cachedJson.isNullOrBlank() &&
+                System.currentTimeMillis() - cachedAt < DISCOVERY_TTL_MS
+            ) cachedJson else null
+
+            if (rawBody == null) {
+                val gql = """
+                    query {
+                      popular: Page(page: 1, perPage: 30) {
+                        media(type: ANIME, sort: TRENDING_DESC) {
+                          title { romaji english native }
+                          synonyms
+                          coverImage { extraLarge large }
+                          bannerImage
+                          averageScore
+                          seasonYear
+                        }
+                      }
+                    }
+                """.trimIndent()
+                val payload = buildJsonObject { put("query", gql) }.toString()
+                rawBody = runCatching {
+                    val conn = (URL("https://graphql.anilist.co").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        connectTimeout = 5000
+                        readTimeout = 6000
+                        setRequestProperty("Content-Type", "application/json")
+                        setRequestProperty("Accept", "application/json")
+                    }
+                    conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                    if (conn.responseCode in 200..299) {
+                        val body = conn.inputStream.bufferedReader().use { it.readText() }
+                        conn.disconnect()
+                        if (body.isNotBlank()) {
+                            prefs.edit()
+                                .putLong("saved_at", System.currentTimeMillis())
+                                .putString("payload", body)
+                                .apply()
+                        }
+                        body
+                    } else {
+                        conn.disconnect()
+                        null
+                    }
+                }.getOrNull()
+            }
+
+            val dataObj = rawBody?.let {
+                runCatching { jsonParser.parseToJsonElement(it).jsonObject["data"]?.jsonObject }.getOrNull()
+            }
+            val anilistPopularEntries = parseAniListDiscoveryPage(dataObj?.get("popular")?.jsonObject)
+            val anilistMatched = matchSpotlight(anilistPopularEntries, works, 16)
+
+            val usedIds = popular.map { it.id }.toMutableSet()
+            val combinedPopular = popular.toMutableList()
+            for (w in anilistMatched) {
+                if (usedIds.add(w.id)) {
+                    combinedPopular.add(w)
+                    if (combinedPopular.size >= 16) break
+                }
+            }
+            popular = combinedPopular
         }
-        val popularEntries = parseAniListDiscoveryPage(dataObj?.get("popular")?.jsonObject)
-        val newestEntries = parseAniListDiscoveryPage(dataObj?.get("newest")?.jsonObject)
 
-        var popular = matchSpotlight(popularEntries, works, 16)
-        var newest = matchSpotlight(newestEntries, works, 16)
-
+        // Repli ultime si toujours < 8 : œuvres locales les mieux notées
         if (popular.size < 8) {
             val used = popular.map { it.id }.toSet()
             val fallback = works
@@ -1583,14 +1671,8 @@ class SupabaseCatalogRepository {
             popular = popular + fallback
         }
 
-        if (newest.size < 8) {
-            val used = newest.map { it.id }.toSet()
-            val fallback = works
-                .filterNot { used.contains(it.id) }
-                .sortedByDescending { it.releaseYear }
-                .take(16 - newest.size)
-            newest = newest + fallback
-        }
+        // 2. Nouveautés : Récupération DIRECTE depuis notre propre base de données (date_ajout DESC)
+        val newest = fetchNewestFromDatabase(works, 16)
 
         DiscoverySpotlight(popular = popular, newest = newest)
     }
