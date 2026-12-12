@@ -254,6 +254,7 @@ private fun AnimstreamApp() {
     var showAdminAccessDialog by remember { mutableStateOf(false) }
     var showAdminScreen by remember { mutableStateOf(false) }
     var adminArmedUntilMs by remember { mutableLongStateOf(0L) }
+    val triggerHaptic = rememberHapticTrigger()
 
     var currentPlayingWork by remember { mutableStateOf<GroupedWork?>(null) }
     var currentPlayingEpisode by remember { mutableStateOf<GroupedEpisode?>(null) }
@@ -844,7 +845,6 @@ private fun AnimstreamApp() {
                 }
 
                 else -> {
-                    val triggerHaptic = rememberHapticTrigger()
                     val activeDlCount = downloads.count {
                         it.status == DownloadStatus.DOWNLOADING.name ||
                             it.status == DownloadStatus.DETECTING.name ||
