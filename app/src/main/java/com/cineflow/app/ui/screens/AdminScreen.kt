@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,7 +33,11 @@ import com.cineflow.app.data.model.toGroupedWork
 import com.cineflow.app.data.repository.AnimeComment
 import com.cineflow.app.data.repository.AnimePosterEntry
 import com.cineflow.app.data.repository.AnimeReport
+import com.cineflow.app.data.repository.AnimeRequest
+import com.cineflow.app.data.repository.AnimeRequestStatus
 import com.cineflow.app.data.repository.CommunityRepository
+import com.cineflow.app.data.repository.SocialPost
+import com.cineflow.app.data.repository.SocialRepository
 import com.cineflow.app.data.repository.SupabaseCatalogRepository
 import com.cineflow.app.ui.components.formatCommunityDate
 import com.cineflow.app.ui.icons.CineFlowIcons
@@ -60,7 +65,12 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 
 private fun mapAdminError(err: Throwable): String {
     if (err is FirebaseFirestoreException && err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-        return "Accès refusé par Firestore. Connectez-vous avec le compte Google administrateur autorisé."
+        val detail = err.localizedMessage?.take(120)?.takeIf { it.isNotBlank() }
+        return if (detail != null) {
+            "Accès refusé par Firestore. Connectez-vous avec le compte Google administrateur autorisé.\n($detail)"
+        } else {
+            "Accès refusé par Firestore. Connectez-vous avec le compte Google administrateur autorisé."
+        }
     }
     return err.localizedMessage ?: "Une erreur est survenue."
 }
@@ -93,12 +103,14 @@ fun AdminScreen(
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
-    var activeSection by remember { mutableIntStateOf(0) } // 0 = Signalements, 1 = Commentaires, 2 = Affiches
+    var activeSection by remember { mutableIntStateOf(0) } // 0 = Signalements, 1 = Commentaires, 2 = Affiches, 3 = Social
     var reportFilter by remember { mutableStateOf("open") } // open, resolved, all
     var commentFilter by remember { mutableStateOf("unanswered") } // unanswered, all
 
     var reports by remember { mutableStateOf<List<AnimeReport>>(emptyList()) }
     var comments by remember { mutableStateOf<List<AnimeComment>>(emptyList()) }
+    var socialPosts by remember { mutableStateOf<List<SocialPost>>(emptyList()) }
+    var animeRequests by remember { mutableStateOf<List<AnimeRequest>>(emptyList()) }
     var isLoadingData by remember { mutableStateOf(false) }
     var dataError by remember { mutableStateOf<String?>(null) }
 
@@ -161,6 +173,19 @@ fun AdminScreen(
         scope.launch {
             isLoadingData = true
             dataError = null
+            importError = null
+            val purgedCount = runCatching {
+                val cPurged = CommunityRepository.purgeExpiredDataAsAdmin(context)
+                val sPurged = SocialRepository.purgeExpiredSocialDataAsAdmin(context)
+                cPurged + sPurged
+            }.getOrDefault(0)
+            if (purgedCount > 0) {
+                Toast.makeText(
+                    context,
+                    "$purgedCount élément(s) expiré(s) (>10j) supprimé(s) de la base.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             runCatching {
                 val loadedReports = CommunityRepository.fetchAllReportsForAdmin(context)
                 val loadedComments = CommunityRepository.fetchRecentCommentsForAdmin(context)
@@ -175,6 +200,18 @@ fun AdminScreen(
                 }
             }.onFailure { err ->
                 dataError = mapAdminError(err)
+            }
+            runCatching {
+                val loadedPosts = SocialRepository.fetchSocialPosts(context)
+                val loadedRequests = SocialRepository.fetchAnimeRequests(context)
+                loadedPosts to loadedRequests
+            }.onSuccess { (posts, reqs) ->
+                socialPosts = posts
+                animeRequests = reqs
+            }.onFailure { err ->
+                if (dataError.isNullOrBlank()) {
+                    dataError = mapAdminError(err)
+                }
             }
             runCatching { syncPosterIndexFromFirestore() }
                 .onFailure { err -> importError = mapAdminError(err) }
@@ -323,6 +360,8 @@ fun AdminScreen(
         } else {
             reports = emptyList()
             comments = emptyList()
+            socialPosts = emptyList()
+            animeRequests = emptyList()
             firestorePosterIds = emptySet()
             dataError = null
             importError = null
@@ -551,10 +590,11 @@ fun AdminScreen(
 
             val openCount = reports.count { it.status == "open" }
             val unansweredCount = comments.count { it.adminReply.isBlank() }
+            val pendingRequestsCount = animeRequests.count { it.status == AnimeRequestStatus.PENDING }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Surface(
                     onClick = { activeSection = 0 },
@@ -567,11 +607,12 @@ fun AdminScreen(
                     Text(
                         text = "Signal. ($openCount)",
                         color = if (activeSection == 0) Color.White else AdminMuted,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 4.dp)
                     )
                 }
                 Surface(
@@ -585,11 +626,12 @@ fun AdminScreen(
                     Text(
                         text = "Avis ($unansweredCount)",
                         color = if (activeSection == 1) Color.White else AdminMuted,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 4.dp)
                     )
                 }
                 Surface(
@@ -603,11 +645,31 @@ fun AdminScreen(
                     Text(
                         text = "Affiches (${firestorePosterIds.size})",
                         color = if (activeSection == 2) Color.White else AdminMuted,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 4.dp)
+                    )
+                }
+                Surface(
+                    onClick = { activeSection = 3 },
+                    color = if (activeSection == 3) AdminCrimson else AdminSurface,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .border(1.dp, if (activeSection == 3) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                ) {
+                    Text(
+                        text = if (pendingRequestsCount > 0) "Social (${socialPosts.size}+$pendingRequestsCount)" else "Social (${socialPosts.size})",
+                        color = if (activeSection == 3) Color.White else AdminMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 4.dp)
                     )
                 }
             }
@@ -695,7 +757,7 @@ fun AdminScreen(
 
             Spacer(Modifier.height(10.dp))
 
-            if (isLoadingData && reports.isEmpty() && comments.isEmpty()) {
+            if (isLoadingData && reports.isEmpty() && comments.isEmpty() && socialPosts.isEmpty() && animeRequests.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = AdminCrimson)
                 }
@@ -1019,6 +1081,14 @@ fun AdminScreen(
                         }
                     }
                 }
+            } else if (activeSection == 3) {
+                AdminSocialPanel(
+                    posts = socialPosts,
+                    requests = animeRequests,
+                    onPostsChanged = { socialPosts = it },
+                    onRequestsChanged = { animeRequests = it },
+                    onError = { err -> dataError = mapAdminError(err) }
+                )
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),

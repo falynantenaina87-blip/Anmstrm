@@ -52,6 +52,11 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp when the comment was created."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Automatic 10-day expiration timestamp for database cleanup / Firestore TTL."
         }
       },
       "required": [
@@ -62,7 +67,8 @@
         "content",
         "adminReply",
         "adminRepliedAt",
-        "createdAt"
+        "createdAt",
+        "expiresAt"
       ]
     },
     "Report": {
@@ -133,6 +139,11 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp when the report was resolved, or null."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Automatic 10-day expiration timestamp for database cleanup / Firestore TTL."
         }
       },
       "required": [
@@ -146,7 +157,8 @@
         "status",
         "adminNote",
         "createdAt",
-        "resolvedAt"
+        "resolvedAt",
+        "expiresAt"
       ]
     },
     "VisitorNotification": {
@@ -201,6 +213,11 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp when the notification was created."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Automatic 10-day expiration timestamp for database cleanup / Firestore TTL."
         }
       },
       "required": [
@@ -211,7 +228,8 @@
         "episodeLabel",
         "message",
         "read",
-        "createdAt"
+        "createdAt",
+        "expiresAt"
       ]
     },
     "AnimePoster": {
@@ -287,6 +305,346 @@
         "source",
         "updatedAt"
       ]
+    },
+    "SocialPost": {
+      "title": "SocialPost",
+      "description": "Official community post published by an administrator in the Social tab (announcement, anime release, poll, quiz, autoplay external video, or suggestion).",
+      "type": "object",
+      "properties": {
+        "postType": {
+          "type": "string",
+          "enum": ["announcement", "anime_release", "poll", "quiz", "video", "suggestion"],
+          "description": "Category of the social post."
+        },
+        "title": {
+          "type": "string",
+          "description": "Headline of the post.",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "content": {
+          "type": "string",
+          "description": "Post body text.",
+          "minLength": 0,
+          "maxLength": 3000
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Optional HTTPS image or anime poster URL.",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^($|https://.*)"
+        },
+        "videoUrl": {
+          "type": "string",
+          "description": "Optional external HTTPS video URL (MP4, HLS, Streamable, YouTube, Catbox, etc.).",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^($|https://.*)"
+        },
+        "linkedWorkId": {
+          "type": "string",
+          "description": "Optional anime catalog workId linked to this post.",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "linkedWorkTitle": {
+          "type": "string",
+          "description": "Optional anime display title linked to this post.",
+          "minLength": 0,
+          "maxLength": 180
+        },
+        "allowDownloadButton": {
+          "type": "boolean",
+          "description": "Whether a quick download button is displayed for the linked anime."
+        },
+        "actionLabel": {
+          "type": "string",
+          "description": "Optional custom external CTA button label.",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "actionUrl": {
+          "type": "string",
+          "description": "Optional custom external CTA HTTPS URL.",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^($|https://.*)"
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the post is pinned to the top of the Social feed."
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the publisher.",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "pollOptions": {
+          "type": "array",
+          "description": "List of 0 or 2..5 options for polls and quizzes."
+        },
+        "pollCounts": {
+          "type": "array",
+          "description": "List of vote counts matching pollOptions length."
+        },
+        "quizCorrectIndex": {
+          "type": "integer",
+          "description": "0-based index of the correct quiz answer, or -1 if not a quiz."
+        },
+        "quizExplanation": {
+          "type": "string",
+          "description": "Optional explanation shown after a visitor answers a quiz.",
+          "minLength": 0,
+          "maxLength": 600
+        },
+        "likeCount": {
+          "type": "integer",
+          "description": "Total number of visitor likes."
+        },
+        "commentCount": {
+          "type": "integer",
+          "description": "Total number of visitor comments."
+        },
+        "lastActorId": {
+          "type": "string",
+          "description": "Last visitorId that performed an atomic like, vote, or comment mutation.",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "lastActionRef": {
+          "type": "string",
+          "description": "Reference ID of the latest atomic comment creation.",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the post was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the post was last updated by an admin."
+        }
+      },
+      "required": [
+        "postType",
+        "title",
+        "content",
+        "imageUrl",
+        "videoUrl",
+        "linkedWorkId",
+        "linkedWorkTitle",
+        "allowDownloadButton",
+        "actionLabel",
+        "actionUrl",
+        "pinned",
+        "authorName",
+        "pollOptions",
+        "pollCounts",
+        "quizCorrectIndex",
+        "quizExplanation",
+        "likeCount",
+        "commentCount",
+        "lastActorId",
+        "lastActionRef",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SocialLike": {
+      "title": "SocialLike",
+      "description": "Per-visitor like marker on a social post.",
+      "type": "object",
+      "properties": {
+        "visitorId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["visitorId", "createdAt"]
+    },
+    "SocialVote": {
+      "title": "SocialVote",
+      "description": "Per-visitor vote marker on a poll or quiz post.",
+      "type": "object",
+      "properties": {
+        "visitorId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "optionIndex": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["visitorId", "optionIndex", "createdAt"]
+    },
+    "SocialComment": {
+      "title": "SocialComment",
+      "description": "Debate comment on a social post with optional reply-to tag and official admin reply.",
+      "type": "object",
+      "properties": {
+        "postId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorLabel": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "replyToLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "adminReply": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "adminRepliedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Automatic 10-day expiration timestamp for database cleanup / Firestore TTL."
+        }
+      },
+      "required": [
+        "postId",
+        "visitorId",
+        "visitorLabel",
+        "content",
+        "replyToLabel",
+        "adminReply",
+        "adminRepliedAt",
+        "createdAt",
+        "expiresAt"
+      ]
+    },
+    "AnimeRequest": {
+      "title": "AnimeRequest",
+      "description": "Visitor anime request or feature suggestion with community upvotes and admin status tracking.",
+      "type": "object",
+      "properties": {
+        "visitorId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorLabel": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 150
+        },
+        "category": {
+          "type": "string",
+          "enum": ["anime", "feature", "other"]
+        },
+        "details": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 600
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "planned", "added", "rejected"]
+        },
+        "adminNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "upvoteCount": {
+          "type": "integer"
+        },
+        "lastActorId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Automatic 10-day expiration timestamp for database cleanup / Firestore TTL."
+        }
+      },
+      "required": [
+        "visitorId",
+        "visitorLabel",
+        "title",
+        "category",
+        "details",
+        "status",
+        "adminNote",
+        "upvoteCount",
+        "lastActorId",
+        "createdAt",
+        "expiresAt"
+      ]
+    },
+    "AnimeRequestUpvote": {
+      "title": "AnimeRequestUpvote",
+      "description": "Per-visitor upvote marker on a visitor anime request.",
+      "type": "object",
+      "properties": {
+        "visitorId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["visitorId", "createdAt"]
     }
   },
   "firestore": {
@@ -305,6 +663,30 @@
     "/anime_posters/{workId}": {
       "schema": { "$ref": "#/entities/AnimePoster" },
       "description": "Shared TMDB/AniList poster URL cache populated by administrator import."
+    },
+    "/social_posts/{postId}": {
+      "schema": { "$ref": "#/entities/SocialPost" },
+      "description": "Admin-published Social tab posts including announcements, anime releases, polls, quizzes, autoplay external videos, and suggestions."
+    },
+    "/social_posts/{postId}/likes/{visitorId}": {
+      "schema": { "$ref": "#/entities/SocialLike" },
+      "description": "Per-visitor atomic like records for Social posts."
+    },
+    "/social_posts/{postId}/votes/{visitorId}": {
+      "schema": { "$ref": "#/entities/SocialVote" },
+      "description": "Per-visitor atomic poll/quiz vote records for Social posts."
+    },
+    "/social_posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/SocialComment" },
+      "description": "Visitor debate comments and admin replies under a Social post."
+    },
+    "/anime_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/AnimeRequest" },
+      "description": "Visitor anime requests and app feature suggestions with community upvotes."
+    },
+    "/anime_requests/{requestId}/upvotes/{visitorId}": {
+      "schema": { "$ref": "#/entities/AnimeRequestUpvote" },
+      "description": "Per-visitor atomic upvote records for visitor anime requests."
     }
   }
 }

@@ -59,6 +59,19 @@ fun formatCommunityDate(timestampMs: Long): String {
     }.getOrDefault("")
 }
 
+fun formatRemainingExpiryLabel(createdAtMs: Long, expiresAtMs: Long = 0L): String {
+    val effectiveExpiry = if (expiresAtMs > 0L) expiresAtMs
+    else if (createdAtMs > 0L) createdAtMs + CommunityRepository.COMMUNITY_TTL_MS
+    else return ""
+    val remainingMs = (effectiveExpiry - System.currentTimeMillis()).coerceAtLeast(0L)
+    val days = ((remainingMs + 86_399_999L) / 86_400_000L).toInt()
+    return when {
+        days <= 0 -> "Expire bientôt"
+        days == 1 -> "Expire dans 1j"
+        else -> "Expire dans ${days}j"
+    }
+}
+
 @Composable
 fun AdminAccessDialog(
     onDismiss: () -> Unit,
@@ -791,9 +804,11 @@ fun LazyListScope.workCommentsSectionItems(
                                 fontWeight = FontWeight.Bold
                             )
                             val dateStr = formatCommunityDate(comment.createdAt)
-                            if (dateStr.isNotBlank()) {
+                            val expStr = formatRemainingExpiryLabel(comment.createdAt, comment.expiresAt)
+                            val metaLabel = listOf(dateStr, expStr).filter { it.isNotBlank() }.joinToString(" · ")
+                            if (metaLabel.isNotBlank()) {
                                 Text(
-                                    text = dateStr,
+                                    text = metaLabel,
                                     color = TextDim,
                                     fontSize = 10.sp
                                 )

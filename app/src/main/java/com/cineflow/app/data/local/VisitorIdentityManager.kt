@@ -19,6 +19,8 @@ object VisitorIdentityManager {
     private const val KEY_VISITOR_ID = "visitor_id"
     private const val KEY_VISITOR_LABEL = "visitor_label"
     private const val KEY_SEEN_NOTIF_IDS = "seen_notification_ids"
+    private const val KEY_LAST_SEEN_SOCIAL_MS = "last_seen_social_ms"
+    private const val KEY_SEEN_SOCIAL_COMMENT_EXPIRY = "seen_social_comment_expiry_v1"
 
     private val validVisitorRegex = Regex("^[a-zA-Z0-9_-]{16,128}$")
 
@@ -46,6 +48,45 @@ object VisitorIdentityManager {
             .apply()
 
         return VisitorIdentity(visitorId = generatedId, visitorLabel = generatedLabel)
+    }
+
+    @Synchronized
+    fun updateVisitorLabel(context: Context, rawLabel: String): VisitorIdentity {
+        val current = getOrCreateIdentity(context)
+        val clean = rawLabel
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .trim()
+            .take(30)
+        if (clean.length < 3) {
+            throw IllegalArgumentException("Le pseudo doit contenir au moins 3 caractères.")
+        }
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_VISITOR_LABEL, clean).apply()
+        return current.copy(visitorLabel = clean)
+    }
+
+    fun getLastSeenSocialAt(context: Context): Long {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getLong(KEY_LAST_SEEN_SOCIAL_MS, 0L)
+    }
+
+    fun markSocialSeen(context: Context, timestampMs: Long = System.currentTimeMillis()) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val current = prefs.getLong(KEY_LAST_SEEN_SOCIAL_MS, 0L)
+        if (timestampMs > current) {
+            prefs.edit().putLong(KEY_LAST_SEEN_SOCIAL_MS, timestampMs).apply()
+        }
+    }
+
+    fun hasSeenSocialCommentExpiryNotice(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_SEEN_SOCIAL_COMMENT_EXPIRY, false)
+    }
+
+    fun markSocialCommentExpiryNoticeSeen(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_SEEN_SOCIAL_COMMENT_EXPIRY, true).apply()
     }
 
     @Synchronized

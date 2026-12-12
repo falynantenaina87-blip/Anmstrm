@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.util.Date
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -49,7 +50,8 @@ data class AnimeComment(
     val content: String,
     val adminReply: String,
     val adminRepliedAt: Long?,
-    val createdAt: Long
+    val createdAt: Long,
+    val expiresAt: Long = 0L
 )
 
 data class AnimeReport(
@@ -64,7 +66,8 @@ data class AnimeReport(
     val status: String,
     val adminNote: String,
     val createdAt: Long,
-    val resolvedAt: Long?
+    val resolvedAt: Long?,
+    val expiresAt: Long = 0L
 )
 
 data class VisitorNotification(
@@ -76,7 +79,8 @@ data class VisitorNotification(
     val episodeLabel: String,
     val message: String,
     val read: Boolean,
-    val createdAt: Long
+    val createdAt: Long,
+    val expiresAt: Long = 0L
 )
 
 data class AnimePosterEntry(
@@ -102,6 +106,22 @@ private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine {
 }
 
 object CommunityRepository {
+
+    const val COMMUNITY_TTL_DAYS = 10L
+    const val COMMUNITY_TTL_MS = COMMUNITY_TTL_DAYS * 24L * 60L * 60L * 1000L
+
+    fun computeTenDayExpiryTimestamp(nowMs: Long = System.currentTimeMillis()): Timestamp =
+        Timestamp(Date(nowMs + COMMUNITY_TTL_MS))
+
+    fun isNotExpired(
+        createdAtMs: Long,
+        expiresAtMs: Long?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (createdAtMs > 0L && (nowMs - createdAtMs) >= COMMUNITY_TTL_MS) return false
+        if (expiresAtMs != null && expiresAtMs > 0L && nowMs >= expiresAtMs) return false
+        return true
+    }
 
     fun sanitizeId(raw: String, maxLen: Int = 128): String {
         val cleaned = raw.trim().replace(Regex("[^a-zA-Z0-9_-]"), "-").take(maxLen)
@@ -142,7 +162,11 @@ object CommunityRepository {
                 .get()
                 .awaitResult()
 
-            snap.documents.map { doc ->
+            val nowMs = System.currentTimeMillis()
+            snap.documents.mapNotNull { doc ->
+                val createdAt = doc.getMillis("createdAt", nowMs)
+                val rawExpiry = doc.getNullableMillis("expiresAt")
+                if (!isNotExpired(createdAt, rawExpiry, nowMs)) return@mapNotNull null
                 AnimeComment(
                     id = doc.id,
                     workId = doc.getString("workId") ?: safeWorkId,
@@ -152,7 +176,8 @@ object CommunityRepository {
                     content = doc.getString("content").orEmpty(),
                     adminReply = doc.getString("adminReply").orEmpty(),
                     adminRepliedAt = doc.getNullableMillis("adminRepliedAt"),
-                    createdAt = doc.getMillis("createdAt")
+                    createdAt = createdAt,
+                    expiresAt = rawExpiry ?: (createdAt + COMMUNITY_TTL_MS)
                 )
             }.sortedByDescending { it.createdAt }
         }
@@ -171,6 +196,7 @@ object CommunityRepository {
         val safeTitle = workTitle.trim().take(180).ifBlank { "Animé" }
         val safeContent = content.trim().take(1000)
         require(safeContent.isNotEmpty()) { "Le commentaire ne peut pas être vide." }
+        val nowMs = System.currentTimeMillis()
 
         val payload = hashMapOf<String, Any?>(
             "workId" to safeWorkId,
@@ -180,7 +206,8 @@ object CommunityRepository {
             "content" to safeContent,
             "adminReply" to "",
             "adminRepliedAt" to null,
-            "createdAt" to FieldValue.serverTimestamp()
+            "createdAt" to FieldValue.serverTimestamp(),
+            "expiresAt" to computeTenDayExpiryTimestamp(nowMs)
         )
         db.collection("comments").document(commentId).set(payload).awaitResult()
 
@@ -193,7 +220,8 @@ object CommunityRepository {
             content = safeContent,
             adminReply = "",
             adminRepliedAt = null,
-            createdAt = System.currentTimeMillis()
+            createdAt = nowMs,
+            expiresAt = nowMs + COMMUNITY_TTL_MS
         )
     }
 
@@ -213,6 +241,7 @@ object CommunityRepository {
         val safeTitle = workTitle.trim().take(180).ifBlank { "Animé" }
         val safeEp = episodeLabel.trim().take(120)
         val safeDetails = details.trim().take(1000)
+        val nowMs = System.currentTimeMillis()
 
         val payload = hashMapOf<String, Any?>(
             "workId" to safeWorkId,
@@ -225,7 +254,8 @@ object CommunityRepository {
             "status" to "open",
             "adminNote" to "",
             "createdAt" to FieldValue.serverTimestamp(),
-            "resolvedAt" to null
+            "resolvedAt" to null,
+            "expiresAt" to computeTenDayExpiryTimestamp(nowMs)
         )
         db.collection("reports").document(reportId).set(payload).awaitResult()
 
@@ -240,8 +270,9 @@ object CommunityRepository {
             details = safeDetails,
             status = "open",
             adminNote = "",
-            createdAt = System.currentTimeMillis(),
-            resolvedAt = null
+            createdAt = nowMs,
+            resolvedAt = null,
+            expiresAt = nowMs + COMMUNITY_TTL_MS
         )
     }
 
@@ -261,7 +292,14 @@ object CommunityRepository {
                 .limit(25)
                 .addSnapshotListener { snap, error ->
                     if (error != null || snap == null) return@addSnapshotListener
-                    val items = snap.documents.map { doc ->
+                    val nowMs = System.currentTimeMillis()
+                    val items = snap.documents.mapNotNull { doc ->
+                        val createdAt = doc.getMillis("createdAt", nowMs)
+                        val rawExpiry = doc.getNullableMillis("expiresAt")
+                        if (!isNotExpired(createdAt, rawExpiry, nowMs)) {
+                            doc.reference.delete()
+                            return@mapNotNull null
+                        }
                         VisitorNotification(
                             id = doc.id,
                             visitorId = doc.getString("visitorId") ?: visitorId,
@@ -271,7 +309,8 @@ object CommunityRepository {
                             episodeLabel = doc.getString("episodeLabel").orEmpty(),
                             message = doc.getString("message").orEmpty(),
                             read = doc.getBoolean("read") ?: false,
-                            createdAt = doc.getMillis("createdAt")
+                            createdAt = createdAt,
+                            expiresAt = rawExpiry ?: (createdAt + COMMUNITY_TTL_MS)
                         )
                     }.sortedByDescending { it.createdAt }
                     trySend(items)
@@ -312,7 +351,11 @@ object CommunityRepository {
                 .get()
                 .awaitResult()
 
-            snap.documents.map { doc ->
+            val nowMs = System.currentTimeMillis()
+            snap.documents.mapNotNull { doc ->
+                val createdAt = doc.getMillis("createdAt", nowMs)
+                val rawExpiry = doc.getNullableMillis("expiresAt")
+                if (!isNotExpired(createdAt, rawExpiry, nowMs)) return@mapNotNull null
                 AnimeReport(
                     id = doc.id,
                     workId = doc.getString("workId").orEmpty(),
@@ -324,8 +367,9 @@ object CommunityRepository {
                     details = doc.getString("details").orEmpty(),
                     status = doc.getString("status") ?: "open",
                     adminNote = doc.getString("adminNote").orEmpty(),
-                    createdAt = doc.getMillis("createdAt"),
-                    resolvedAt = doc.getNullableMillis("resolvedAt")
+                    createdAt = createdAt,
+                    resolvedAt = doc.getNullableMillis("resolvedAt"),
+                    expiresAt = rawExpiry ?: (createdAt + COMMUNITY_TTL_MS)
                 )
             }.sortedWith(
                 compareBy<AnimeReport> { if (it.status == "open") 0 else 1 }
@@ -371,7 +415,8 @@ object CommunityRepository {
                 "episodeLabel" to report.episodeLabel.take(120),
                 "message" to fullMessage,
                 "read" to false,
-                "createdAt" to FieldValue.serverTimestamp()
+                "createdAt" to FieldValue.serverTimestamp(),
+                "expiresAt" to computeTenDayExpiryTimestamp()
             )
         )
 
@@ -387,7 +432,11 @@ object CommunityRepository {
                 .get()
                 .awaitResult()
 
-            snap.documents.map { doc ->
+            val nowMs = System.currentTimeMillis()
+            snap.documents.mapNotNull { doc ->
+                val createdAt = doc.getMillis("createdAt", nowMs)
+                val rawExpiry = doc.getNullableMillis("expiresAt")
+                if (!isNotExpired(createdAt, rawExpiry, nowMs)) return@mapNotNull null
                 AnimeComment(
                     id = doc.id,
                     workId = doc.getString("workId").orEmpty(),
@@ -397,7 +446,8 @@ object CommunityRepository {
                     content = doc.getString("content").orEmpty(),
                     adminReply = doc.getString("adminReply").orEmpty(),
                     adminRepliedAt = doc.getNullableMillis("adminRepliedAt"),
-                    createdAt = doc.getMillis("createdAt")
+                    createdAt = createdAt,
+                    expiresAt = rawExpiry ?: (createdAt + COMMUNITY_TTL_MS)
                 )
             }.sortedByDescending { it.createdAt }
         }
@@ -429,6 +479,60 @@ object CommunityRepository {
                 ?: throw IllegalStateException("Firebase non configuré.")
             db.collection("comments").document(commentId).delete().awaitResult()
         }
+
+    /**
+     * Supprime physiquement de Firestore les commentaires d'animés et signalements de plus de 10 jours
+     * afin d'éviter la saturation de la base de données.
+     */
+    suspend fun purgeExpiredDataAsAdmin(context: Context): Int = withContext(Dispatchers.IO) {
+        val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext 0
+        val nowMs = System.currentTimeMillis()
+        val cutoffTs = Timestamp(Date(nowMs - COMMUNITY_TTL_MS))
+        var deletedCount = 0
+
+        // 1. Commentaires sur les animés expirés (> 10 jours)
+        val expiredComments = runCatching {
+            db.collection("comments")
+                .whereLessThan("createdAt", cutoffTs)
+                .limit(200)
+                .get()
+                .awaitResult()
+        }.getOrNull()
+
+        if (expiredComments != null && !expiredComments.isEmpty) {
+            expiredComments.documents.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().awaitResult()
+                deletedCount += chunk.size
+            }
+        }
+
+        // 2. Signalements expirés (> 10 jours)
+        val reportsSnap = runCatching {
+            db.collection("reports")
+                .whereIn("status", listOf("open", "resolved"))
+                .limit(200)
+                .get()
+                .awaitResult()
+        }.getOrNull()
+
+        val expiredReports = reportsSnap?.documents.orEmpty().filter { doc ->
+            val createdAt = doc.getMillis("createdAt", nowMs)
+            val rawExpiry = doc.getNullableMillis("expiresAt")
+            !isNotExpired(createdAt, rawExpiry, nowMs)
+        }
+        if (expiredReports.isNotEmpty()) {
+            expiredReports.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().awaitResult()
+                deletedCount += chunk.size
+            }
+        }
+
+        deletedCount
+    }
 
     suspend fun signInAdminWithGoogle(activity: Activity): FirebaseUser {
         val auth = FirebaseCommunityClient.getAuth(activity)
@@ -476,24 +580,30 @@ object CommunityRepository {
 
     fun isCurrentUserAdmin(context: Context): Boolean {
         val user = FirebaseCommunityClient.getAuth(context)?.currentUser ?: return false
+        val isGoogleProvider = user.providerData.any { it.providerId == "google.com" }
         return user.email?.equals("julianomail08@gmail.com", ignoreCase = true) == true &&
-            user.isEmailVerified
+            (user.isEmailVerified || isGoogleProvider)
     }
 
     private fun normalizeHttpsUrlForFirestore(raw: String): String {
-        val clean = raw.trim()
+        val clean = raw.replace("\r", "").replace("\n", "").trim()
         if (clean.isBlank() || clean.length > 500) return ""
         return if (clean.startsWith("https://")) clean else ""
     }
 
     private fun buildAnimePosterPayload(entry: AnimePosterEntry): HashMap<String, Any?> {
         val safeWorkId = sanitizeId(entry.workId)
-        val safeTitle = entry.workTitle.trim().take(180).ifBlank { "Animé" }
+        val safeTitle = entry.workTitle
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .trim()
+            .take(180)
+            .ifBlank { "Animé" }
         val safePoster = normalizeHttpsUrlForFirestore(entry.posterUrl)
         val safeBackdrop = normalizeHttpsUrlForFirestore(entry.backdropUrl)
         val safeSynopsis = entry.synopsis.trim().take(2000)
         val safeTmdbId = entry.tmdbId.coerceIn(0, 100_000_000)
-        val safeRating = entry.rating.coerceIn(0.0, 10.0)
+        val safeRating = if (entry.rating.isFinite()) entry.rating.coerceIn(0.0, 10.0) else 0.0
         val safeYear = entry.releaseYear.coerceIn(0, 2100)
         val safeSource = when (entry.source.trim().lowercase()) {
             "tmdb", "anilist", "manual" -> entry.source.trim().lowercase()

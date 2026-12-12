@@ -29,9 +29,24 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn() && (
-        (request.auth.token.email == 'julianomail08@gmail.com' && request.auth.token.email_verified == true) ||
+        (
+          request.auth.token.email == 'julianomail08@gmail.com' &&
+          (
+            request.auth.token.email_verified == true ||
+            request.auth.token.firebase.sign_in_provider == 'google.com'
+          )
+        ) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
+    }
+
+    function isValidTenDayExpiry(ts) {
+      return ts is timestamp && ts > request.time && ts <= request.time + duration.value(12, 'd');
+    }
+
+    function isImmutableOptionalExpiry(newData, oldData) {
+      return (!('expiresAt' in oldData.keys()) && !('expiresAt' in newData.keys())) ||
+        (('expiresAt' in oldData.keys()) && ('expiresAt' in newData.keys()) && newData.expiresAt == oldData.expiresAt);
     }
 
     function isValidCommentCreate(data) {
@@ -43,7 +58,8 @@ service cloud.firestore {
           'content',
           'adminReply',
           'adminRepliedAt',
-          'createdAt'
+          'createdAt',
+          'expiresAt'
         ]) &&
         data.keys().hasOnly([
           'workId',
@@ -53,7 +69,8 @@ service cloud.firestore {
           'content',
           'adminReply',
           'adminRepliedAt',
-          'createdAt'
+          'createdAt',
+          'expiresAt'
         ]) &&
         isValidId(data.workId) &&
         data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
@@ -62,7 +79,8 @@ service cloud.firestore {
         data.content is string && data.content.size() >= 1 && data.content.size() <= 1000 &&
         data.adminReply is string && data.adminReply.size() == 0 &&
         data.adminRepliedAt == null &&
-        data.createdAt == request.time;
+        data.createdAt == request.time &&
+        isValidTenDayExpiry(data.expiresAt);
     }
 
     function isValidCommentAdminUpdate(data) {
@@ -84,7 +102,8 @@ service cloud.firestore {
           'content',
           'adminReply',
           'adminRepliedAt',
-          'createdAt'
+          'createdAt',
+          'expiresAt'
         ]) &&
         isValidId(data.workId) &&
         data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
@@ -93,7 +112,8 @@ service cloud.firestore {
         data.content is string && data.content.size() >= 1 && data.content.size() <= 1000 &&
         data.adminReply is string && data.adminReply.size() >= 1 && data.adminReply.size() <= 1000 &&
         data.adminRepliedAt == request.time &&
-        data.createdAt is timestamp;
+        data.createdAt is timestamp &&
+        (!('expiresAt' in data.keys()) || data.expiresAt is timestamp);
     }
 
     function isValidReportCreate(data) {
@@ -108,7 +128,8 @@ service cloud.firestore {
           'status',
           'adminNote',
           'createdAt',
-          'resolvedAt'
+          'resolvedAt',
+          'expiresAt'
         ]) &&
         data.keys().hasOnly([
           'workId',
@@ -121,7 +142,8 @@ service cloud.firestore {
           'status',
           'adminNote',
           'createdAt',
-          'resolvedAt'
+          'resolvedAt',
+          'expiresAt'
         ]) &&
         isValidId(data.workId) &&
         data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
@@ -133,7 +155,8 @@ service cloud.firestore {
         data.status == 'open' &&
         data.adminNote is string && data.adminNote.size() == 0 &&
         data.createdAt == request.time &&
-        data.resolvedAt == null;
+        data.resolvedAt == null &&
+        isValidTenDayExpiry(data.expiresAt);
     }
 
     function isValidReportResolve(data) {
@@ -161,7 +184,8 @@ service cloud.firestore {
           'status',
           'adminNote',
           'createdAt',
-          'resolvedAt'
+          'resolvedAt',
+          'expiresAt'
         ]) &&
         isValidId(data.workId) &&
         data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
@@ -173,7 +197,8 @@ service cloud.firestore {
         data.status == 'resolved' &&
         data.adminNote is string && data.adminNote.size() <= 500 &&
         data.createdAt is timestamp &&
-        data.resolvedAt == request.time;
+        data.resolvedAt == request.time &&
+        (!('expiresAt' in data.keys()) || data.expiresAt is timestamp);
     }
 
     function isValidNotificationCreate(data, pathVisitorId) {
@@ -185,7 +210,8 @@ service cloud.firestore {
           'episodeLabel',
           'message',
           'read',
-          'createdAt'
+          'createdAt',
+          'expiresAt'
         ]) &&
         data.keys().hasOnly([
           'visitorId',
@@ -195,7 +221,8 @@ service cloud.firestore {
           'episodeLabel',
           'message',
           'read',
-          'createdAt'
+          'createdAt',
+          'expiresAt'
         ]) &&
         data.visitorId == pathVisitorId &&
         isValidVisitorId(data.visitorId) &&
@@ -205,7 +232,8 @@ service cloud.firestore {
         data.episodeLabel is string && data.episodeLabel.size() <= 120 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
         data.read == false &&
-        data.createdAt == request.time;
+        data.createdAt == request.time &&
+        isValidTenDayExpiry(data.expiresAt);
     }
 
     function isValidNotificationReadUpdate(data, pathVisitorId) {
@@ -227,7 +255,8 @@ service cloud.firestore {
           'episodeLabel',
           'message',
           'read',
-          'createdAt'
+          'createdAt',
+          'expiresAt'
         ]) &&
         data.visitorId == pathVisitorId &&
         isValidVisitorId(data.visitorId) &&
@@ -237,7 +266,8 @@ service cloud.firestore {
         data.episodeLabel is string && data.episodeLabel.size() <= 120 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
         data.read == true &&
-        data.createdAt is timestamp;
+        data.createdAt is timestamp &&
+        (!('expiresAt' in data.keys()) || data.expiresAt is timestamp);
     }
 
     function isValidAnimePoster(data) {
@@ -279,6 +309,257 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidSocialPost(data) {
+      return data.keys().hasAll([
+          'postType',
+          'title',
+          'content',
+          'imageUrl',
+          'videoUrl',
+          'linkedWorkId',
+          'linkedWorkTitle',
+          'allowDownloadButton',
+          'actionLabel',
+          'actionUrl',
+          'pinned',
+          'authorName',
+          'pollOptions',
+          'pollCounts',
+          'quizCorrectIndex',
+          'quizExplanation',
+          'likeCount',
+          'commentCount',
+          'lastActorId',
+          'lastActionRef',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'postType',
+          'title',
+          'content',
+          'imageUrl',
+          'videoUrl',
+          'linkedWorkId',
+          'linkedWorkTitle',
+          'allowDownloadButton',
+          'actionLabel',
+          'actionUrl',
+          'pinned',
+          'authorName',
+          'pollOptions',
+          'pollCounts',
+          'quizCorrectIndex',
+          'quizExplanation',
+          'likeCount',
+          'commentCount',
+          'lastActorId',
+          'lastActionRef',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.postType in ['announcement', 'anime_release', 'poll', 'quiz', 'video', 'suggestion'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.content is string && data.content.size() <= 3000 &&
+        data.imageUrl is string && data.imageUrl.size() <= 500 &&
+        (data.imageUrl.size() == 0 || data.imageUrl.matches('^https://.*')) &&
+        data.videoUrl is string && data.videoUrl.size() <= 500 &&
+        (data.videoUrl.size() == 0 || data.videoUrl.matches('^https://.*')) &&
+        data.linkedWorkId is string && data.linkedWorkId.size() <= 128 &&
+        (data.linkedWorkId.size() == 0 || isValidId(data.linkedWorkId)) &&
+        data.linkedWorkTitle is string && data.linkedWorkTitle.size() <= 180 &&
+        data.allowDownloadButton is bool &&
+        data.actionLabel is string && data.actionLabel.size() <= 60 &&
+        data.actionUrl is string && data.actionUrl.size() <= 500 &&
+        (data.actionUrl.size() == 0 || data.actionUrl.matches('^https://.*')) &&
+        data.pinned is bool &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 50 &&
+        data.pollOptions is list &&
+        data.pollCounts is list &&
+        data.pollCounts.size() == data.pollOptions.size() &&
+        (
+          (
+            data.postType in ['poll', 'quiz'] &&
+            data.pollOptions.size() >= 2 &&
+            data.pollOptions.size() <= 5 &&
+            data.pollOptions[0] is string &&
+            data.pollOptions[0].size() >= 1 &&
+            data.pollOptions[0].size() <= 100 &&
+            data.pollCounts[0] is int &&
+            data.pollCounts[0] >= 0
+          ) ||
+          (
+            !(data.postType in ['poll', 'quiz']) &&
+            data.pollOptions.size() == 0
+          )
+        ) &&
+        data.quizCorrectIndex is int &&
+        (
+          (data.postType == 'quiz' && data.quizCorrectIndex >= 0 && data.quizCorrectIndex < data.pollOptions.size()) ||
+          (data.postType != 'quiz' && data.quizCorrectIndex == -1)
+        ) &&
+        data.quizExplanation is string && data.quizExplanation.size() <= 600 &&
+        data.likeCount is int && data.likeCount >= 0 &&
+        data.commentCount is int && data.commentCount >= 0 &&
+        data.lastActorId is string && data.lastActorId.size() <= 128 &&
+        (data.lastActorId.size() == 0 || isValidVisitorId(data.lastActorId)) &&
+        data.lastActionRef is string && data.lastActionRef.size() <= 128 &&
+        (data.lastActionRef.size() == 0 || isValidId(data.lastActionRef)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isPollSlotMatch(oldCounts, newCounts, idx, slot) {
+      return slot >= oldCounts.size() || (
+        newCounts[slot] is int &&
+        newCounts[slot] >= 0 && (
+          (idx == slot && newCounts[slot] == oldCounts[slot] + 1) ||
+          (idx != slot && newCounts[slot] == oldCounts[slot])
+        )
+      );
+    }
+
+    function isValidPollVoteUpdate(oldCounts, newCounts, idx) {
+      return idx is int &&
+        idx >= 0 &&
+        idx < oldCounts.size() &&
+        newCounts is list &&
+        newCounts.size() == oldCounts.size() &&
+        isPollSlotMatch(oldCounts, newCounts, idx, 0) &&
+        isPollSlotMatch(oldCounts, newCounts, idx, 1) &&
+        isPollSlotMatch(oldCounts, newCounts, idx, 2) &&
+        isPollSlotMatch(oldCounts, newCounts, idx, 3) &&
+        isPollSlotMatch(oldCounts, newCounts, idx, 4);
+    }
+
+    function isValidVisitorMarker(data, pathVisitorId) {
+      return data.keys().hasAll(['visitorId', 'createdAt']) &&
+        data.keys().hasOnly(['visitorId', 'createdAt']) &&
+        data.visitorId == pathVisitorId &&
+        isValidVisitorId(data.visitorId) &&
+        data.createdAt == request.time;
+    }
+
+    function isValidSocialVote(data, pathVisitorId) {
+      return data.keys().hasAll(['visitorId', 'optionIndex', 'createdAt']) &&
+        data.keys().hasOnly(['visitorId', 'optionIndex', 'createdAt']) &&
+        data.visitorId == pathVisitorId &&
+        isValidVisitorId(data.visitorId) &&
+        data.optionIndex is int &&
+        data.optionIndex >= 0 &&
+        data.optionIndex <= 4 &&
+        data.createdAt == request.time;
+    }
+
+    function isValidSocialCommentCreate(data, pathPostId) {
+      return data.keys().hasAll([
+          'postId',
+          'visitorId',
+          'visitorLabel',
+          'content',
+          'replyToLabel',
+          'adminReply',
+          'adminRepliedAt',
+          'createdAt',
+          'expiresAt'
+        ]) &&
+        data.keys().hasOnly([
+          'postId',
+          'visitorId',
+          'visitorLabel',
+          'content',
+          'replyToLabel',
+          'adminReply',
+          'adminRepliedAt',
+          'createdAt',
+          'expiresAt'
+        ]) &&
+        data.postId == pathPostId &&
+        isValidId(data.postId) &&
+        isValidVisitorId(data.visitorId) &&
+        data.visitorLabel is string && data.visitorLabel.size() >= 3 && data.visitorLabel.size() <= 40 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 1000 &&
+        data.replyToLabel is string && data.replyToLabel.size() <= 40 &&
+        data.adminReply is string && data.adminReply.size() == 0 &&
+        data.adminRepliedAt == null &&
+        data.createdAt == request.time &&
+        isValidTenDayExpiry(data.expiresAt);
+    }
+
+    function isValidSocialCommentAdminUpdate(data, pathPostId) {
+      return data.keys().hasAll([
+          'postId',
+          'visitorId',
+          'visitorLabel',
+          'content',
+          'replyToLabel',
+          'adminReply',
+          'adminRepliedAt',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'postId',
+          'visitorId',
+          'visitorLabel',
+          'content',
+          'replyToLabel',
+          'adminReply',
+          'adminRepliedAt',
+          'createdAt',
+          'expiresAt'
+        ]) &&
+        data.postId == pathPostId &&
+        isValidId(data.postId) &&
+        isValidVisitorId(data.visitorId) &&
+        data.visitorLabel is string && data.visitorLabel.size() >= 3 && data.visitorLabel.size() <= 40 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 1000 &&
+        data.replyToLabel is string && data.replyToLabel.size() <= 40 &&
+        data.adminReply is string && data.adminReply.size() >= 1 && data.adminReply.size() <= 1000 &&
+        data.adminRepliedAt == request.time &&
+        data.createdAt is timestamp &&
+        (!('expiresAt' in data.keys()) || data.expiresAt is timestamp);
+    }
+
+    function isValidAnimeRequest(data) {
+      return data.keys().hasAll([
+          'visitorId',
+          'visitorLabel',
+          'title',
+          'category',
+          'details',
+          'status',
+          'adminNote',
+          'upvoteCount',
+          'lastActorId',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'visitorId',
+          'visitorLabel',
+          'title',
+          'category',
+          'details',
+          'status',
+          'adminNote',
+          'upvoteCount',
+          'lastActorId',
+          'createdAt',
+          'expiresAt'
+        ]) &&
+        isValidVisitorId(data.visitorId) &&
+        data.visitorLabel is string && data.visitorLabel.size() >= 3 && data.visitorLabel.size() <= 40 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 150 &&
+        data.category in ['anime', 'feature', 'other'] &&
+        data.details is string && data.details.size() <= 600 &&
+        data.status in ['pending', 'planned', 'added', 'rejected'] &&
+        data.adminNote is string && data.adminNote.size() <= 400 &&
+        data.upvoteCount is int && data.upvoteCount >= 0 &&
+        data.lastActorId is string && data.lastActorId.size() <= 128 &&
+        (data.lastActorId.size() == 0 || isValidVisitorId(data.lastActorId)) &&
+        data.createdAt is timestamp &&
+        (!('expiresAt' in data.keys()) || data.expiresAt is timestamp);
+    }
+
     match /admins/{adminUid} {
       allow get: if isSignedIn() && request.auth.uid == adminUid;
       allow list, create, update, delete: if false;
@@ -297,7 +578,8 @@ service cloud.firestore {
         incoming().visitorId == existing().visitorId &&
         incoming().visitorLabel == existing().visitorLabel &&
         incoming().content == existing().content &&
-        incoming().createdAt == existing().createdAt;
+        incoming().createdAt == existing().createdAt &&
+        isImmutableOptionalExpiry(incoming(), existing());
       allow delete: if isValidId(commentId) && isAdmin();
     }
 
@@ -317,7 +599,8 @@ service cloud.firestore {
         incoming().visitorLabel == existing().visitorLabel &&
         incoming().reason == existing().reason &&
         incoming().details == existing().details &&
-        incoming().createdAt == existing().createdAt;
+        incoming().createdAt == existing().createdAt &&
+        isImmutableOptionalExpiry(incoming(), existing());
       allow delete: if isValidId(reportId) && isAdmin();
     }
 
@@ -340,13 +623,14 @@ service cloud.firestore {
         incoming().workTitle == existing().workTitle &&
         incoming().episodeLabel == existing().episodeLabel &&
         incoming().message == existing().message &&
-        incoming().createdAt == existing().createdAt;
+        incoming().createdAt == existing().createdAt &&
+        isImmutableOptionalExpiry(incoming(), existing());
       allow delete: if isValidVisitorId(visitorId) && isValidId(notificationId) && (resource.data.visitorId == visitorId || isAdmin());
     }
 
     match /anime_posters/{workId} {
       allow get: if isValidId(workId);
-      allow list: if isAdmin() && resource.data.workId is string && resource.data.workId.size() >= 1;
+      allow list: if isAdmin();
       allow create: if isValidId(workId) &&
         isAdmin() &&
         isValidAnimePoster(incoming()) &&
@@ -367,6 +651,171 @@ service cloud.firestore {
         ]) &&
         incoming().workId == existing().workId;
       allow delete: if isValidId(workId) && isAdmin();
+    }
+
+    match /social_posts/{postId} {
+      allow get: if isValidId(postId);
+      allow list: if isAdmin() || resource.data.postType in ['announcement', 'anime_release', 'poll', 'quiz', 'video', 'suggestion'];
+      allow create: if isValidId(postId) &&
+        isAdmin() &&
+        isValidSocialPost(incoming()) &&
+        incoming().likeCount == 0 &&
+        incoming().commentCount == 0 &&
+        incoming().lastActorId == '' &&
+        incoming().lastActionRef == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(postId) &&
+        isValidSocialPost(incoming()) &&
+        incoming().createdAt == existing().createdAt && (
+          (isAdmin() && incoming().updatedAt == request.time) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'lastActorId']) &&
+            isValidVisitorId(incoming().lastActorId) &&
+            incoming().likeCount == existing().likeCount + 1 &&
+            !exists(/databases/$(database)/documents/social_posts/$(postId)/likes/$(incoming().lastActorId)) &&
+            existsAfter(/databases/$(database)/documents/social_posts/$(postId)/likes/$(incoming().lastActorId))
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'lastActorId']) &&
+            isValidVisitorId(incoming().lastActorId) &&
+            existing().likeCount >= 1 &&
+            incoming().likeCount == existing().likeCount - 1 &&
+            exists(/databases/$(database)/documents/social_posts/$(postId)/likes/$(incoming().lastActorId)) &&
+            !existsAfter(/databases/$(database)/documents/social_posts/$(postId)/likes/$(incoming().lastActorId))
+          ) ||
+          (
+            existing().postType in ['poll', 'quiz'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['pollCounts', 'lastActorId']) &&
+            isValidVisitorId(incoming().lastActorId) &&
+            !exists(/databases/$(database)/documents/social_posts/$(postId)/votes/$(incoming().lastActorId)) &&
+            existsAfter(/databases/$(database)/documents/social_posts/$(postId)/votes/$(incoming().lastActorId)) &&
+            isValidPollVoteUpdate(
+              existing().pollCounts,
+              incoming().pollCounts,
+              getAfter(/databases/$(database)/documents/social_posts/$(postId)/votes/$(incoming().lastActorId)).data.optionIndex
+            )
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['commentCount', 'lastActorId', 'lastActionRef']) &&
+            isValidVisitorId(incoming().lastActorId) &&
+            isValidId(incoming().lastActionRef) &&
+            incoming().commentCount == existing().commentCount + 1 &&
+            !exists(/databases/$(database)/documents/social_posts/$(postId)/comments/$(incoming().lastActionRef)) &&
+            existsAfter(/databases/$(database)/documents/social_posts/$(postId)/comments/$(incoming().lastActionRef))
+          )
+        );
+      allow delete: if isValidId(postId) && isAdmin();
+
+      match /likes/{visitorId} {
+        allow get: if isValidId(postId) && isValidVisitorId(visitorId);
+        allow list: if isValidId(postId) && isAdmin();
+        allow create: if isValidId(postId) &&
+          isValidVisitorId(visitorId) &&
+          isValidVisitorMarker(incoming(), visitorId) &&
+          getAfter(/databases/$(database)/documents/social_posts/$(postId)).data.lastActorId == visitorId;
+        allow update: if false;
+        allow delete: if isValidId(postId) &&
+          isValidVisitorId(visitorId) &&
+          resource.data.visitorId == visitorId &&
+          (
+            isAdmin() ||
+            getAfter(/databases/$(database)/documents/social_posts/$(postId)).data.lastActorId == visitorId
+          );
+      }
+
+      match /votes/{visitorId} {
+        allow get: if isValidId(postId) && isValidVisitorId(visitorId);
+        allow list: if isValidId(postId) && isAdmin();
+        allow create: if isValidId(postId) &&
+          isValidVisitorId(visitorId) &&
+          isValidSocialVote(incoming(), visitorId) &&
+          getAfter(/databases/$(database)/documents/social_posts/$(postId)).data.lastActorId == visitorId;
+        allow update: if false;
+        allow delete: if isValidId(postId) && isAdmin();
+      }
+
+      match /comments/{commentId} {
+        allow get: if isValidId(postId) && isValidId(commentId);
+        allow list: if isValidId(postId) && (isAdmin() || resource.data.postId == postId);
+        allow create: if isValidId(postId) &&
+          isValidId(commentId) &&
+          isValidSocialCommentCreate(incoming(), postId) &&
+          exists(/databases/$(database)/documents/social_posts/$(postId)) &&
+          getAfter(/databases/$(database)/documents/social_posts/$(postId)).data.lastActionRef == commentId;
+        allow update: if isValidId(postId) &&
+          isValidId(commentId) &&
+          isAdmin() &&
+          isValidSocialCommentAdminUpdate(incoming(), postId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['adminReply', 'adminRepliedAt']) &&
+          incoming().postId == existing().postId &&
+          incoming().visitorId == existing().visitorId &&
+          incoming().visitorLabel == existing().visitorLabel &&
+          incoming().content == existing().content &&
+          incoming().replyToLabel == existing().replyToLabel &&
+          incoming().createdAt == existing().createdAt &&
+          isImmutableOptionalExpiry(incoming(), existing());
+        allow delete: if isValidId(postId) && isValidId(commentId) && isAdmin();
+      }
+    }
+
+    match /anime_requests/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if isAdmin() || resource.data.status in ['pending', 'planned', 'added', 'rejected'];
+      allow create: if isValidId(requestId) &&
+        isValidAnimeRequest(incoming()) &&
+        ('expiresAt' in incoming().keys()) &&
+        isValidTenDayExpiry(incoming().expiresAt) &&
+        incoming().status == 'pending' &&
+        incoming().adminNote == '' &&
+        incoming().upvoteCount == 1 &&
+        incoming().lastActorId == incoming().visitorId &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/anime_requests/$(requestId)/upvotes/$(incoming().visitorId));
+      allow update: if isValidId(requestId) &&
+        isValidAnimeRequest(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        isImmutableOptionalExpiry(incoming(), existing()) &&
+        incoming().visitorId == existing().visitorId &&
+        incoming().visitorLabel == existing().visitorLabel &&
+        incoming().title == existing().title &&
+        incoming().category == existing().category &&
+        incoming().details == existing().details && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote'])) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['upvoteCount', 'lastActorId']) &&
+            isValidVisitorId(incoming().lastActorId) &&
+            incoming().upvoteCount == existing().upvoteCount + 1 &&
+            !exists(/databases/$(database)/documents/anime_requests/$(requestId)/upvotes/$(incoming().lastActorId)) &&
+            existsAfter(/databases/$(database)/documents/anime_requests/$(requestId)/upvotes/$(incoming().lastActorId))
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['upvoteCount', 'lastActorId']) &&
+            isValidVisitorId(incoming().lastActorId) &&
+            existing().upvoteCount >= 1 &&
+            incoming().upvoteCount == existing().upvoteCount - 1 &&
+            exists(/databases/$(database)/documents/anime_requests/$(requestId)/upvotes/$(incoming().lastActorId)) &&
+            !existsAfter(/databases/$(database)/documents/anime_requests/$(requestId)/upvotes/$(incoming().lastActorId))
+          )
+        );
+      allow delete: if isValidId(requestId) && isAdmin();
+
+      match /upvotes/{visitorId} {
+        allow get: if isValidId(requestId) && isValidVisitorId(visitorId);
+        allow list: if isValidId(requestId) && isAdmin();
+        allow create: if isValidId(requestId) &&
+          isValidVisitorId(visitorId) &&
+          isValidVisitorMarker(incoming(), visitorId) &&
+          getAfter(/databases/$(database)/documents/anime_requests/$(requestId)).data.lastActorId == visitorId;
+        allow update: if false;
+        allow delete: if isValidId(requestId) &&
+          isValidVisitorId(visitorId) &&
+          resource.data.visitorId == visitorId &&
+          (
+            isAdmin() ||
+            getAfter(/databases/$(database)/documents/anime_requests/$(requestId)).data.lastActorId == visitorId
+          );
+      }
     }
   }
 }

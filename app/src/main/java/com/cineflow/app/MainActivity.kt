@@ -85,8 +85,11 @@ import com.cineflow.app.data.model.LangueCode
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
 import com.cineflow.app.data.FirebaseCommunityClient
+import com.cineflow.app.data.repository.AnimeRequest
 import com.cineflow.app.data.repository.CommunityRepository
 import com.cineflow.app.data.repository.DiscoverySpotlight
+import com.cineflow.app.data.repository.SocialPost
+import com.cineflow.app.data.repository.SocialRepository
 import com.cineflow.app.data.repository.SupabaseCatalogRepository
 import com.cineflow.app.data.repository.VisitorNotification
 import com.cineflow.app.extractor.WebViewStreamExtractor
@@ -106,6 +109,7 @@ import com.cineflow.app.ui.screens.AdminScreen
 import com.cineflow.app.ui.screens.DownloadsScreen
 import com.cineflow.app.ui.screens.SeriesDetailScreen
 import com.cineflow.app.ui.screens.ServerSelectionScreen
+import com.cineflow.app.ui.screens.SocialScreen
 import com.cineflow.app.worker.CineFlowDownloadService
 import com.cineflow.app.worker.DownloadQueueManager
 import kotlinx.coroutines.Job
@@ -247,9 +251,17 @@ private fun AnimstreamApp() {
         ActivityResultContracts.RequestPermission()
     ) { }
 
-    val visitorIdentity = remember { VisitorIdentityManager.getOrCreateIdentity(context) }
+    var visitorIdentity by remember { mutableStateOf(VisitorIdentityManager.getOrCreateIdentity(context)) }
     var visitorNotifications by remember { mutableStateOf<List<VisitorNotification>>(emptyList()) }
     var showNotificationsDialog by remember { mutableStateOf(false) }
+
+    var socialPosts by remember { mutableStateOf<List<SocialPost>>(emptyList()) }
+    var animeRequests by remember { mutableStateOf<List<AnimeRequest>>(emptyList()) }
+    var isLoadingSocial by remember { mutableStateOf(false) }
+    var socialError by remember { mutableStateOf<String?>(null) }
+    var lastSeenSocialAt by remember {
+        mutableLongStateOf(VisitorIdentityManager.getLastSeenSocialAt(context))
+    }
 
     var showAdminAccessDialog by remember { mutableStateOf(false) }
     var showAdminScreen by remember { mutableStateOf(false) }
@@ -448,6 +460,35 @@ private fun AnimstreamApp() {
         }
     }
 
+    fun loadSocial(silent: Boolean = false) {
+        scope.launch {
+            if (!silent) {
+                isLoadingSocial = true
+                socialError = null
+            }
+            runCatching {
+                val loadedPosts = SocialRepository.fetchSocialPosts(context)
+                val loadedRequests = SocialRepository.fetchAnimeRequests(context)
+                loadedPosts to loadedRequests
+            }.onSuccess { (posts, requests) ->
+                socialPosts = posts
+                animeRequests = requests
+                if (activeTab == "social") {
+                    val newestTs = maxOf(System.currentTimeMillis(), posts.maxOfOrNull { it.createdAt } ?: 0L)
+                    VisitorIdentityManager.markSocialSeen(context, newestTs)
+                    lastSeenSocialAt = newestTs
+                }
+            }.onFailure { err ->
+                if (!silent) {
+                    socialError = err.localizedMessage ?: "Impossible de charger le fil social."
+                }
+            }
+            if (!silent) {
+                isLoadingSocial = false
+            }
+        }
+    }
+
     fun loadCatalog(forceResync: Boolean = false) {
         scope.launch {
             isLoading = true
@@ -631,6 +672,7 @@ private fun AnimstreamApp() {
     LaunchedEffect(Unit) {
         ensureReportNotificationChannel(context)
         loadCatalog()
+        loadSocial(silent = false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -764,7 +806,10 @@ private fun AnimstreamApp() {
             when {
                 showAdminScreen -> {
                     AdminScreen(
-                        onBack = { showAdminScreen = false }
+                        onBack = {
+                            showAdminScreen = false
+                            loadSocial(silent = true)
+                        }
                     )
                 }
 
@@ -850,6 +895,10 @@ private fun AnimstreamApp() {
                             it.status == DownloadStatus.DETECTING.name ||
                             it.status == DownloadStatus.QUEUED.name
                     }
+                    val unreadSocialCount = remember(socialPosts, lastSeenSocialAt, activeTab) {
+                        if (activeTab == "social") 0
+                        else socialPosts.count { it.createdAt > lastSeenSocialAt }
+                    }
                     Scaffold(
                         containerColor = ObsidianBg,
                         bottomBar = {
@@ -888,8 +937,8 @@ private fun AnimstreamApp() {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         FloatingDockItem(
@@ -900,6 +949,24 @@ private fun AnimstreamApp() {
                                             onClick = {
                                                 triggerHaptic()
                                                 activeTab = "catalog"
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        FloatingDockItem(
+                                            label = "Social",
+                                            icon = CineFlowIcons.Forum,
+                                            selected = activeTab == "social",
+                                            badgeCount = unreadSocialCount,
+                                            onClick = {
+                                                triggerHaptic()
+                                                activeTab = "social"
+                                                val newestTs = maxOf(
+                                                    System.currentTimeMillis(),
+                                                    socialPosts.maxOfOrNull { it.createdAt } ?: 0L
+                                                )
+                                                VisitorIdentityManager.markSocialSeen(context, newestTs)
+                                                lastSeenSocialAt = newestTs
+                                                loadSocial(silent = socialPosts.isNotEmpty())
                                             },
                                             modifier = Modifier.weight(1f)
                                         )
@@ -943,53 +1010,88 @@ private fun AnimstreamApp() {
                         }
                     ) { innerPadding ->
                         Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                            if (activeTab == "downloads") {
-                                DownloadsScreen(
-                                    downloads = downloads,
-                                    playbackProgressMap = playbackProgressMap,
-                                    onPlayOffline = { item -> launchOfflineItem(item) },
-                                    onPause = { downloadQueueManager.pauseDownload(it) },
-                                    onResume = { downloadQueueManager.resumeDownload(it) },
-                                    onDelete = { downloadQueueManager.deleteDownload(it) },
-                                    onResumeAll = { onlyIds -> downloadQueueManager.resumeAllFailedOrPaused(onlyIds) },
-                                    onWifiOnlyChanged = { enabled ->
-                                        downloadQueueManager.onWifiOnlyModeChanged(enabled)
-                                    },
-                                    onSuperSpeedChanged = { enabled ->
-                                        if (enabled) {
-                                            downloadBurstState.trigger(DownloadBurstStyle.SUPER_SPEED)
+                            when (activeTab) {
+                                "downloads" -> {
+                                    DownloadsScreen(
+                                        downloads = downloads,
+                                        playbackProgressMap = playbackProgressMap,
+                                        onPlayOffline = { item -> launchOfflineItem(item) },
+                                        onPause = { downloadQueueManager.pauseDownload(it) },
+                                        onResume = { downloadQueueManager.resumeDownload(it) },
+                                        onDelete = { downloadQueueManager.deleteDownload(it) },
+                                        onResumeAll = { onlyIds -> downloadQueueManager.resumeAllFailedOrPaused(onlyIds) },
+                                        onWifiOnlyChanged = { enabled ->
+                                            downloadQueueManager.onWifiOnlyModeChanged(enabled)
+                                        },
+                                        onSuperSpeedChanged = { enabled ->
+                                            if (enabled) {
+                                                downloadBurstState.trigger(DownloadBurstStyle.SUPER_SPEED)
+                                            }
+                                            val msg = if (enabled) {
+                                                "Mode Super Vitesse activé (débit max 100%)"
+                                            } else {
+                                                "Mode normal activé (vitesse réduite 1,8×)"
+                                            }
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                         }
-                                        val msg = if (enabled) {
-                                            "Mode Super Vitesse activé (débit max 100%)"
-                                        } else {
-                                            "Mode normal activé (vitesse réduite 1,8×)"
+                                    )
+                                }
+
+                                "social" -> {
+                                    SocialScreen(
+                                        allWorks = catalog,
+                                        posts = socialPosts,
+                                        requests = animeRequests,
+                                        isLoading = isLoadingSocial,
+                                        error = socialError,
+                                        visitorIdentity = visitorIdentity,
+                                        onIdentityChanged = { updatedIdentity ->
+                                            visitorIdentity = updatedIdentity
+                                        },
+                                        onRefresh = { loadSocial(silent = false) },
+                                        onPostsMutated = { socialPosts = it },
+                                        onRequestsMutated = { animeRequests = it },
+                                        onOpenWork = { work -> openWorkDetail(work) },
+                                        onDownloadSeason = { work, episodes, lang, quality ->
+                                            downloadQueueManager.enqueueSeasonBatch(work, episodes, lang, quality)
+                                            val isTurbo = DownloadPreferences.isSuperSpeed(context)
+                                            downloadBurstState.trigger(
+                                                if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON
+                                            )
+                                            val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
+                                                "${episodes.size} épisode(s) en file — en attente du Wi-Fi (${lang.label} · ${quality.label})"
+                                            } else {
+                                                "${episodes.size} épisode(s) ajouté(s) (${lang.label} · ${quality.label})"
+                                            }
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                         }
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                    }
-                                )
-                            } else {
-                                CatalogHomeContent(
-                                    allWorks = catalog,
-                                    searchResults = searchResults,
-                                    spotlight = spotlight,
-                                    isLoadingSpotlight = isLoadingSpotlight,
-                                    sectionTab = sectionTab,
-                                    onSectionSelect = { sectionTab = it },
-                                    selectedLetter = selectedLetter,
-                                    onLetterSelect = { selectedLetter = it },
-                                    isListView = isListView,
-                                    onToggleListView = { isListView = !isListView },
-                                    isLoading = isLoading,
-                                    syncStatusMessage = syncStatusMessage,
-                                    isSearchingRemote = isSearchingRemote,
-                                    error = catalogError,
-                                    searchQuery = searchQuery,
-                                    onSearchChange = { searchQuery = it },
-                                    onRetry = { loadCatalog(forceResync = true) },
-                                    onWorkClick = { openWorkDetail(it) },
-                                    unreadNotificationsCount = visitorNotifications.count { !it.read },
-                                    onOpenNotifications = { showNotificationsDialog = true }
-                                )
+                                    )
+                                }
+
+                                else -> {
+                                    CatalogHomeContent(
+                                        allWorks = catalog,
+                                        searchResults = searchResults,
+                                        spotlight = spotlight,
+                                        isLoadingSpotlight = isLoadingSpotlight,
+                                        sectionTab = sectionTab,
+                                        onSectionSelect = { sectionTab = it },
+                                        selectedLetter = selectedLetter,
+                                        onLetterSelect = { selectedLetter = it },
+                                        isListView = isListView,
+                                        onToggleListView = { isListView = !isListView },
+                                        isLoading = isLoading,
+                                        syncStatusMessage = syncStatusMessage,
+                                        isSearchingRemote = isSearchingRemote,
+                                        error = catalogError,
+                                        searchQuery = searchQuery,
+                                        onSearchChange = { searchQuery = it },
+                                        onRetry = { loadCatalog(forceResync = true) },
+                                        onWorkClick = { openWorkDetail(it) },
+                                        unreadNotificationsCount = visitorNotifications.count { !it.read },
+                                        onOpenNotifications = { showNotificationsDialog = true }
+                                    )
+                                }
                             }
                         }
                     }
@@ -1777,7 +1879,7 @@ private fun FloatingDockItem(
             )
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1794,16 +1896,18 @@ private fun FloatingDockItem(
                     imageVector = icon,
                     contentDescription = label,
                     tint = if (selected) CrimsonBright else TextSubtle,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = label,
                 color = if (selected) Color.White else TextMuted,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
