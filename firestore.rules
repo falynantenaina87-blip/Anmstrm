@@ -560,6 +560,42 @@ service cloud.firestore {
         (!('expiresAt' in data.keys()) || data.expiresAt is timestamp);
     }
 
+    function isValidMonetizationConfig(data) {
+      return data.keys().hasAll([
+          'enabled',
+          'providerLabel',
+          'passShortlinkUrl',
+          'directLinkUrl',
+          'passDurationHours',
+          'requirePassForSeasonBatch',
+          'requirePassForSuperSpeed',
+          'freeActionsBeforePass',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'enabled',
+          'providerLabel',
+          'passShortlinkUrl',
+          'directLinkUrl',
+          'passDurationHours',
+          'requirePassForSeasonBatch',
+          'requirePassForSuperSpeed',
+          'freeActionsBeforePass',
+          'updatedAt'
+        ]) &&
+        data.enabled is bool &&
+        data.providerLabel is string && data.providerLabel.size() >= 1 && data.providerLabel.size() <= 50 &&
+        data.passShortlinkUrl is string && data.passShortlinkUrl.size() <= 500 &&
+        (data.passShortlinkUrl.size() == 0 || data.passShortlinkUrl.matches('^https://.*')) &&
+        data.directLinkUrl is string && data.directLinkUrl.size() <= 500 &&
+        (data.directLinkUrl.size() == 0 || data.directLinkUrl.matches('^https://.*')) &&
+        data.passDurationHours is int && data.passDurationHours >= 1 && data.passDurationHours <= 72 &&
+        data.requirePassForSeasonBatch is bool &&
+        data.requirePassForSuperSpeed is bool &&
+        data.freeActionsBeforePass is int && data.freeActionsBeforePass >= 0 && data.freeActionsBeforePass <= 50 &&
+        data.updatedAt == request.time;
+    }
+
     match /admins/{adminUid} {
       allow get: if isSignedIn() && request.auth.uid == adminUid;
       allow list, create, update, delete: if false;
@@ -816,6 +852,18 @@ service cloud.firestore {
             getAfter(/databases/$(database)/documents/anime_requests/$(requestId)).data.lastActorId == visitorId
           );
       }
+    }
+
+    match /app_config/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if isAdmin();
+      allow create: if isValidId(configId) &&
+        isAdmin() &&
+        isValidMonetizationConfig(incoming());
+      allow update: if isValidId(configId) &&
+        isAdmin() &&
+        isValidMonetizationConfig(incoming());
+      allow delete: if isValidId(configId) && isAdmin();
     }
   }
 }

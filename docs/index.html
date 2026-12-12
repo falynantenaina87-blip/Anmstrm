@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#08090C" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Animstream · Activation Pass 24h</title>
+  <style>
+    :root {
+      --bg: #08090C;
+      --surface: #11131B;
+      --surface-alt: #161925;
+      --border: #242938;
+      --crimson: #E11D48;
+      --crimson-bright: #F43F5E;
+      --emerald: #10B981;
+      --text: #F8FAFC;
+      --muted: #94A3B8;
+      --subtle: #64748B;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      background:
+        radial-gradient(circle at 85% 10%, rgba(225, 29, 72, 0.16), transparent 45%),
+        radial-gradient(circle at 15% 85%, rgba(56, 189, 248, 0.10), transparent 45%),
+        var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      line-height: 1.5;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 430px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 28px 22px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      text-align: center;
+    }
+
+    .logo-wrap {
+      width: 64px;
+      height: 64px;
+      margin: 0 auto 16px;
+      border-radius: 18px;
+      background: linear-gradient(135deg, #171A24, #0A0B10);
+      border: 1.5px solid rgba(244, 63, 94, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 10px 24px rgba(225, 29, 72, 0.22);
+    }
+
+    .logo-wrap svg {
+      width: 34px;
+      height: 34px;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      background: rgba(225, 29, 72, 0.14);
+      color: var(--crimson-bright);
+      border: 1px solid rgba(244, 63, 94, 0.3);
+      margin-bottom: 12px;
+    }
+
+    .badge.ready {
+      background: rgba(16, 185, 129, 0.14);
+      color: #34D399;
+      border-color: rgba(16, 185, 129, 0.35);
+    }
+
+    h1 {
+      font-size: 22px;
+      font-weight: 800;
+      margin-bottom: 8px;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      font-size: 13.5px;
+      color: var(--muted);
+      margin-bottom: 22px;
+    }
+
+    .progress-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+
+    .progress-label {
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 10px;
+      font-weight: 600;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      background: #1B1F2E;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      width: 0%;
+      height: 100%;
+      background: linear-gradient(90deg, var(--crimson), var(--crimson-bright));
+      border-radius: 999px;
+      transition: width 0.1s linear;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    .btn-primary {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      padding: 15px 18px;
+      border: none;
+      border-radius: 14px;
+      background: linear-gradient(135deg, var(--crimson), #BE123C);
+      color: #FFFFFF;
+      font-size: 15px;
+      font-weight: 800;
+      text-decoration: none;
+      cursor: pointer;
+      box-shadow: 0 10px 26px rgba(225, 29, 72, 0.35);
+      transition: transform 0.12s ease, opacity 0.12s ease;
+    }
+
+    .btn-primary:active {
+      transform: scale(0.98);
+      opacity: 0.92;
+    }
+
+    .divider {
+      margin: 20px 0 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--subtle);
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .divider::before,
+    .divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--border);
+    }
+
+    .code-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .code-value {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      color: #FFFFFF;
+    }
+
+    .btn-copy {
+      padding: 8px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .btn-copy.copied {
+      background: rgba(16, 185, 129, 0.18);
+      border-color: rgba(16, 185, 129, 0.45);
+      color: #34D399;
+    }
+
+    .hint {
+      margin-top: 10px;
+      font-size: 11.5px;
+      color: var(--subtle);
+    }
+
+    .perks {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      text-align: left;
+      font-size: 12px;
+      color: var(--muted);
+      display: grid;
+      gap: 6px;
+    }
+
+    .perks div {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--emerald);
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="logo-wrap" aria-hidden="true">
+      <svg viewBox="0 0 64 64" fill="none">
+        <path d="M16 50L32 13L48 50" stroke="#F43F5E" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M23 37H41" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round"/>
+      </svg>
+    </div>
+
+    <div id="statusBadge" class="badge">Vérification en cours</div>
+    <h1 id="headline">Préparation de votre Pass 24h</h1>
+    <p id="subtitle" class="subtitle">
+      Merci pour votre soutien ! Validation sécurisée avant le retour dans Animstream.
+    </p>
+
+    <div id="progressBox" class="progress-box">
+      <div id="progressText" class="progress-label">Validation… 3s</div>
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill"></div>
+      </div>
+    </div>
+
+    <div id="unlockPanel" class="hidden">
+      <a id="openAppBtn" class="btn-primary" href="#">
+        Activer mon Pass 24h dans Animstream
+      </a>
+
+      <div class="divider">ou code de secours</div>
+
+      <div class="code-box">
+        <span id="backupCode" class="code-value">AS-XXXXXX</span>
+        <button id="copyBtn" class="btn-copy" type="button">Copier</button>
+      </div>
+      <p class="hint">
+        Si le bouton ne rouvre pas l’application automatiquement, copiez ce code et collez-le dans Animstream.
+      </p>
+    </div>
+
+    <div class="perks">
+      <div><span class="dot"></span><span>Téléchargements de saisons complètes débloqués 24h</span></div>
+      <div><span class="dot"></span><span>Mode Super Vitesse &amp; téléchargements illimités</span></div>
+      <div><span class="dot"></span><span>Aucune autre coupure pendant 24 heures</span></div>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      const ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+      function getUtcDateString() {
+        return new Date().toISOString().slice(0, 10);
+      }
+
+      function computeDailyPassCode(utcDate) {
+        const input = "animstream-pass-v2:" + utcDate;
+        let h = 0x811c9dc5 | 0;
+        for (let i = 0; i < input.length; i++) {
+          h = h ^ input.charCodeAt(i);
+          h = Math.imul(h, 0x01000193);
+        }
+        const acc = h >>> 0;
+        let code = "AS-";
+        for (let i = 0; i < 6; i++) {
+          const idx = (acc >>> (i * 5)) & 0x1f;
+          code += ALPHABET[idx];
+        }
+        return code;
+      }
+
+      const code = computeDailyPassCode(getUtcDateString());
+      const deepLinkUrl = "animstream://pass/unlock?code=" + encodeURIComponent(code);
+      const intentFallbackUrl =
+        "intent://pass/unlock?code=" +
+        encodeURIComponent(code) +
+        "#Intent;scheme=animstream;package=com.cineflow.app;end";
+
+      const badge = document.getElementById("statusBadge");
+      const headline = document.getElementById("headline");
+      const subtitle = document.getElementById("subtitle");
+      const progressBox = document.getElementById("progressBox");
+      const progressText = document.getElementById("progressText");
+      const progressFill = document.getElementById("progressFill");
+      const unlockPanel = document.getElementById("unlockPanel");
+      const openAppBtn = document.getElementById("openAppBtn");
+      const backupCodeEl = document.getElementById("backupCode");
+      const copyBtn = document.getElementById("copyBtn");
+
+      backupCodeEl.textContent = code;
+      openAppBtn.setAttribute("href", deepLinkUrl);
+
+      openAppBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        window.location.href = deepLinkUrl;
+        setTimeout(function () {
+          if (!document.hidden) {
+            window.location.href = intentFallbackUrl;
+          }
+        }, 850);
+      });
+
+      copyBtn.addEventListener("click", function () {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(code).then(markCopied).catch(fallbackCopy);
+        } else {
+          fallbackCopy();
+        }
+      });
+
+      function fallbackCopy() {
+        const tmp = document.createElement("textarea");
+        tmp.value = code;
+        tmp.style.position = "fixed";
+        tmp.style.opacity = "0";
+        document.body.appendChild(tmp);
+        tmp.select();
+        try {
+          document.execCommand("copy");
+          markCopied();
+        } catch (_) {}
+        document.body.removeChild(tmp);
+      }
+
+      function markCopied() {
+        copyBtn.textContent = "Copié ✓";
+        copyBtn.classList.add("copied");
+        setTimeout(function () {
+          copyBtn.textContent = "Copier";
+          copyBtn.classList.remove("copied");
+        }, 2200);
+      }
+
+      const totalMs = 3000;
+      const start = Date.now();
+      const timer = setInterval(function () {
+        const elapsed = Date.now() - start;
+        const pct = Math.min(100, (elapsed / totalMs) * 100);
+        const remaining = Math.max(0, Math.ceil((totalMs - elapsed) / 1000));
+        progressFill.style.width = pct.toFixed(1) + "%";
+        progressText.textContent = remaining > 0 ? "Validation… " + remaining + "s" : "Validation terminée !";
+
+        if (elapsed >= totalMs) {
+          clearInterval(timer);
+          badge.textContent = "Pass 24h prêt";
+          badge.classList.add("ready");
+          headline.textContent = "Votre Pass 24h est prêt !";
+          subtitle.textContent = "Appuyez sur le bouton ci-dessous pour revenir dans Animstream et débloquer l’accès.";
+          progressBox.classList.add("hidden");
+          unlockPanel.classList.remove("hidden");
+        }
+      }, 60);
+    })();
+  </script>
+</body>
+</html>

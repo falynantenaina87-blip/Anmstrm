@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,8 @@ import com.cineflow.app.data.repository.AnimeReport
 import com.cineflow.app.data.repository.AnimeRequest
 import com.cineflow.app.data.repository.AnimeRequestStatus
 import com.cineflow.app.data.repository.CommunityRepository
+import com.cineflow.app.data.repository.MonetizationConfig
+import com.cineflow.app.data.repository.MonetizationRepository
 import com.cineflow.app.data.repository.SocialPost
 import com.cineflow.app.data.repository.SocialRepository
 import com.cineflow.app.data.repository.SupabaseCatalogRepository
@@ -111,6 +114,7 @@ fun AdminScreen(
     var comments by remember { mutableStateOf<List<AnimeComment>>(emptyList()) }
     var socialPosts by remember { mutableStateOf<List<SocialPost>>(emptyList()) }
     var animeRequests by remember { mutableStateOf<List<AnimeRequest>>(emptyList()) }
+    var monetizationConfig by remember { mutableStateOf(MonetizationConfig()) }
     var isLoadingData by remember { mutableStateOf(false) }
     var dataError by remember { mutableStateOf<String?>(null) }
 
@@ -215,6 +219,8 @@ fun AdminScreen(
             }
             runCatching { syncPosterIndexFromFirestore() }
                 .onFailure { err -> importError = mapAdminError(err) }
+            runCatching { MonetizationRepository.fetchConfig(context) }
+                .onSuccess { monetizationConfig = it }
             isLoadingData = false
         }
     }
@@ -592,85 +598,99 @@ fun AdminScreen(
             val unansweredCount = comments.count { it.adminReply.isBlank() }
             val pendingRequestsCount = animeRequests.count { it.status == AnimeRequestStatus.PENDING }
 
-            Row(
+            LazyRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Surface(
-                    onClick = { activeSection = 0 },
-                    color = if (activeSection == 0) AdminCrimson else AdminSurface,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .border(1.dp, if (activeSection == 0) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
-                ) {
-                    Text(
-                        text = "Signal. ($openCount)",
-                        color = if (activeSection == 0) Color.White else AdminMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 4.dp)
-                    )
+                item {
+                    Surface(
+                        onClick = { activeSection = 0 },
+                        color = if (activeSection == 0) AdminCrimson else AdminSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .border(1.dp, if (activeSection == 0) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                    ) {
+                        Text(
+                            text = "Signal. ($openCount)",
+                            color = if (activeSection == 0) Color.White else AdminMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
+                        )
+                    }
                 }
-                Surface(
-                    onClick = { activeSection = 1 },
-                    color = if (activeSection == 1) AdminCrimson else AdminSurface,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .border(1.dp, if (activeSection == 1) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
-                ) {
-                    Text(
-                        text = "Avis ($unansweredCount)",
-                        color = if (activeSection == 1) Color.White else AdminMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 4.dp)
-                    )
+                item {
+                    Surface(
+                        onClick = { activeSection = 1 },
+                        color = if (activeSection == 1) AdminCrimson else AdminSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .border(1.dp, if (activeSection == 1) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                    ) {
+                        Text(
+                            text = "Avis ($unansweredCount)",
+                            color = if (activeSection == 1) Color.White else AdminMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
+                        )
+                    }
                 }
-                Surface(
-                    onClick = { activeSection = 2 },
-                    color = if (activeSection == 2) AdminCrimson else AdminSurface,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .border(1.dp, if (activeSection == 2) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
-                ) {
-                    Text(
-                        text = "Affiches (${firestorePosterIds.size})",
-                        color = if (activeSection == 2) Color.White else AdminMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 4.dp)
-                    )
+                item {
+                    Surface(
+                        onClick = { activeSection = 2 },
+                        color = if (activeSection == 2) AdminCrimson else AdminSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .border(1.dp, if (activeSection == 2) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                    ) {
+                        Text(
+                            text = "Affiches (${firestorePosterIds.size})",
+                            color = if (activeSection == 2) Color.White else AdminMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
+                        )
+                    }
                 }
-                Surface(
-                    onClick = { activeSection = 3 },
-                    color = if (activeSection == 3) AdminCrimson else AdminSurface,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .border(1.dp, if (activeSection == 3) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
-                ) {
-                    Text(
-                        text = if (pendingRequestsCount > 0) "Social (${socialPosts.size}+$pendingRequestsCount)" else "Social (${socialPosts.size})",
-                        color = if (activeSection == 3) Color.White else AdminMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 4.dp)
-                    )
+                item {
+                    Surface(
+                        onClick = { activeSection = 3 },
+                        color = if (activeSection == 3) AdminCrimson else AdminSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .border(1.dp, if (activeSection == 3) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                    ) {
+                        Text(
+                            text = if (pendingRequestsCount > 0) "Social (${socialPosts.size}+$pendingRequestsCount)" else "Social (${socialPosts.size})",
+                            color = if (activeSection == 3) Color.White else AdminMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
+                        )
+                    }
+                }
+                item {
+                    Surface(
+                        onClick = { activeSection = 4 },
+                        color = if (activeSection == 4) AdminCrimson else AdminSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .border(1.dp, if (activeSection == 4) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                    ) {
+                        Text(
+                            text = if (monetizationConfig.isPassGateConfigured) "Pass 24h ✓" else "Pass 24h",
+                            color = if (activeSection == 4) Color.White else AdminMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
+                        )
+                    }
                 }
             }
 
@@ -1087,6 +1107,12 @@ fun AdminScreen(
                     requests = animeRequests,
                     onPostsChanged = { socialPosts = it },
                     onRequestsChanged = { animeRequests = it },
+                    onError = { err -> dataError = mapAdminError(err) }
+                )
+            } else if (activeSection == 4) {
+                AdminMonetizationPanel(
+                    initialConfig = monetizationConfig,
+                    onConfigSaved = { monetizationConfig = it },
                     onError = { err -> dataError = mapAdminError(err) }
                 )
             } else {

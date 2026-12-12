@@ -645,6 +645,69 @@
         }
       },
       "required": ["visitorId", "createdAt"]
+    },
+    "MonetizationConfig": {
+      "title": "MonetizationConfig",
+      "description": "Administrator-managed Pass 24h shortlink and optional Direct Link configuration stored under /app_config/monetization.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the 24h Pass gate is active."
+        },
+        "providerLabel": {
+          "type": "string",
+          "description": "Shortlink or ad provider display label (e.g. ShrinkMe.io, Exe.io).",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "passShortlinkUrl": {
+          "type": "string",
+          "description": "HTTPS shortlink URL redirecting to the GitHub Pages unlock landing page.",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^($|https://.*)"
+        },
+        "directLinkUrl": {
+          "type": "string",
+          "description": "Optional HTTPS Direct Link URL (PopAds/AdMaven).",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^($|https://.*)"
+        },
+        "passDurationHours": {
+          "type": "integer",
+          "description": "Duration in hours of an unlocked Pass (1..72)."
+        },
+        "requirePassForSeasonBatch": {
+          "type": "boolean",
+          "description": "Whether full-season batch downloads require an active Pass."
+        },
+        "requirePassForSuperSpeed": {
+          "type": "boolean",
+          "description": "Whether Super Vitesse download mode requires an active Pass."
+        },
+        "freeActionsBeforePass": {
+          "type": "integer",
+          "description": "Number of free daily single downloads before requiring a Pass (0 = unlimited)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last administrator configuration update."
+        }
+      },
+      "required": [
+        "enabled",
+        "providerLabel",
+        "passShortlinkUrl",
+        "directLinkUrl",
+        "passDurationHours",
+        "requirePassForSeasonBatch",
+        "requirePassForSuperSpeed",
+        "freeActionsBeforePass",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -687,6 +750,10 @@
     "/anime_requests/{requestId}/upvotes/{visitorId}": {
       "schema": { "$ref": "#/entities/AnimeRequestUpvote" },
       "description": "Per-visitor atomic upvote records for visitor anime requests."
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/MonetizationConfig" },
+      "description": "Publicly readable, admin-managed application configuration documents such as Pass 24h monetization settings."
     }
   }
 }
