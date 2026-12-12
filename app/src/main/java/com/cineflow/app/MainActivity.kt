@@ -7,7 +7,6 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -74,13 +73,11 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.cineflow.app.data.SupabaseManager
+import com.cineflow.app.data.local.AdDisplayManager
 import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.local.DownloadPreferences
 import com.cineflow.app.data.local.DownloadStatus
 import com.cineflow.app.data.local.DownloadedEpisodeEntity
-import com.cineflow.app.data.local.MonetizationPassManager
-import com.cineflow.app.data.local.PassGatedFeature
-import com.cineflow.app.data.local.PassUnlockOutcome
 import com.cineflow.app.data.local.PlaybackProgressEntity
 import com.cineflow.app.data.local.VisitorIdentityManager
 import com.cineflow.app.data.model.GroupedEpisode
@@ -104,7 +101,6 @@ import androidx.compose.foundation.BorderStroke
 import com.cineflow.app.ui.components.AdminAccessDialog
 import com.cineflow.app.ui.components.DownloadBurstStyle
 import com.cineflow.app.ui.components.DownloadReactionBurstOverlay
-import com.cineflow.app.ui.components.MonetizationPassDialog
 import com.cineflow.app.ui.components.NeonTagBadge
 import com.cineflow.app.ui.components.NotificationsDialog
 import com.cineflow.app.ui.components.rememberDownloadBurstState
@@ -174,34 +170,19 @@ private fun showLocalReportResolvedNotification(context: Context, notif: Visitor
 }
 
 class MainActivity : ComponentActivity() {
-    private val pendingDeepLinkUri = mutableStateOf<Uri?>(null)
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching { FirebaseCommunityClient.getApp(this) }
         CineFlowDownloadService.ensureNotificationChannel(this)
-        pendingDeepLinkUri.value = intent?.data
         enableEdgeToEdge()
         setContent {
-            AnimstreamApp(
-                deepLinkUri = pendingDeepLinkUri.value,
-                onDeepLinkConsumed = { pendingDeepLinkUri.value = null }
-            )
+            AnimstreamApp()
         }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        pendingDeepLinkUri.value = intent.data
     }
 }
 
 @Composable
-private fun AnimstreamApp(
-    deepLinkUri: Uri? = null,
-    onDeepLinkConsumed: () -> Unit = {}
-) {
+private fun AnimstreamApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = remember { SupabaseCatalogRepository() }
@@ -289,20 +270,7 @@ private fun AnimstreamApp(
     var showAdminScreen by remember { mutableStateOf(false) }
     var adminArmedUntilMs by remember { mutableLongStateOf(0L) }
     var monetizationConfig by remember { mutableStateOf(MonetizationConfig()) }
-    var pendingPassGate by remember { mutableStateOf<Pair<PassGatedFeature, () -> Unit>?>(null) }
     val triggerHaptic = rememberHapticTrigger()
-
-    fun runWithPassCheck(feature: PassGatedFeature, action: () -> Unit) {
-        if (MonetizationPassManager.shouldRequirePass(context, monetizationConfig, feature)) {
-            pendingPassGate = feature to action
-        } else {
-            if (feature == PassGatedFeature.SINGLE_DOWNLOAD) {
-                MonetizationPassManager.recordSingleDownloadAction(context)
-            }
-            MonetizationPassManager.maybeTriggerDirectLink(context, monetizationConfig)
-            action()
-        }
-    }
 
     var currentPlayingWork by remember { mutableStateOf<GroupedWork?>(null) }
     var currentPlayingEpisode by remember { mutableStateOf<GroupedEpisode?>(null) }
@@ -717,36 +685,6 @@ private fun AnimstreamApp(
         }
     }
 
-    LaunchedEffect(deepLinkUri) {
-        val uri = deepLinkUri ?: return@LaunchedEffect
-        val code = MonetizationPassManager.extractCodeFromDeepLink(uri)
-        onDeepLinkConsumed()
-        if (!code.isNullOrBlank()) {
-            when (val res = MonetizationPassManager.unlockWithCode(
-                context = context,
-                rawCode = code,
-                durationHours = monetizationConfig.passDurationHours,
-                fromDeepLink = true
-            )) {
-                is PassUnlockOutcome.Unlocked -> {
-                    triggerHaptic()
-                    downloadBurstState.trigger(DownloadBurstStyle.SUPER_SPEED)
-                    Toast.makeText(
-                        context,
-                        "Pass ${res.durationHours}h activé !",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    val gated = pendingPassGate
-                    pendingPassGate = null
-                    gated?.second?.invoke()
-                }
-                is PassUnlockOutcome.Rejected -> {
-                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-    }
-
     LaunchedEffect(visitorIdentity.visitorId) {
         CommunityRepository.observeVisitorNotifications(context, visitorIdentity.visitorId)
             .collect { list ->
@@ -900,31 +838,29 @@ private fun AnimstreamApp(
                             launchEpisodePlayback(activeWork, activeEpisode, lecteur)
                         },
                         onDownloadEpisode = { lecteur, lang, quality ->
-                            runWithPassCheck(PassGatedFeature.SINGLE_DOWNLOAD) {
-                                downloadQueueManager.enqueueEpisode(activeWork, activeEpisode, lecteur, quality, lang)
-                                downloadBurstState.trigger(isSuperSpeed = DownloadPreferences.isSuperSpeed(context))
-                                val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
-                                    "Ajouté à la file — en attente du Wi-Fi (${lang.label} · ${quality.label})"
-                                } else {
-                                    "Téléchargement ajouté (${lang.label} · ${quality.label})"
-                                }
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            AdDisplayManager.maybeTriggerGentleDirectLink(context, monetizationConfig)
+                            downloadQueueManager.enqueueEpisode(activeWork, activeEpisode, lecteur, quality, lang)
+                            downloadBurstState.trigger(isSuperSpeed = DownloadPreferences.isSuperSpeed(context))
+                            val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
+                                "Ajouté à la file — en attente du Wi-Fi (${lang.label} · ${quality.label})"
+                            } else {
+                                "Téléchargement ajouté (${lang.label} · ${quality.label})"
                             }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         },
                         onBatchDownloadSeason = { episodes, lang, quality ->
-                            runWithPassCheck(PassGatedFeature.SEASON_BATCH) {
-                                downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
-                                val isTurbo = DownloadPreferences.isSuperSpeed(context)
-                                downloadBurstState.trigger(
-                                    if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON
-                                )
-                                val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
-                                    "${episodes.size} épisode(s) en file — en attente du Wi-Fi (${lang.label} · ${quality.label})"
-                                } else {
-                                    "${episodes.size} épisode(s) ajouté(s) (${lang.label} · ${quality.label})"
-                                }
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            AdDisplayManager.maybeTriggerGentleDirectLink(context, monetizationConfig)
+                            downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
+                            val isTurbo = DownloadPreferences.isSuperSpeed(context)
+                            downloadBurstState.trigger(
+                                if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON
+                            )
+                            val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
+                                "${episodes.size} épisode(s) en file — en attente du Wi-Fi (${lang.label} · ${quality.label})"
+                            } else {
+                                "${episodes.size} épisode(s) ajouté(s) (${lang.label} · ${quality.label})"
                             }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         }
                     )
                 }
@@ -934,6 +870,7 @@ private fun AnimstreamApp(
                         work = activeWork,
                         downloadedEpisodeKeys = downloadedKeys,
                         downloadedLanguageMap = downloadedLanguageMap,
+                        monetizationConfig = monetizationConfig,
                         onBack = { selectedWork = null },
                         onSelectEpisode = { episode ->
                             selectedEpisode = episode
@@ -950,19 +887,18 @@ private fun AnimstreamApp(
                             }
                         },
                         onDownloadSeasonBatch = { _, episodes, lang, quality ->
-                            runWithPassCheck(PassGatedFeature.SEASON_BATCH) {
-                                downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
-                                val isTurbo = DownloadPreferences.isSuperSpeed(context)
-                                downloadBurstState.trigger(
-                                    if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON
-                                )
-                                val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
-                                    "${episodes.size} épisode(s) en file — en attente du Wi-Fi (${lang.label} · ${quality.label})"
-                                } else {
-                                    "${episodes.size} épisode(s) ajouté(s) (${lang.label} · ${quality.label})"
-                                }
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            AdDisplayManager.maybeTriggerGentleDirectLink(context, monetizationConfig)
+                            downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
+                            val isTurbo = DownloadPreferences.isSuperSpeed(context)
+                            downloadBurstState.trigger(
+                                if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON
+                            )
+                            val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
+                                "${episodes.size} épisode(s) en file — en attente du Wi-Fi (${lang.label} · ${quality.label})"
+                            } else {
+                                "${episodes.size} épisode(s) ajouté(s) (${lang.label} · ${quality.label})"
                             }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         }
                     )
                 }
@@ -1101,7 +1037,7 @@ private fun AnimstreamApp(
                                         onWifiOnlyChanged = { enabled ->
                                             downloadQueueManager.onWifiOnlyModeChanged(enabled)
                                         },
-                                        onSuperSpeedChanged = { enabled ->
+                                         onSuperSpeedChanged = { enabled ->
                                             if (enabled) {
                                                 downloadBurstState.trigger(DownloadBurstStyle.SUPER_SPEED)
                                             }
@@ -1111,9 +1047,6 @@ private fun AnimstreamApp(
                                                 "Mode normal activé (vitesse réduite 1,8×)"
                                             }
                                             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                        },
-                                        onBeforeEnableSuperSpeed = { grant ->
-                                            runWithPassCheck(PassGatedFeature.SUPER_SPEED, grant)
                                         }
                                     )
                                 }
@@ -1126,6 +1059,7 @@ private fun AnimstreamApp(
                                         isLoading = isLoadingSocial,
                                         error = socialError,
                                         visitorIdentity = visitorIdentity,
+                                        monetizationConfig = monetizationConfig,
                                         onIdentityChanged = { updatedIdentity ->
                                             visitorIdentity = updatedIdentity
                                         },
@@ -1134,19 +1068,18 @@ private fun AnimstreamApp(
                                         onRequestsMutated = { animeRequests = it },
                                         onOpenWork = { work -> openWorkDetail(work) },
                                         onDownloadSeason = { work, episodes, lang, quality ->
-                                            runWithPassCheck(PassGatedFeature.SEASON_BATCH) {
-                                                downloadQueueManager.enqueueSeasonBatch(work, episodes, lang, quality)
-                                                val isTurbo = DownloadPreferences.isSuperSpeed(context)
-                                                downloadBurstState.trigger(
-                                                    if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON
-                                                )
-                                                val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
-                                                    "${episodes.size} épisode(s) en file — en attente du Wi-Fi (${lang.label} · ${quality.label})"
-                                                } else {
-                                                    "${episodes.size} épisode(s) ajouté(s) (${lang.label} · ${quality.label})"
-                                                }
-                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            AdDisplayManager.maybeTriggerGentleDirectLink(context, monetizationConfig)
+                                            downloadQueueManager.enqueueSeasonBatch(work, episodes, lang, quality)
+                                            val isTurbo = DownloadPreferences.isSuperSpeed(context)
+                                            downloadBurstState.trigger(
+                                                if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON
+                                            )
+                                            val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
+                                                "${episodes.size} épisode(s) en file — en attente du Wi-Fi (${lang.label} · ${quality.label})"
+                                            } else {
+                                                "${episodes.size} épisode(s) ajouté(s) (${lang.label} · ${quality.label})"
                                             }
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                         }
                                     )
                                 }
@@ -1299,20 +1232,6 @@ private fun AnimstreamApp(
                                 )
                             }
                         }
-                    }
-                )
-            }
-
-            pendingPassGate?.let { (feature, pendingAction) ->
-                MonetizationPassDialog(
-                    config = monetizationConfig,
-                    feature = feature,
-                    onDismiss = { pendingPassGate = null },
-                    onUnlocked = {
-                        pendingPassGate = null
-                        triggerHaptic()
-                        downloadBurstState.trigger(DownloadBurstStyle.SUPER_SPEED)
-                        pendingAction()
                     }
                 )
             }

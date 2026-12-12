@@ -683,7 +683,7 @@ fun AdminScreen(
                             .border(1.dp, if (activeSection == 4) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
                     ) {
                         Text(
-                            text = if (monetizationConfig.isPassGateConfigured) "Pass 24h ✓" else "Pass 24h",
+                            text = if (monetizationConfig.hasActiveAny) "Pub / Gains ✓" else "Pub / Gains",
                             color = if (activeSection == 4) Color.White else AdminMuted,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,

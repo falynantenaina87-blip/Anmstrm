@@ -45,11 +45,14 @@ import com.cineflow.app.data.repository.AnimeRequest
 import com.cineflow.app.data.repository.AnimeRequestCategory
 import com.cineflow.app.data.repository.AnimeRequestStatus
 import com.cineflow.app.data.repository.CommunityRepository
+import com.cineflow.app.data.repository.MonetizationConfig
 import com.cineflow.app.data.repository.SocialComment
 import com.cineflow.app.data.repository.SocialPost
 import com.cineflow.app.data.repository.SocialPostType
 import com.cineflow.app.data.repository.SocialRepository
 import com.cineflow.app.data.repository.SupabaseCatalogRepository
+import com.cineflow.app.ui.components.CryptoSupportDialog
+import com.cineflow.app.ui.components.MonetizationBannerSlot
 import com.cineflow.app.ui.components.SocialFeedVideoPlayer
 import com.cineflow.app.ui.components.SocialVideoUrlHelper
 import com.cineflow.app.ui.components.formatCommunityDate
@@ -84,6 +87,7 @@ fun SocialScreen(
     isLoading: Boolean,
     error: String?,
     visitorIdentity: VisitorIdentity,
+    monetizationConfig: MonetizationConfig = MonetizationConfig(),
     onIdentityChanged: (VisitorIdentity) -> Unit,
     onRefresh: () -> Unit,
     onPostsMutated: (List<SocialPost>) -> Unit,
@@ -113,6 +117,7 @@ fun SocialScreen(
     var activeDebatePost by remember { mutableStateOf<SocialPost?>(null) }
     var showPseudoDialog by remember { mutableStateOf(false) }
     var showNewRequestDialog by remember { mutableStateOf(false) }
+    var showSupportDialog by remember { mutableStateOf(false) }
     var quickDownloadWork by remember { mutableStateOf<GroupedWork?>(null) }
     var isHydratingDownloadWork by remember { mutableStateOf(false) }
 
@@ -227,6 +232,34 @@ fun SocialScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (monetizationConfig.enabled && (monetizationConfig.hasDonateInfo || monetizationConfig.hasSponsorCard)) {
+                    Surface(
+                        onClick = { showSupportDialog = true },
+                        color = Color(0x26E11D48),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.border(1.dp, Color(0x66F43F5E), RoundedCornerShape(12.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = CineFlowIcons.Favorite,
+                                contentDescription = "Soutenir Animstream",
+                                tint = SocialCrimsonBright,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Soutenir",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
                 Surface(
                     onClick = { showPseudoDialog = true },
                     color = SocialSurface,
@@ -456,6 +489,9 @@ fun SocialScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = PaddingValues(bottom = 26.dp)
                     ) {
+                        item(key = "monetization_banner") {
+                            MonetizationBannerSlot(config = monetizationConfig)
+                        }
                         items(filteredPosts, key = { "sp_${it.id}" }) { post ->
                             val linkedWork = post.linkedWorkId.takeIf { it.isNotBlank() }?.let { worksById[it] }
                             SocialPostCard(
@@ -804,6 +840,13 @@ fun SocialScreen(
                 onDownloadSeason(work, episodes, lang, quality)
                 quickDownloadWork = null
             }
+        )
+    }
+
+    if (showSupportDialog) {
+        CryptoSupportDialog(
+            config = monetizationConfig,
+            onDismiss = { showSupportDialog = false }
         )
     }
 }

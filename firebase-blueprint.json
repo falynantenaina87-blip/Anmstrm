@@ -648,48 +648,88 @@
     },
     "MonetizationConfig": {
       "title": "MonetizationConfig",
-      "description": "Administrator-managed Pass 24h shortlink and optional Direct Link configuration stored under /app_config/monetization.",
+      "description": "Administrator-managed hybrid monetization configuration (ad banner, anti-DNS Firestore sponsor fallback, crypto donations, and optional frequency-capped Direct Link) stored under /app_config/monetization.",
       "type": "object",
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Whether the 24h Pass gate is active."
+          "description": "Master switch for monetization widgets."
         },
-        "providerLabel": {
+        "bannerUrl": {
           "type": "string",
-          "description": "Shortlink or ad provider display label (e.g. ShrinkMe.io, Exe.io).",
-          "minLength": 1,
-          "maxLength": 50
-        },
-        "passShortlinkUrl": {
-          "type": "string",
-          "description": "HTTPS shortlink URL redirecting to the GitHub Pages unlock landing page.",
+          "description": "Optional HTTPS banner embed URL (A-ADS or GitHub Pages banner.html hosting Monetag/Adsterra tag).",
           "minLength": 0,
           "maxLength": 500,
           "pattern": "^($|https://.*)"
+        },
+        "sponsorEnabled": {
+          "type": "boolean",
+          "description": "Whether the DNS-proof Firestore sponsor/affiliate card is enabled as automatic fallback or standalone card."
+        },
+        "sponsorTitle": {
+          "type": "string",
+          "description": "Headline of the Firestore-served sponsor/affiliate card.",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "sponsorSubtitle": {
+          "type": "string",
+          "description": "Short description of the sponsor/affiliate offer.",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "sponsorImageUrl": {
+          "type": "string",
+          "description": "Optional HTTPS thumbnail image URL for the sponsor card.",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^($|https://.*)"
+        },
+        "sponsorCtaLabel": {
+          "type": "string",
+          "description": "Action button label on the sponsor card.",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "sponsorCtaUrl": {
+          "type": "string",
+          "description": "HTTPS partner or affiliate destination URL.",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^($|https://.*)"
+        },
+        "donateEnabled": {
+          "type": "boolean",
+          "description": "Whether the crypto support modal is visible in the Social tab."
+        },
+        "binancePayId": {
+          "type": "string",
+          "description": "Optional Binance Pay ID for instant zero-fee crypto tips.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "usdtAddress": {
+          "type": "string",
+          "description": "Optional USDT wallet address (TRC20/BEP20).",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "usdtNetwork": {
+          "type": "string",
+          "description": "USDT network label (e.g. TRC20, BEP20).",
+          "minLength": 0,
+          "maxLength": 40
         },
         "directLinkUrl": {
           "type": "string",
-          "description": "Optional HTTPS Direct Link URL (PopAds/AdMaven).",
+          "description": "Optional HTTPS Direct Link URL (PopAds/AdMaven/Monetag) triggered only with frequency cap on download.",
           "minLength": 0,
           "maxLength": 500,
           "pattern": "^($|https://.*)"
         },
-        "passDurationHours": {
+        "directLinkCooldownHours": {
           "type": "integer",
-          "description": "Duration in hours of an unlocked Pass (1..72)."
-        },
-        "requirePassForSeasonBatch": {
-          "type": "boolean",
-          "description": "Whether full-season batch downloads require an active Pass."
-        },
-        "requirePassForSuperSpeed": {
-          "type": "boolean",
-          "description": "Whether Super Vitesse download mode requires an active Pass."
-        },
-        "freeActionsBeforePass": {
-          "type": "integer",
-          "description": "Number of free daily single downloads before requiring a Pass (0 = unlimited)."
+          "description": "Minimum hours between Direct Link opens (0 = disabled, 1..72)."
         },
         "updatedAt": {
           "type": "string",
@@ -699,13 +739,19 @@
       },
       "required": [
         "enabled",
-        "providerLabel",
-        "passShortlinkUrl",
+        "bannerUrl",
+        "sponsorEnabled",
+        "sponsorTitle",
+        "sponsorSubtitle",
+        "sponsorImageUrl",
+        "sponsorCtaLabel",
+        "sponsorCtaUrl",
+        "donateEnabled",
+        "binancePayId",
+        "usdtAddress",
+        "usdtNetwork",
         "directLinkUrl",
-        "passDurationHours",
-        "requirePassForSeasonBatch",
-        "requirePassForSuperSpeed",
-        "freeActionsBeforePass",
+        "directLinkCooldownHours",
         "updatedAt"
       ]
     }

@@ -42,8 +42,10 @@ import com.cineflow.app.data.model.GroupedWork
 import com.cineflow.app.data.model.LangueCode
 import com.cineflow.app.data.repository.AnimeComment
 import com.cineflow.app.data.repository.CommunityRepository
+import com.cineflow.app.data.repository.MonetizationConfig
 import com.cineflow.app.extractor.WebViewStreamExtractor
 import com.cineflow.app.ui.components.AnimeAuraColors
+import com.cineflow.app.ui.components.MonetizationBannerSlot
 import com.cineflow.app.ui.components.NeonTagBadge
 import com.cineflow.app.ui.components.ReportDialog
 import com.cineflow.app.ui.components.resolveAnimeAura
@@ -59,6 +61,7 @@ fun SeriesDetailScreen(
     work: GroupedWork,
     downloadedEpisodeKeys: Set<String>,
     downloadedLanguageMap: Map<String, LangueCode> = emptyMap(),
+    monetizationConfig: MonetizationConfig = MonetizationConfig(),
     onBack: () -> Unit,
     onSelectEpisode: (GroupedEpisode) -> Unit,
     onSeasonSelected: (Int) -> Unit = {},
@@ -450,6 +453,13 @@ fun SeriesDetailScreen(
                         }
                     }
                 }
+            }
+
+            item(key = "monetization_banner") {
+                MonetizationBannerSlot(
+                    config = monetizationConfig,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                )
             }
 
             item {

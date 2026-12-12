@@ -160,8 +160,7 @@ fun DownloadsScreen(
     onDelete: (String) -> Unit,
     onResumeAll: (Set<String>?) -> Unit = {},
     onWifiOnlyChanged: (Boolean) -> Unit = {},
-    onSuperSpeedChanged: (Boolean) -> Unit = {},
-    onBeforeEnableSuperSpeed: ((() -> Unit) -> Unit)? = null
+    onSuperSpeedChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val playlists = remember(downloads) { buildAnimePlaylists(downloads) }
@@ -303,17 +302,9 @@ fun DownloadsScreen(
                     onWifiOnlyChanged(enabled)
                 },
                 onToggleSuperSpeed = { enabled ->
-                    if (enabled && onBeforeEnableSuperSpeed != null) {
-                        onBeforeEnableSuperSpeed {
-                            superSpeedEnabled = true
-                            DownloadPreferences.setSuperSpeed(context, true)
-                            onSuperSpeedChanged(true)
-                        }
-                    } else {
-                        superSpeedEnabled = enabled
-                        DownloadPreferences.setSuperSpeed(context, enabled)
-                        onSuperSpeedChanged(enabled)
-                    }
+                    superSpeedEnabled = enabled
+                    DownloadPreferences.setSuperSpeed(context, enabled)
+                    onSuperSpeedChanged(enabled)
                 }
             )
 
