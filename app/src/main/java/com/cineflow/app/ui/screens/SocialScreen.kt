@@ -51,8 +51,7 @@ import com.cineflow.app.data.repository.SocialPost
 import com.cineflow.app.data.repository.SocialPostType
 import com.cineflow.app.data.repository.SocialRepository
 import com.cineflow.app.data.repository.SupabaseCatalogRepository
-import com.cineflow.app.ui.components.CryptoSupportDialog
-import com.cineflow.app.ui.components.MonetizationBannerSlot
+import com.cineflow.app.ui.components.SupportCreatorDialog
 import com.cineflow.app.ui.components.SocialFeedVideoPlayer
 import com.cineflow.app.ui.components.SocialVideoUrlHelper
 import com.cineflow.app.ui.components.formatCommunityDate
@@ -232,7 +231,7 @@ fun SocialScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (monetizationConfig.enabled && (monetizationConfig.hasDonateInfo || monetizationConfig.hasSponsorCard)) {
+                if (monetizationConfig.hasDonateInfo) {
                     Surface(
                         onClick = { showSupportDialog = true },
                         color = Color(0x26E11D48),
@@ -489,9 +488,6 @@ fun SocialScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = PaddingValues(bottom = 26.dp)
                     ) {
-                        item(key = "monetization_banner") {
-                            MonetizationBannerSlot(config = monetizationConfig)
-                        }
                         items(filteredPosts, key = { "sp_${it.id}" }) { post ->
                             val linkedWork = post.linkedWorkId.takeIf { it.isNotBlank() }?.let { worksById[it] }
                             SocialPostCard(
@@ -844,7 +840,7 @@ fun SocialScreen(
     }
 
     if (showSupportDialog) {
-        CryptoSupportDialog(
+        SupportCreatorDialog(
             config = monetizationConfig,
             onDismiss = { showSupportDialog = false }
         )

@@ -683,7 +683,7 @@ fun AdminScreen(
                             .border(1.dp, if (activeSection == 4) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
                     ) {
                         Text(
-                            text = if (monetizationConfig.hasActiveAny) "Pub / Gains ✓" else "Pub / Gains",
+                            text = if (monetizationConfig.hasDonateInfo) "Dons ✓" else "Dons",
                             color = if (activeSection == 4) Color.White else AdminMuted,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,

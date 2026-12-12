@@ -563,56 +563,32 @@ service cloud.firestore {
     function isValidMonetizationConfig(data) {
       return data.keys().hasAll([
           'enabled',
-          'bannerUrl',
-          'sponsorEnabled',
-          'sponsorTitle',
-          'sponsorSubtitle',
-          'sponsorImageUrl',
-          'sponsorCtaLabel',
-          'sponsorCtaUrl',
-          'donateEnabled',
+          'supportMessage',
           'binancePayId',
           'usdtAddress',
           'usdtNetwork',
-          'directLinkUrl',
-          'directLinkCooldownHours',
+          'donateLinkLabel',
+          'donateLinkUrl',
           'updatedAt'
         ]) &&
         data.keys().hasOnly([
           'enabled',
-          'bannerUrl',
-          'sponsorEnabled',
-          'sponsorTitle',
-          'sponsorSubtitle',
-          'sponsorImageUrl',
-          'sponsorCtaLabel',
-          'sponsorCtaUrl',
-          'donateEnabled',
+          'supportMessage',
           'binancePayId',
           'usdtAddress',
           'usdtNetwork',
-          'directLinkUrl',
-          'directLinkCooldownHours',
+          'donateLinkLabel',
+          'donateLinkUrl',
           'updatedAt'
         ]) &&
         data.enabled is bool &&
-        data.bannerUrl is string && data.bannerUrl.size() <= 500 &&
-        (data.bannerUrl.size() == 0 || data.bannerUrl.matches('^https://.*')) &&
-        data.sponsorEnabled is bool &&
-        data.sponsorTitle is string && data.sponsorTitle.size() <= 100 &&
-        data.sponsorSubtitle is string && data.sponsorSubtitle.size() <= 240 &&
-        data.sponsorImageUrl is string && data.sponsorImageUrl.size() <= 500 &&
-        (data.sponsorImageUrl.size() == 0 || data.sponsorImageUrl.matches('^https://.*')) &&
-        data.sponsorCtaLabel is string && data.sponsorCtaLabel.size() <= 40 &&
-        data.sponsorCtaUrl is string && data.sponsorCtaUrl.size() <= 500 &&
-        (data.sponsorCtaUrl.size() == 0 || data.sponsorCtaUrl.matches('^https://.*')) &&
-        data.donateEnabled is bool &&
+        data.supportMessage is string && data.supportMessage.size() <= 280 &&
         data.binancePayId is string && data.binancePayId.size() <= 80 &&
         data.usdtAddress is string && data.usdtAddress.size() <= 140 &&
         data.usdtNetwork is string && data.usdtNetwork.size() <= 40 &&
-        data.directLinkUrl is string && data.directLinkUrl.size() <= 500 &&
-        (data.directLinkUrl.size() == 0 || data.directLinkUrl.matches('^https://.*')) &&
-        data.directLinkCooldownHours is int && data.directLinkCooldownHours >= 0 && data.directLinkCooldownHours <= 72 &&
+        data.donateLinkLabel is string && data.donateLinkLabel.size() <= 40 &&
+        data.donateLinkUrl is string && data.donateLinkUrl.size() <= 500 &&
+        (data.donateLinkUrl.size() == 0 || data.donateLinkUrl.matches('^https://.*')) &&
         data.updatedAt == request.time;
     }
 

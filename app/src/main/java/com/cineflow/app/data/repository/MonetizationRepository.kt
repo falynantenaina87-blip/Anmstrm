@@ -12,37 +12,23 @@ import kotlin.coroutines.resumeWithException
 
 data class MonetizationConfig(
     val enabled: Boolean = false,
-    val bannerUrl: String = "",
-    val sponsorEnabled: Boolean = false,
-    val sponsorTitle: String = "",
-    val sponsorSubtitle: String = "",
-    val sponsorImageUrl: String = "",
-    val sponsorCtaLabel: String = "Découvrir",
-    val sponsorCtaUrl: String = "",
-    val donateEnabled: Boolean = false,
+    val supportMessage: String = "",
     val binancePayId: String = "",
     val usdtAddress: String = "",
     val usdtNetwork: String = "TRC20 / BEP20",
-    val directLinkUrl: String = "",
-    val directLinkCooldownHours: Int = 0,
+    val donateLinkLabel: String = "Soutenir en ligne",
+    val donateLinkUrl: String = "",
     val updatedAt: Long = 0L
 ) {
-    val hasSponsorCard: Boolean
-        get() = sponsorEnabled && sponsorTitle.isNotBlank() && sponsorCtaUrl.startsWith("https://")
-
     val hasDonateInfo: Boolean
-        get() = donateEnabled && (binancePayId.isNotBlank() || usdtAddress.isNotBlank())
-
-    val hasActiveAny: Boolean
         get() = enabled && (
-            bannerUrl.startsWith("https://") ||
-                hasSponsorCard ||
-                hasDonateInfo ||
-                (directLinkUrl.startsWith("https://") && directLinkCooldownHours > 0)
+            binancePayId.isNotBlank() ||
+                usdtAddress.isNotBlank() ||
+                donateLinkUrl.startsWith("https://")
             )
 }
 
-private suspend fun <T> Task<T>.awaitMonetizationResult(): T = suspendCancellableCoroutine { cont ->
+private suspend fun <T> Task<T>.awaitDonationResult(): T = suspendCancellableCoroutine { cont ->
     addOnSuccessListener { result ->
         if (cont.isActive) cont.resume(result)
     }
@@ -69,27 +55,21 @@ object MonetizationRepository {
             val doc = db.collection(COLLECTION_APP_CONFIG)
                 .document(DOC_MONETIZATION)
                 .get()
-                .awaitMonetizationResult()
+                .awaitDonationResult()
             if (!doc.exists()) {
                 MonetizationConfig()
             } else {
+                val rawEnabled = doc.getBoolean("enabled") ?: doc.getBoolean("donateEnabled") ?: false
                 MonetizationConfig(
-                    enabled = doc.getBoolean("enabled") ?: false,
-                    bannerUrl = cleanHttps(doc.getString("bannerUrl").orEmpty()),
-                    sponsorEnabled = doc.getBoolean("sponsorEnabled") ?: false,
-                    sponsorTitle = cleanText(doc.getString("sponsorTitle").orEmpty(), 100),
-                    sponsorSubtitle = cleanText(doc.getString("sponsorSubtitle").orEmpty(), 240),
-                    sponsorImageUrl = cleanHttps(doc.getString("sponsorImageUrl").orEmpty()),
-                    sponsorCtaLabel = cleanText(doc.getString("sponsorCtaLabel").orEmpty(), 40)
-                        .ifBlank { "Découvrir" },
-                    sponsorCtaUrl = cleanHttps(doc.getString("sponsorCtaUrl").orEmpty()),
-                    donateEnabled = doc.getBoolean("donateEnabled") ?: false,
+                    enabled = rawEnabled,
+                    supportMessage = cleanText(doc.getString("supportMessage").orEmpty(), 280),
                     binancePayId = cleanText(doc.getString("binancePayId").orEmpty(), 80),
                     usdtAddress = cleanText(doc.getString("usdtAddress").orEmpty(), 140),
                     usdtNetwork = cleanText(doc.getString("usdtNetwork").orEmpty(), 40)
                         .ifBlank { "TRC20 / BEP20" },
-                    directLinkUrl = cleanHttps(doc.getString("directLinkUrl").orEmpty()),
-                    directLinkCooldownHours = (doc.getLong("directLinkCooldownHours")?.toInt() ?: 0).coerceIn(0, 72),
+                    donateLinkLabel = cleanText(doc.getString("donateLinkLabel").orEmpty(), 40)
+                        .ifBlank { "Soutenir en ligne" },
+                    donateLinkUrl = cleanHttps(doc.getString("donateLinkUrl").orEmpty()),
                     updatedAt = doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
                 )
             }
@@ -103,73 +83,40 @@ object MonetizationRepository {
         val db = FirebaseCommunityClient.getFirestore(context)
             ?: throw IllegalStateException("Firebase n'est pas configuré.")
 
-        val rawBannerUrl = config.bannerUrl.replace("\r", "").replace("\n", "").trim().take(500)
-        if (rawBannerUrl.isNotBlank() && !rawBannerUrl.startsWith("https://")) {
-            throw IllegalArgumentException("L'URL de bannière doit commencer par https://")
+        val rawDonateUrl = config.donateLinkUrl.replace("\r", "").replace("\n", "").trim().take(500)
+        if (rawDonateUrl.isNotBlank() && !rawDonateUrl.startsWith("https://")) {
+            throw IllegalArgumentException("Le lien de don doit commencer par https://")
         }
 
-        val rawSponsorImg = config.sponsorImageUrl.replace("\r", "").replace("\n", "").trim().take(500)
-        if (rawSponsorImg.isNotBlank() && !rawSponsorImg.startsWith("https://")) {
-            throw IllegalArgumentException("L'image sponsor doit commencer par https://")
-        }
-
-        val rawSponsorCtaUrl = config.sponsorCtaUrl.replace("\r", "").replace("\n", "").trim().take(500)
-        if (rawSponsorCtaUrl.isNotBlank() && !rawSponsorCtaUrl.startsWith("https://")) {
-            throw IllegalArgumentException("Le lien sponsor doit commencer par https://")
-        }
-
-        val rawDirectUrl = config.directLinkUrl.replace("\r", "").replace("\n", "").trim().take(500)
-        if (rawDirectUrl.isNotBlank() && !rawDirectUrl.startsWith("https://")) {
-            throw IllegalArgumentException("Le Direct Link doit commencer par https://")
-        }
-
-        val safeTitle = cleanText(config.sponsorTitle, 100)
-        val safeSub = cleanText(config.sponsorSubtitle, 240)
-        val safeCtaLabel = cleanText(config.sponsorCtaLabel, 40).ifBlank { "Découvrir" }
+        val safeMsg = cleanText(config.supportMessage, 280)
         val safeBinance = cleanText(config.binancePayId, 80)
         val safeUsdt = cleanText(config.usdtAddress, 140)
         val safeNet = cleanText(config.usdtNetwork, 40).ifBlank { "TRC20 / BEP20" }
-        val safeCooldown = config.directLinkCooldownHours.coerceIn(0, 72)
-
-        if (config.sponsorEnabled && (safeTitle.isBlank() || rawSponsorCtaUrl.isBlank())) {
-            throw IllegalArgumentException("Renseignez un titre et un lien HTTPS pour activer la carte Sponsor.")
-        }
+        val safeLabel = cleanText(config.donateLinkLabel, 40).ifBlank { "Soutenir en ligne" }
 
         val payload = hashMapOf<String, Any>(
             "enabled" to config.enabled,
-            "bannerUrl" to rawBannerUrl,
-            "sponsorEnabled" to config.sponsorEnabled,
-            "sponsorTitle" to safeTitle,
-            "sponsorSubtitle" to safeSub,
-            "sponsorImageUrl" to rawSponsorImg,
-            "sponsorCtaLabel" to safeCtaLabel,
-            "sponsorCtaUrl" to rawSponsorCtaUrl,
-            "donateEnabled" to config.donateEnabled,
+            "supportMessage" to safeMsg,
             "binancePayId" to safeBinance,
             "usdtAddress" to safeUsdt,
             "usdtNetwork" to safeNet,
-            "directLinkUrl" to rawDirectUrl,
-            "directLinkCooldownHours" to safeCooldown,
+            "donateLinkLabel" to safeLabel,
+            "donateLinkUrl" to rawDonateUrl,
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
         db.collection(COLLECTION_APP_CONFIG)
             .document(DOC_MONETIZATION)
             .set(payload)
-            .awaitMonetizationResult()
+            .awaitDonationResult()
 
         config.copy(
-            bannerUrl = rawBannerUrl,
-            sponsorTitle = safeTitle,
-            sponsorSubtitle = safeSub,
-            sponsorImageUrl = rawSponsorImg,
-            sponsorCtaLabel = safeCtaLabel,
-            sponsorCtaUrl = rawSponsorCtaUrl,
+            supportMessage = safeMsg,
             binancePayId = safeBinance,
             usdtAddress = safeUsdt,
             usdtNetwork = safeNet,
-            directLinkUrl = rawDirectUrl,
-            directLinkCooldownHours = safeCooldown,
+            donateLinkLabel = safeLabel,
+            donateLinkUrl = rawDonateUrl,
             updatedAt = System.currentTimeMillis()
         )
     }

@@ -648,63 +648,22 @@
     },
     "MonetizationConfig": {
       "title": "MonetizationConfig",
-      "description": "Administrator-managed hybrid monetization configuration (ad banner, anti-DNS Firestore sponsor fallback, crypto donations, and optional frequency-capped Direct Link) stored under /app_config/monetization.",
+      "description": "Administrator-managed voluntary creator donation settings stored under /app_config/monetization (100% ad-free).",
       "type": "object",
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Master switch for monetization widgets."
+          "description": "Master switch for showing the voluntary Support / Donations button."
         },
-        "bannerUrl": {
+        "supportMessage": {
           "type": "string",
-          "description": "Optional HTTPS banner embed URL (A-ADS or GitHub Pages banner.html hosting Monetag/Adsterra tag).",
+          "description": "Optional thank-you message displayed inside the donation modal.",
           "minLength": 0,
-          "maxLength": 500,
-          "pattern": "^($|https://.*)"
-        },
-        "sponsorEnabled": {
-          "type": "boolean",
-          "description": "Whether the DNS-proof Firestore sponsor/affiliate card is enabled as automatic fallback or standalone card."
-        },
-        "sponsorTitle": {
-          "type": "string",
-          "description": "Headline of the Firestore-served sponsor/affiliate card.",
-          "minLength": 0,
-          "maxLength": 100
-        },
-        "sponsorSubtitle": {
-          "type": "string",
-          "description": "Short description of the sponsor/affiliate offer.",
-          "minLength": 0,
-          "maxLength": 240
-        },
-        "sponsorImageUrl": {
-          "type": "string",
-          "description": "Optional HTTPS thumbnail image URL for the sponsor card.",
-          "minLength": 0,
-          "maxLength": 500,
-          "pattern": "^($|https://.*)"
-        },
-        "sponsorCtaLabel": {
-          "type": "string",
-          "description": "Action button label on the sponsor card.",
-          "minLength": 0,
-          "maxLength": 40
-        },
-        "sponsorCtaUrl": {
-          "type": "string",
-          "description": "HTTPS partner or affiliate destination URL.",
-          "minLength": 0,
-          "maxLength": 500,
-          "pattern": "^($|https://.*)"
-        },
-        "donateEnabled": {
-          "type": "boolean",
-          "description": "Whether the crypto support modal is visible in the Social tab."
+          "maxLength": 280
         },
         "binancePayId": {
           "type": "string",
-          "description": "Optional Binance Pay ID for instant zero-fee crypto tips.",
+          "description": "Optional Binance Pay ID for instant zero-fee crypto donations.",
           "minLength": 0,
           "maxLength": 80
         },
@@ -716,20 +675,22 @@
         },
         "usdtNetwork": {
           "type": "string",
-          "description": "USDT network label (e.g. TRC20, BEP20).",
+          "description": "USDT network label (e.g. TRC20 / BEP20).",
           "minLength": 0,
           "maxLength": 40
         },
-        "directLinkUrl": {
+        "donateLinkLabel": {
           "type": "string",
-          "description": "Optional HTTPS Direct Link URL (PopAds/AdMaven/Monetag) triggered only with frequency cap on download.",
+          "description": "Optional button label for an external HTTPS donation page (Ko-fi, PayPal.me, Tipeee).",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "donateLinkUrl": {
+          "type": "string",
+          "description": "Optional HTTPS donation link URL.",
           "minLength": 0,
           "maxLength": 500,
           "pattern": "^($|https://.*)"
-        },
-        "directLinkCooldownHours": {
-          "type": "integer",
-          "description": "Minimum hours between Direct Link opens (0 = disabled, 1..72)."
         },
         "updatedAt": {
           "type": "string",
@@ -739,19 +700,12 @@
       },
       "required": [
         "enabled",
-        "bannerUrl",
-        "sponsorEnabled",
-        "sponsorTitle",
-        "sponsorSubtitle",
-        "sponsorImageUrl",
-        "sponsorCtaLabel",
-        "sponsorCtaUrl",
-        "donateEnabled",
+        "supportMessage",
         "binancePayId",
         "usdtAddress",
         "usdtNetwork",
-        "directLinkUrl",
-        "directLinkCooldownHours",
+        "donateLinkLabel",
+        "donateLinkUrl",
         "updatedAt"
       ]
     }
@@ -799,7 +753,7 @@
     },
     "/app_config/{configId}": {
       "schema": { "$ref": "#/entities/MonetizationConfig" },
-      "description": "Publicly readable, admin-managed application configuration documents such as Pass 24h monetization settings."
+      "description": "Publicly readable, admin-managed application configuration documents such as voluntary donation settings."
     }
   }
 }

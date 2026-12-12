@@ -73,7 +73,6 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.cineflow.app.data.SupabaseManager
-import com.cineflow.app.data.local.AdDisplayManager
 import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.local.DownloadPreferences
 import com.cineflow.app.data.local.DownloadStatus
@@ -103,6 +102,7 @@ import com.cineflow.app.ui.components.DownloadBurstStyle
 import com.cineflow.app.ui.components.DownloadReactionBurstOverlay
 import com.cineflow.app.ui.components.NeonTagBadge
 import com.cineflow.app.ui.components.NotificationsDialog
+import com.cineflow.app.ui.components.SupportCreatorDialog
 import com.cineflow.app.ui.components.rememberDownloadBurstState
 import com.cineflow.app.ui.components.rememberHapticTrigger
 import com.cineflow.app.ui.components.resolveAnimeAura
@@ -270,6 +270,7 @@ private fun AnimstreamApp() {
     var showAdminScreen by remember { mutableStateOf(false) }
     var adminArmedUntilMs by remember { mutableLongStateOf(0L) }
     var monetizationConfig by remember { mutableStateOf(MonetizationConfig()) }
+    var showSupportDialog by remember { mutableStateOf(false) }
     val triggerHaptic = rememberHapticTrigger()
 
     var currentPlayingWork by remember { mutableStateOf<GroupedWork?>(null) }
@@ -838,7 +839,6 @@ private fun AnimstreamApp() {
                             launchEpisodePlayback(activeWork, activeEpisode, lecteur)
                         },
                         onDownloadEpisode = { lecteur, lang, quality ->
-                            AdDisplayManager.maybeTriggerGentleDirectLink(context, monetizationConfig)
                             downloadQueueManager.enqueueEpisode(activeWork, activeEpisode, lecteur, quality, lang)
                             downloadBurstState.trigger(isSuperSpeed = DownloadPreferences.isSuperSpeed(context))
                             val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
@@ -849,7 +849,6 @@ private fun AnimstreamApp() {
                             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         },
                         onBatchDownloadSeason = { episodes, lang, quality ->
-                            AdDisplayManager.maybeTriggerGentleDirectLink(context, monetizationConfig)
                             downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
                             val isTurbo = DownloadPreferences.isSuperSpeed(context)
                             downloadBurstState.trigger(
@@ -870,7 +869,6 @@ private fun AnimstreamApp() {
                         work = activeWork,
                         downloadedEpisodeKeys = downloadedKeys,
                         downloadedLanguageMap = downloadedLanguageMap,
-                        monetizationConfig = monetizationConfig,
                         onBack = { selectedWork = null },
                         onSelectEpisode = { episode ->
                             selectedEpisode = episode
@@ -887,7 +885,6 @@ private fun AnimstreamApp() {
                             }
                         },
                         onDownloadSeasonBatch = { _, episodes, lang, quality ->
-                            AdDisplayManager.maybeTriggerGentleDirectLink(context, monetizationConfig)
                             downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
                             val isTurbo = DownloadPreferences.isSuperSpeed(context)
                             downloadBurstState.trigger(
@@ -1068,7 +1065,6 @@ private fun AnimstreamApp() {
                                         onRequestsMutated = { animeRequests = it },
                                         onOpenWork = { work -> openWorkDetail(work) },
                                         onDownloadSeason = { work, episodes, lang, quality ->
-                                            AdDisplayManager.maybeTriggerGentleDirectLink(context, monetizationConfig)
                                             downloadQueueManager.enqueueSeasonBatch(work, episodes, lang, quality)
                                             val isTurbo = DownloadPreferences.isSuperSpeed(context)
                                             downloadBurstState.trigger(
@@ -1105,7 +1101,9 @@ private fun AnimstreamApp() {
                                         onRetry = { loadCatalog(forceResync = true) },
                                         onWorkClick = { openWorkDetail(it) },
                                         unreadNotificationsCount = visitorNotifications.count { !it.read },
-                                        onOpenNotifications = { showNotificationsDialog = true }
+                                        onOpenNotifications = { showNotificationsDialog = true },
+                                        showDonateButton = monetizationConfig.hasDonateInfo,
+                                        onOpenDonate = { showSupportDialog = true }
                                     )
                                 }
                             }
@@ -1233,6 +1231,13 @@ private fun AnimstreamApp() {
                             }
                         }
                     }
+                )
+            }
+
+            if (showSupportDialog) {
+                SupportCreatorDialog(
+                    config = monetizationConfig,
+                    onDismiss = { showSupportDialog = false }
                 )
             }
 
@@ -1419,7 +1424,9 @@ private fun CatalogHomeContent(
     onRetry: () -> Unit,
     onWorkClick: (GroupedWork) -> Unit,
     unreadNotificationsCount: Int = 0,
-    onOpenNotifications: () -> Unit = {}
+    onOpenNotifications: () -> Unit = {},
+    showDonateButton: Boolean = false,
+    onOpenDonate: () -> Unit = {}
 ) {
     val isSearchActive = searchQuery.isNotBlank()
     val filteredAtoZ = remember(allWorks, selectedLetter) {
@@ -1535,6 +1542,28 @@ private fun CatalogHomeContent(
                                 labelColor = TextMuted
                             )
                         )
+                    }
+                    if (showDonateButton) {
+                        Surface(
+                            onClick = onOpenDonate,
+                            color = Color(0x26E11D48),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .border(1.dp, Color(0x66F43F5E), CircleShape)
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = CineFlowIcons.Favorite,
+                                    contentDescription = "Soutenir Animstream",
+                                    tint = CrimsonBright,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                     Surface(
                         onClick = onOpenNotifications,
