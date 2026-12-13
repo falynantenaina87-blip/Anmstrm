@@ -35,6 +35,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import android.widget.Toast
 import com.cineflow.app.data.FirebaseCommunityClient
+import com.cineflow.app.data.local.PlaybackProgressEntity
 import com.cineflow.app.data.local.VisitorIdentityManager
 import com.cineflow.app.data.model.DownloadQuality
 import com.cineflow.app.data.model.GroupedEpisode
@@ -59,7 +60,13 @@ fun SeriesDetailScreen(
     work: GroupedWork,
     downloadedEpisodeKeys: Set<String>,
     downloadedLanguageMap: Map<String, LangueCode> = emptyMap(),
+    playbackProgressMap: Map<String, PlaybackProgressEntity> = emptyMap(),
+    lastWatchedEpisodeKey: String? = null,
+    isFavorite: Boolean = false,
+    isLoadingEpisodes: Boolean = false,
+    isLoadingSeasonQualities: Boolean = false,
     onBack: () -> Unit,
+    onToggleFavorite: () -> Unit = {},
     onSelectEpisode: (GroupedEpisode) -> Unit,
     onSeasonSelected: (Int) -> Unit = {},
     onDownloadSeasonBatch: (season: Int, episodes: List<GroupedEpisode>, preferredLanguage: LangueCode, quality: DownloadQuality) -> Unit
@@ -117,19 +124,48 @@ fun SeriesDetailScreen(
         if (start < end) seasonEpisodes.subList(start, end) else emptyList()
     }
 
+    val resumeTargetEpisode = remember(work.episodes, playbackProgressMap, lastWatchedEpisodeKey) {
+        if (work.episodes.isEmpty()) return@remember null
+        val matchedIdx = lastWatchedEpisodeKey?.let { key ->
+            work.episodes.indexOfFirst { it.key == key }
+        }?.takeIf { it >= 0 }
+        if (matchedIdx != null) {
+            val ep = work.episodes[matchedIdx]
+            val prog = playbackProgressMap[ep.key]
+            val isFinished = prog != null && prog.durationMs > 0L && prog.positionMs >= (prog.durationMs * 0.85).toLong()
+            if (isFinished) work.episodes.getOrNull(matchedIdx + 1) ?: ep else ep
+        } else {
+            val mostRecentKey = playbackProgressMap.entries
+                .filter { entry -> work.episodes.any { it.key == entry.key } }
+                .maxByOrNull { it.value.updatedAt }
+                ?.key
+            if (mostRecentKey != null) {
+                val idx = work.episodes.indexOfFirst { it.key == mostRecentKey }
+                val ep = work.episodes.getOrNull(idx)
+                val prog = playbackProgressMap[mostRecentKey]
+                val isFinished = prog != null && prog.durationMs > 0L && prog.positionMs >= (prog.durationMs * 0.85).toLong()
+                if (ep != null && isFinished) work.episodes.getOrNull(idx + 1) ?: ep else ep ?: work.episodes.first()
+            } else {
+                work.episodes.first()
+            }
+        }
+    }
+
     LaunchedEffect(visibleEpisodes) {
+        val toProbe = visibleEpisodes
+            .filter { ep -> !detectedQualitiesMap.containsKey(ep.key) && ep.lecteurs.isNotEmpty() }
+            .take(4)
+        if (toProbe.isEmpty()) return@LaunchedEffect
         val extractor = WebViewStreamExtractor(context)
-        val semaphore = Semaphore(3)
-        visibleEpisodes.forEach { ep ->
-            if (!detectedQualitiesMap.containsKey(ep.key) && ep.lecteurs.isNotEmpty()) {
-                detectingEpisodeKeys[ep.key] = true
-                launch {
-                    semaphore.withPermit {
-                        val res = runCatching { extractor.detectAvailableQualities(ep, maxRobots = 8) }.getOrNull()
-                        detectedQualitiesMap[ep.key] = res?.qualities.orEmpty()
-                        detectedQualityDetailsMap[ep.key] = res?.qualityDetails.orEmpty()
-                        detectingEpisodeKeys[ep.key] = false
-                    }
+        val semaphore = Semaphore(2)
+        toProbe.forEach { ep ->
+            detectingEpisodeKeys[ep.key] = true
+            launch {
+                semaphore.withPermit {
+                    val res = runCatching { extractor.detectAvailableQualities(ep, maxRobots = 4) }.getOrNull()
+                    detectedQualitiesMap[ep.key] = res?.qualities.orEmpty()
+                    detectedQualityDetailsMap[ep.key] = res?.qualityDetails.orEmpty()
+                    detectingEpisodeKeys[ep.key] = false
                 }
             }
         }
@@ -252,21 +288,44 @@ fun SeriesDetailScreen(
                         )
                     }
 
-                    IconButton(
-                        onClick = { showReportDialog = true },
+                    Row(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .statusBarsPadding()
-                            .padding(16.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xBA0B0D14))
-                            .border(1.dp, Color(0x44FBBF24), CircleShape)
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = CineFlowIcons.Flag,
-                            contentDescription = "Signaler un problème",
-                            tint = Color(0xFFFBBF24)
-                        )
+                        IconButton(
+                            onClick = onToggleFavorite,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (isFavorite) Color(0x33E11D48) else Color(0xBA0B0D14))
+                                .border(
+                                    1.dp,
+                                    if (isFavorite) Color(0xAAF43F5E) else Color(0x33FFFFFF),
+                                    CircleShape
+                                )
+                        ) {
+                            Icon(
+                                imageVector = if (isFavorite) CineFlowIcons.Favorite else CineFlowIcons.FavoriteBorder,
+                                contentDescription = if (isFavorite) "Retirer des favoris" else "Ajouter aux favoris",
+                                tint = if (isFavorite) Color(0xFFF43F5E) else Color.White
+                            )
+                        }
+                        IconButton(
+                            onClick = { showReportDialog = true },
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color(0xBA0B0D14))
+                                .border(1.dp, Color(0x44FBBF24), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = CineFlowIcons.Flag,
+                                contentDescription = "Signaler un problème",
+                                tint = Color(0xFFFBBF24)
+                            )
+                        }
                     }
 
                     Row(
@@ -410,6 +469,76 @@ fun SeriesDetailScreen(
                 }
             }
 
+            if (!isLoadingEpisodes && !isLoadingSeasonQualities && resumeTargetEpisode != null) {
+                item {
+                    val prog = playbackProgressMap[resumeTargetEpisode.key]
+                    val hasPartialProgress = prog != null && prog.durationMs > 0L && prog.positionMs > 5_000L && prog.positionMs < (prog.durationMs * 0.85).toLong()
+                    val code = resumeTargetEpisode.codeEpisode ?: "S${resumeTargetEpisode.saison} Ép.${resumeTargetEpisode.episode}"
+                    val ctaLabel = if (hasPartialProgress) {
+                        "Reprendre $code"
+                    } else if (lastWatchedEpisodeKey != null || playbackProgressMap.keys.any { k -> work.episodes.any { it.key == k } }) {
+                        "Épisode suivant · $code"
+                    } else {
+                        "Regarder · $code"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { onSelectEpisode(resumeTargetEpisode) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f).height(46.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = ctaLabel,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onToggleFavorite,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isFavorite) Color(0x88F43F5E) else Color(0xFF242938)
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isFavorite) Color(0x22E11D48) else Color(0xFF11131B)
+                            ),
+                            modifier = Modifier.height(46.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isFavorite) CineFlowIcons.Favorite else CineFlowIcons.FavoriteBorder,
+                                contentDescription = null,
+                                tint = if (isFavorite) Color(0xFFF43F5E) else Color(0xFFE4E4E7),
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isFavorite) "En liste" else "À voir",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
             if (work.synopsis.isNotBlank()) {
                 item {
                     Surface(
@@ -453,6 +582,10 @@ fun SeriesDetailScreen(
             }
 
             item {
+                val isAnyQualityDetecting = detectingEpisodeKeys.values.any { it }
+                val showEpisodesWait = isLoadingEpisodes || isLoadingSeasonQualities
+                val showQualityWait = !showEpisodesWait && isAnyQualityDetecting
+
                 Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -471,38 +604,71 @@ fun SeriesDetailScreen(
                                     .background(aura.primary)
                             )
                             Text(
-                                text = "Épisodes (${seasonEpisodes.size})",
+                                text = when {
+                                    showEpisodesWait -> "Attendez…"
+                                    seasonEpisodes.isEmpty() -> "Épisodes"
+                                    else -> "Épisodes (${seasonEpisodes.size})"
+                                },
                                 color = Color.White,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
+                            if (showEpisodesWait || showQualityWait) {
+                                Surface(
+                                    color = Color(0x22FBBF24),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.border(0.8.dp, Color(0x55FBBF24), RoundedCornerShape(8.dp))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(11.dp),
+                                            strokeWidth = 1.6.dp,
+                                            color = Color(0xFFFBBF24)
+                                        )
+                                        if (showQualityWait) {
+                                            Text(
+                                                text = "Attendez…",
+                                                color = Color(0xFFFBBF24),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
-                        OutlinedButton(
-                            onClick = { showBatchSelectionDialog = true },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = Color(0x22E11D48)
-                            ),
-                            border = BorderStroke(1.dp, Color(0x77F43F5E))
-                        ) {
-                            Icon(
-                                imageVector = CineFlowIcons.Download,
-                                contentDescription = null,
-                                tint = Color(0xFFF43F5E),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Télécharger S$selectedSeason",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                        if (!showEpisodesWait && seasonEpisodes.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { showBatchSelectionDialog = true },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = Color(0x22E11D48)
+                                ),
+                                border = BorderStroke(1.dp, Color(0x77F43F5E))
+                            ) {
+                                Icon(
+                                    imageVector = CineFlowIcons.Download,
+                                    contentDescription = null,
+                                    tint = Color(0xFFF43F5E),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Télécharger S$selectedSeason",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
 
-                    if (work.seasons.size > 1) {
+                    if (!showEpisodesWait && work.seasons.size > 1) {
                         Spacer(modifier = Modifier.height(12.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(work.seasons.distinct()) { season ->
@@ -540,7 +706,7 @@ fun SeriesDetailScreen(
                         }
                     }
 
-                    if (totalPages > 1) {
+                    if (!showEpisodesWait && totalPages > 1) {
                         Spacer(modifier = Modifier.height(10.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items((0 until totalPages).toList()) { pageIdx ->
@@ -568,17 +734,81 @@ fun SeriesDetailScreen(
                 }
             }
 
-            items(visibleEpisodes, key = { it.key }) { episode ->
-                EpisodeRowCard(
-                    episode = episode,
-                    aura = aura,
-                    isDownloaded = downloadedEpisodeKeys.contains(episode.key),
-                    isDetectingQualities = detectingEpisodeKeys[episode.key] == true ||
-                        (!detectedQualitiesMap.containsKey(episode.key) && (episode.lecteurs.isNotEmpty() || !episode.lecteursLoaded)),
-                    detectedQualities = detectedQualitiesMap[episode.key].orEmpty(),
-                    detectedQualityDetails = detectedQualityDetailsMap[episode.key].orEmpty(),
-                    onClick = { onSelectEpisode(episode) }
-                )
+            if (isLoadingEpisodes || isLoadingSeasonQualities) {
+                item {
+                    Surface(
+                        color = Color(0xFF11131B),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 8.dp)
+                            .border(1.dp, Color(0xFF242938), RoundedCornerShape(16.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            CircularProgressIndicator(
+                                color = aura.primary,
+                                strokeWidth = 2.4.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = if (isLoadingSeasonQualities) {
+                                    "Attendez… chargement des qualités et épisodes"
+                                } else {
+                                    "Attendez… chargement de la liste des épisodes"
+                                },
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            } else if (seasonEpisodes.isEmpty()) {
+                item {
+                    Surface(
+                        color = Color(0xFF11131B),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 8.dp)
+                            .border(1.dp, Color(0xFF242938), RoundedCornerShape(16.dp))
+                    ) {
+                        Text(
+                            text = "Aucun épisode disponible pour le moment.",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(18.dp)
+                        )
+                    }
+                }
+            } else {
+                items(visibleEpisodes, key = { it.key }) { episode ->
+                    val instantLecteurQualities = remember(episode.key, episode.lecteurs) {
+                        episode.lecteurs
+                            .map { it.qualite.trim() }
+                            .filter { it.isNotBlank() && !it.equals("Inconnue", ignoreCase = true) }
+                            .distinct()
+                            .take(3)
+                    }
+                    val probedQualities = detectedQualitiesMap[episode.key].orEmpty()
+                    EpisodeRowCard(
+                        episode = episode,
+                        aura = aura,
+                        isDownloaded = downloadedEpisodeKeys.contains(episode.key),
+                        watchProgress = playbackProgressMap[episode.key],
+                        isDetectingQualities = detectingEpisodeKeys[episode.key] == true,
+                        detectedQualities = probedQualities.ifEmpty { instantLecteurQualities },
+                        detectedQualityDetails = detectedQualityDetailsMap[episode.key].orEmpty(),
+                        onClick = { onSelectEpisode(episode) }
+                    )
+                }
             }
 
             workCommentsSectionItems(
@@ -627,24 +857,33 @@ private fun EpisodeRowCard(
     episode: GroupedEpisode,
     aura: AnimeAuraColors,
     isDownloaded: Boolean,
+    watchProgress: PlaybackProgressEntity? = null,
     isDetectingQualities: Boolean,
     detectedQualities: List<String>,
     detectedQualityDetails: List<DetectedQualityInfo> = emptyList(),
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val progressFraction = remember(watchProgress) {
+        if (watchProgress != null && watchProgress.durationMs > 0L) {
+            (watchProgress.positionMs.toFloat() / watchProgress.durationMs.toFloat()).coerceIn(0f, 1f)
+        } else 0f
+    }
+    val isWatched = progressFraction >= 0.85f
     val qualityBadges = remember(detectedQualities, detectedQualityDetails) {
         if (detectedQualityDetails.isNotEmpty()) {
-            detectedQualityDetails.map { d ->
+            detectedQualityDetails.take(3).map { d ->
                 if (d.sizeLabel.isNotBlank()) "${d.label} (${d.sizeLabel})" else d.label
             }
         } else {
-            detectedQualities
+            detectedQualities.take(3)
         }
     }
 
     val borderBrush = if (isDownloaded) {
         Brush.horizontalGradient(colors = listOf(Color(0x8810B981), Color(0xFF242938)))
+    } else if (isWatched) {
+        Brush.horizontalGradient(colors = listOf(Color(0x5534D399), Color(0xFF242938)))
     } else {
         Brush.horizontalGradient(colors = listOf(aura.primary.copy(alpha = 0.42f), Color(0xFF242938)))
     }
@@ -660,149 +899,192 @@ private fun EpisodeRowCard(
             .tactilePressScale(interactionSource, pressedScale = 0.98f)
             .border(1.dp, borderBrush, RoundedCornerShape(16.dp))
     ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        if (isDownloaded) Color(0x2210B981) else aura.surfaceTint
-                    )
-                    .border(
-                        1.dp,
-                        if (isDownloaded) Color(0x7710B981) else aura.primary.copy(alpha = 0.55f),
-                        RoundedCornerShape(12.dp)
-                    ),
-                contentAlignment = Alignment.Center
+        Column {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "${episode.episode}",
-                    color = if (isDownloaded) Color(0xFF34D399) else aura.primary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Black
-                )
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (isDownloaded || isWatched) Color(0x2210B981) else aura.surfaceTint
+                        )
+                        .border(
+                            1.dp,
+                            if (isDownloaded || isWatched) Color(0x7710B981) else aura.primary.copy(alpha = 0.55f),
+                            RoundedCornerShape(12.dp)
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = episode.codeEpisode ?: "Ép. ${episode.episode}",
-                        color = aura.primary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = episode.episodeTitle,
-                        color = Color.White,
+                        text = "${episode.episode}",
+                        color = if (isDownloaded || isWatched) Color(0xFF34D399) else aura.primary,
                         fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        fontWeight = FontWeight.Black
                     )
-                    if (isDetectingQualities) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
-                            strokeWidth = 1.6.dp,
-                            color = Color(0xFFFBBF24)
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = episode.codeEpisode ?: "Ép. ${episode.episode}",
+                            color = aura.primary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = episode.episodeTitle,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isWatched) {
+                            Surface(
+                                color = Color(0x2210B981),
+                                shape = RoundedCornerShape(5.dp),
+                                modifier = Modifier.border(0.6.dp, Color(0x6610B981), RoundedCornerShape(5.dp))
+                            ) {
+                                Text(
+                                    text = "Vu",
+                                    color = Color(0xFF34D399),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                        if (isDetectingQualities) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 1.6.dp,
+                                color = Color(0xFFFBBF24)
+                            )
+                        }
+                    }
+
+                    if (isDetectingQualities && qualityBadges.isEmpty()) {
+                        Spacer(modifier = Modifier.height(5.dp))
+                        Surface(
+                            color = Color(0x1EFBBF24),
+                            shape = RoundedCornerShape(5.dp),
+                            modifier = Modifier.border(0.5.dp, Color(0x44FBBF24), RoundedCornerShape(5.dp))
+                        ) {
+                            Text(
+                                text = "Attendez…",
+                                color = Color(0xFFFBBF24),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    } else if (qualityBadges.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(5.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            qualityBadges.forEach { q ->
+                                Surface(
+                                    color = Color(0xFF181B26),
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier.border(0.5.dp, Color(0xFF2E3448), RoundedCornerShape(5.dp))
+                                ) {
+                                    Text(
+                                        text = q,
+                                        color = Color(0xFFE4E4E7),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        episode.availableLanguages.forEach { lang ->
+                            Surface(
+                                color = Color(0xFF171A24),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = lang.label,
+                                    color = Color(0xFFE4E4E7),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "· ${episode.duration}",
+                            color = Color(0xFF64748B),
+                            fontSize = 11.sp
                         )
                     }
                 }
 
-                if (!isDetectingQualities && qualityBadges.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(5.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(qualityBadges) { q ->
-                            Surface(
-                                color = Color(0xFF181B26),
-                                shape = RoundedCornerShape(5.dp),
-                                modifier = Modifier.border(0.5.dp, Color(0xFF2E3448), RoundedCornerShape(5.dp))
-                            ) {
-                                Text(
-                                    text = q,
-                                    color = Color(0xFFE4E4E7),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                Spacer(modifier = Modifier.width(12.dp))
+
+                if (isDownloaded) {
+                    Surface(
+                        color = Color(0xFF064E3B),
+                        shape = CircleShape,
+                        modifier = Modifier.border(1.dp, Color(0xFF10B981), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "Téléchargé",
+                            tint = Color(0xFF34D399),
+                            modifier = Modifier
+                                .padding(8.dp)
+                                .size(18.dp)
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(Color(0xFFE11D48), aura.primary)
                                 )
-                            }
-                        }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Choisir le lecteur",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    episode.availableLanguages.forEach { lang ->
-                        Surface(
-                            color = Color(0xFF171A24),
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(
-                                text = lang.label,
-                                color = Color(0xFFE4E4E7),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = "· ${episode.duration}",
-                        color = Color(0xFF64748B),
-                        fontSize = 11.sp
-                    )
                 }
             }
 
-            Spacer(modifier = Modifier.width(12.dp))
-
-            if (isDownloaded) {
-                Surface(
-                    color = Color(0xFF064E3B),
-                    shape = CircleShape,
-                    modifier = Modifier.border(1.dp, Color(0xFF10B981), CircleShape)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = "Téléchargé",
-                        tint = Color(0xFF34D399),
-                        modifier = Modifier
-                            .padding(8.dp)
-                            .size(18.dp)
-                    )
-                }
-            } else {
-                Box(
+            if (progressFraction in 0.02f..0.849f) {
+                LinearProgressIndicator(
+                    progress = { progressFraction },
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(Color(0xFFE11D48), aura.primary)
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "Choisir le lecteur",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = Color(0xFFE11D48),
+                    trackColor = Color(0xFF1B1E2B)
+                )
             }
         }
     }

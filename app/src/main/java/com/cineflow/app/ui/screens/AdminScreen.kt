@@ -39,6 +39,7 @@ import com.cineflow.app.data.repository.AnimeRequestStatus
 import com.cineflow.app.data.repository.AppUpdateConfig
 import com.cineflow.app.data.repository.AppUpdateRepository
 import com.cineflow.app.data.repository.CommunityRepository
+import com.cineflow.app.data.repository.FirebaseCatalogCacheRepository
 import com.cineflow.app.data.repository.MonetizationConfig
 import com.cineflow.app.data.repository.MonetizationRepository
 import com.cineflow.app.data.repository.SocialPost
@@ -1423,6 +1424,44 @@ fun AdminScreen(
                                             )
                                         }
                                     }
+                                }
+
+                                HorizontalDivider(color = AdminBorder, thickness = 1.dp)
+
+                                OutlinedButton(
+                                    enabled = !isImportingPosters && !isSyncingPosters,
+                                    onClick = {
+                                        scope.launch {
+                                            isSyncingPosters = true
+                                            importError = null
+                                            runCatching {
+                                                val repo = SupabaseCatalogRepository()
+                                                val db = AppDatabase.getDatabase(context)
+                                                val works = db.cachedWorkDao().getAllAtoZ().map { it.toGroupedWork() }
+                                                val fresh = repo.fetchDiscoverySpotlight(context, works)
+                                                FirebaseCatalogCacheRepository.saveHomeSpotlightToFirebase(
+                                                    context = context,
+                                                    spotlight = fresh,
+                                                    forceOverwrite = true
+                                                )
+                                                fresh
+                                            }.onSuccess { fresh ->
+                                                importStatusMessage = "Accueil Firestore mis à jour (${fresh.popular.size} populaires, ${fresh.newest.size} nouveautés)."
+                                            }.onFailure { err ->
+                                                importError = mapAdminError(err)
+                                            }
+                                            isSyncingPosters = false
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Publier cache accueil Firestore (Populaires & Nouveautés)",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }

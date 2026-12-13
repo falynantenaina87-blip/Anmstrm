@@ -45,7 +45,9 @@ data class CatalogPageResult(
 
 data class DeltaSyncResult(
     val addedOrUpdatedCount: Int,
-    val latestTimestamp: String
+    val latestTimestamp: String,
+    val updatedWorkIds: Set<String> = emptySet(),
+    val updatedTitles: Map<String, String> = emptyMap()
 )
 
 data class BalancedCatalogResult(
@@ -173,10 +175,16 @@ class SupabaseCatalogRepository {
         private const val DISCOVERY_PREFS = "animstream_discovery_cache"
         private const val DISCOVERY_TTL_MS = 6L * 60L * 60L * 1000L
         private const val LECTEURS_TTL_MS = 30L * 60L * 1000L
+        private const val WORK_SESSION_CACHE_TTL_MS = 10L * 60L * 1000L
     }
 
     private val lecteurMemoryCache = ConcurrentHashMap<String, Pair<Long, List<LecteurRowDto>>>()
+    private val hydratedWorkMemoryCache = ConcurrentHashMap<String, Pair<Long, GroupedWork>>()
     private val externalAliasCache = ConcurrentHashMap<String, List<GroupedWork>>()
+
+    fun invalidateWorkMemoryCache(workIds: Collection<String>) {
+        workIds.forEach { hydratedWorkMemoryCache.remove(it) }
+    }
 
     /**
      * Charge une tranche par `media_type` triée par `cle_tri ASC` sans télécharger `lecteurs` ni affiches TMDB.
@@ -559,11 +567,18 @@ class SupabaseCatalogRepository {
             }
             staleIdsToDelete.forEach { idToClear ->
                 runCatching { db.cachedEpisodeDao().deleteForWork(idToClear) }
+                hydratedWorkMemoryCache.remove(idToClear)
             }
+            invalidateWorkMemoryCache(groupedDelta.map { it.id })
             persistWorkAliases(context, groupedDelta)
         }
 
-        DeltaSyncResult(groupedDelta.size, maxDateAjout)
+        DeltaSyncResult(
+            addedOrUpdatedCount = groupedDelta.size,
+            latestTimestamp = maxDateAjout,
+            updatedWorkIds = groupedDelta.map { it.id }.toSet(),
+            updatedTitles = groupedDelta.associate { it.id to it.titreSerie }
+        )
     }
 
     suspend fun fetchInitialBalancedCatalog(perTypeLimit: Int = 300): BalancedCatalogResult =
@@ -642,39 +657,120 @@ class SupabaseCatalogRepository {
             .sortedBy { it.titreSerie.trim().lowercase() }
     }
 
-    /**
-     * Charge la liste et le nombre d'épisodes d'une œuvre :
-     * - Si déjà mis en cache lors d'un précédent clic (`episodesCached == true`), lit directement dans Room
-     *   sans recharger le nombre ni la liste d'épisodes depuis Supabase.
-     * - Sinon (1er clic), interroge Supabase, puis persiste la liste et le nombre exact d'épisodes en cache Room.
-     */
-    suspend fun hydrateWorkEpisodes(work: GroupedWork, context: Context? = null): GroupedWork = withContext(Dispatchers.IO) {
-        var cachedMeta: com.cineflow.app.data.local.CachedWorkEntity? = null
-        if (context != null) {
+    private suspend fun persistEpisodesToRoom(context: Context, finalWork: GroupedWork) {
+        if (finalWork.episodes.isEmpty()) return
+        runCatching {
             val db = AppDatabase.getDatabase(context)
-            cachedMeta = runCatching { db.cachedWorkDao().getById(work.id) }.getOrNull()
-            val cachedEps = runCatching { db.cachedEpisodeDao().getEpisodesForWork(work.id) }.getOrDefault(emptyList())
-            if (cachedMeta?.episodesCached == true && cachedEps.isNotEmpty()) {
-                val mappedEpisodes = cachedEps.map { it.toGroupedEpisode() }
-                val cachedSeasons = mappedEpisodes.map { it.saison }.distinct().sorted().ifEmpty { listOf(1) }
-                val fromCache = work.copy(
-                    posterUrl = cachedMeta.posterUrl.ifBlank { work.posterUrl },
-                    backdropUrl = cachedMeta.backdropUrl.ifBlank { work.backdropUrl },
-                    synopsis = cachedMeta.synopsis.ifBlank { work.synopsis },
-                    tmdbId = work.tmdbId ?: cachedMeta.tmdbId,
-                    rating = maxOf(work.rating, cachedMeta.rating),
-                    releaseYear = cachedMeta.releaseYear.takeIf { it > 1900 } ?: work.releaseYear,
-                    seasons = cachedSeasons,
-                    episodes = mappedEpisodes,
-                    episodesCached = true,
-                    cachedEpisodesCount = mappedEpisodes.size
-                )
-                val firstSeason = cachedSeasons.firstOrNull() ?: 1
-                return@withContext runCatching {
-                    hydrateSeasonLecteurs(fromCache, firstSeason, maxEpisodes = 30)
-                }.getOrDefault(fromCache)
-            }
+            db.cachedWorkDao().insertAll(listOf(finalWork.toCachedEntity()))
+            db.cachedEpisodeDao().deleteForWork(finalWork.id)
+            finalWork.episodes.map { it.toCachedEntity(finalWork.id) }
+                .chunked(200)
+                .forEach { chunk -> db.cachedEpisodeDao().insertEpisodes(chunk) }
+            db.cachedWorkDao().updateEpisodesCachedMeta(
+                id = finalWork.id,
+                totalEpisodes = finalWork.episodes.size,
+                seasonsCount = finalWork.seasons.size.coerceAtLeast(1),
+                episodesCached = true
+            )
         }
+    }
+
+    suspend fun saveSyncedEpisodesToCaches(context: Context, finalWork: GroupedWork) {
+        if (finalWork.episodes.isEmpty()) return
+        hydratedWorkMemoryCache[finalWork.id] = System.currentTimeMillis() to finalWork
+        persistEpisodesToRoom(context, finalWork)
+        FirebaseCatalogCacheRepository.saveWorkEpisodesToFirebase(context, finalWork)
+    }
+
+    /**
+     * Chemin le plus rapide (0 octet Supabase) : lit d'abord le cache mémoire session,
+     * puis Room local, puis Firebase `/anime_episodes_cache/{workId}` (sans liens de lecteurs).
+     */
+    suspend fun loadWorkEpisodesFromFastCache(
+        work: GroupedWork,
+        context: Context
+    ): Pair<GroupedWork, String>? = withContext(Dispatchers.IO) {
+        val memEntry = hydratedWorkMemoryCache[work.id]
+        if (memEntry != null &&
+            (System.currentTimeMillis() - memEntry.first) < WORK_SESSION_CACHE_TTL_MS &&
+            memEntry.second.episodes.isNotEmpty()
+        ) {
+            return@withContext memEntry.second to "memory"
+        }
+
+        val db = AppDatabase.getDatabase(context)
+        val cachedMeta = runCatching { db.cachedWorkDao().getById(work.id) }.getOrNull()
+        val cachedEps = runCatching { db.cachedEpisodeDao().getEpisodesForWork(work.id) }.getOrDefault(emptyList())
+
+        val basePoster = cachedMeta?.posterUrl?.ifBlank { work.posterUrl } ?: work.posterUrl
+        val baseBackdrop = cachedMeta?.backdropUrl?.ifBlank { work.backdropUrl } ?: work.backdropUrl
+        val baseSynopsis = cachedMeta?.synopsis?.ifBlank { work.synopsis } ?: work.synopsis
+        val baseTmdb = work.tmdbId ?: cachedMeta?.tmdbId
+        val baseRating = maxOf(work.rating, cachedMeta?.rating ?: 0.0)
+        val baseYear = cachedMeta?.releaseYear?.takeIf { it > 1900 } ?: work.releaseYear
+
+        if (cachedMeta?.episodesCached == true && cachedEps.isNotEmpty()) {
+            val mappedEpisodes = cachedEps.map { it.toGroupedEpisode() }
+            val cachedSeasons = mappedEpisodes.map { it.saison }.filter { it > 0 }.distinct().sorted().ifEmpty { listOf(1) }
+            val fromRoom = work.copy(
+                posterUrl = basePoster,
+                backdropUrl = baseBackdrop,
+                synopsis = baseSynopsis,
+                tmdbId = baseTmdb,
+                rating = baseRating,
+                releaseYear = baseYear,
+                seasons = cachedSeasons,
+                episodes = mappedEpisodes,
+                episodesCached = true,
+                cachedEpisodesCount = mappedEpisodes.size
+            )
+            val firstSeason = cachedSeasons.firstOrNull() ?: 1
+            val hydrated = runCatching {
+                hydrateSeasonLecteurs(fromRoom, firstSeason, maxEpisodes = 12)
+            }.getOrDefault(fromRoom)
+            hydratedWorkMemoryCache[work.id] = System.currentTimeMillis() to hydrated
+            return@withContext hydrated to "room"
+        }
+
+        val firebaseSnap = FirebaseCatalogCacheRepository.fetchWorkEpisodesFromFirebase(context, work)
+        if (firebaseSnap != null && firebaseSnap.episodes.isNotEmpty()) {
+            val fromFirebase = work.copy(
+                posterUrl = basePoster,
+                backdropUrl = baseBackdrop,
+                synopsis = baseSynopsis,
+                tmdbId = baseTmdb,
+                rating = baseRating,
+                releaseYear = baseYear,
+                seasons = firebaseSnap.seasons,
+                episodes = firebaseSnap.episodes,
+                episodesCached = true,
+                cachedEpisodesCount = firebaseSnap.episodes.size
+            )
+            persistEpisodesToRoom(context, fromFirebase)
+            val firstSeason = firebaseSnap.seasons.firstOrNull() ?: 1
+            val hydrated = runCatching {
+                hydrateSeasonLecteurs(fromFirebase, firstSeason, maxEpisodes = 12)
+            }.getOrDefault(fromFirebase)
+            hydratedWorkMemoryCache[work.id] = System.currentTimeMillis() to hydrated
+            return@withContext hydrated to "firebase"
+        }
+
+        null
+    }
+
+    /**
+     * Interroge Supabase pour récupérer la liste à jour des épisodes, puis sauvegarde localement (Room)
+     * et dans Firebase `/anime_episodes_cache/{workId}` (sans liens de lecteurs).
+     */
+    suspend fun fetchWorkEpisodesFromSupabaseAndSync(
+        work: GroupedWork,
+        context: Context? = null,
+        hydrateLecteurs: Boolean = true,
+        persistCaches: Boolean = true
+    ): GroupedWork = withContext(Dispatchers.IO) {
+        val cachedMeta = if (context != null) {
+            runCatching { AppDatabase.getDatabase(context).cachedWorkDao().getById(work.id) }.getOrNull()
+        } else null
 
         val basePoster = cachedMeta?.posterUrl?.ifBlank { work.posterUrl } ?: work.posterUrl
         val baseBackdrop = cachedMeta?.backdropUrl?.ifBlank { work.backdropUrl } ?: work.backdropUrl
@@ -747,7 +843,8 @@ class SupabaseCatalogRepository {
             posterUrl = basePoster,
             backdropUrl = baseBackdrop,
             synopsis = cachedMeta?.synopsis?.ifBlank { work.synopsis } ?: work.synopsis,
-            tmdbId = work.tmdbId ?: cachedMeta?.tmdbId
+            tmdbId = work.tmdbId ?: cachedMeta?.tmdbId,
+            episodes = emptyList()
         )
         if (rows.isNotEmpty()) {
             val groupedCandidates = groupAndSortWorks(rows, emptyList()).filter { cand ->
@@ -767,7 +864,11 @@ class SupabaseCatalogRepository {
         }
 
         val firstSeason = baseWork.seasons.firstOrNull() ?: 1
-        val hydratedWithLecteurs = hydrateSeasonLecteurs(baseWork, firstSeason, maxEpisodes = 30)
+        val hydratedWithLecteurs = if (hydrateLecteurs && baseWork.episodes.isNotEmpty()) {
+            hydrateSeasonLecteurs(baseWork, firstSeason, maxEpisodes = 12)
+        } else {
+            baseWork
+        }
         val hasEpisodes = hydratedWithLecteurs.episodes.isNotEmpty()
         val finalWork = hydratedWithLecteurs.copy(
             posterUrl = hydratedWithLecteurs.posterUrl.ifBlank { basePoster },
@@ -776,24 +877,24 @@ class SupabaseCatalogRepository {
             cachedEpisodesCount = hydratedWithLecteurs.episodes.size
         )
 
-        if (context != null && hasEpisodes) {
-            runCatching {
-                val db = AppDatabase.getDatabase(context)
-                db.cachedWorkDao().insertAll(listOf(finalWork.toCachedEntity()))
-                db.cachedEpisodeDao().deleteForWork(finalWork.id)
-                finalWork.episodes.map { it.toCachedEntity(finalWork.id) }
-                    .chunked(200)
-                    .forEach { chunk -> db.cachedEpisodeDao().insertEpisodes(chunk) }
-                db.cachedWorkDao().updateEpisodesCachedMeta(
-                    id = finalWork.id,
-                    totalEpisodes = finalWork.episodes.size,
-                    seasonsCount = finalWork.seasons.size.coerceAtLeast(1),
-                    episodesCached = true
-                )
-            }
+        if (context != null && hasEpisodes && persistCaches) {
+            saveSyncedEpisodesToCaches(context, finalWork)
         }
 
         finalWork
+    }
+
+    /**
+     * Charge la liste et le nombre d'épisodes d'une œuvre :
+     * - Lit d'abord Room ou Firebase Firestore `/anime_episodes_cache/{workId}` (0 octet Supabase).
+     * - Sinon interroge Supabase, puis persiste dans Room + Firebase (sans liens de lecteurs).
+     */
+    suspend fun hydrateWorkEpisodes(work: GroupedWork, context: Context? = null): GroupedWork = withContext(Dispatchers.IO) {
+        if (context != null) {
+            val cached = loadWorkEpisodesFromFastCache(work, context)
+            if (cached != null) return@withContext cached.first
+        }
+        fetchWorkEpisodesFromSupabaseAndSync(work, context, hydrateLecteurs = true)
     }
 
     /**
@@ -839,7 +940,8 @@ class SupabaseCatalogRepository {
      */
     suspend fun fetchLecteursForFilmIds(
         filmIds: List<String>,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        retryOnEmpty: Boolean = false
     ): List<LecteurRowDto> =
         withContext(Dispatchers.IO) {
             val cleanIds = filmIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -873,7 +975,7 @@ class SupabaseCatalogRepository {
             }
 
             var results = queryOnce()
-            if (results.isEmpty()) {
+            if (results.isEmpty() && retryOnEmpty) {
                 delay(1200)
                 results = queryOnce()
             }
@@ -892,7 +994,11 @@ class SupabaseCatalogRepository {
             if (episode.sourceFilmIds.isEmpty()) {
                 return@withContext episode.copy(lecteursLoaded = true)
             }
-            val rows = fetchLecteursForFilmIds(episode.sourceFilmIds, forceRefresh = forceRefresh)
+            val rows = fetchLecteursForFilmIds(
+                episode.sourceFilmIds,
+                forceRefresh = forceRefresh,
+                retryOnEmpty = true
+            )
             mergeLecteursIntoEpisode(episode, rows)
         }
 

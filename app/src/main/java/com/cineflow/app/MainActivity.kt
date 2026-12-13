@@ -77,8 +77,10 @@ import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.local.DownloadPreferences
 import com.cineflow.app.data.local.DownloadStatus
 import com.cineflow.app.data.local.DownloadedEpisodeEntity
+import com.cineflow.app.data.local.FavoriteWorkEntity
 import com.cineflow.app.data.local.PlaybackProgressEntity
 import com.cineflow.app.data.local.VisitorIdentityManager
+import com.cineflow.app.data.local.WatchHistoryEntity
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.GroupedWork
 import com.cineflow.app.data.model.LangueCode
@@ -88,6 +90,7 @@ import com.cineflow.app.data.FirebaseCommunityClient
 import com.cineflow.app.data.repository.AnimeRequest
 import com.cineflow.app.data.repository.CommunityRepository
 import com.cineflow.app.data.repository.DiscoverySpotlight
+import com.cineflow.app.data.repository.FirebaseCatalogCacheRepository
 import com.cineflow.app.data.repository.MonetizationConfig
 import com.cineflow.app.data.repository.MonetizationRepository
 import com.cineflow.app.data.repository.SocialPost
@@ -119,9 +122,11 @@ import com.cineflow.app.ui.screens.ServerSelectionScreen
 import com.cineflow.app.ui.screens.SocialScreen
 import com.cineflow.app.worker.CineFlowDownloadService
 import com.cineflow.app.worker.DownloadQueueManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -173,6 +178,38 @@ private fun showLocalReportResolvedNotification(context: Context, notif: Visitor
     }
 }
 
+private fun showLocalFavoriteUpdateNotification(
+    context: Context,
+    updatedCount: Int,
+    sampleTitles: List<String>
+) {
+    if (updatedCount <= 0) return
+    ensureReportNotificationChannel(context)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return
+    }
+    val summary = when {
+        sampleTitles.isEmpty() -> "$updatedCount animé(s) suivi(s) mis à jour"
+        sampleTitles.size == 1 -> "Nouvel épisode disponible pour ${sampleTitles.first()}"
+        else -> "${sampleTitles.take(2).joinToString(", ")}${if (updatedCount > 2) "…" else ""} mis à jour"
+    }
+    val builder = NotificationCompat.Builder(context, REPORT_CHANNEL_ID)
+        .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle("Animstream · Nouveaux épisodes")
+        .setContentText(summary)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
+        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        .setAutoCancel(true)
+
+    runCatching {
+        NotificationManagerCompat.from(context).notify(90421, builder.build())
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -195,11 +232,21 @@ private fun AnimstreamApp() {
     val downloadBurstState = rememberDownloadBurstState()
     val downloadDao = remember { AppDatabase.getDatabase(context).downloadDao() }
     val progressDao = remember { AppDatabase.getDatabase(context).playbackProgressDao() }
+    val watchHistoryDao = remember { AppDatabase.getDatabase(context).watchHistoryDao() }
+    val favoriteWorkDao = remember { AppDatabase.getDatabase(context).favoriteWorkDao() }
 
     val downloads by downloadDao.getAllDownloads().collectAsState(initial = emptyList())
     val playbackProgressList by progressDao.getAllProgress().collectAsState(initial = emptyList())
     val playbackProgressMap: Map<String, PlaybackProgressEntity> = remember(playbackProgressList) {
         playbackProgressList.associateBy { it.episodeKey }
+    }
+    val watchHistoryList by watchHistoryDao.observeRecentHistory().collectAsState(initial = emptyList())
+    val watchHistoryMap: Map<String, WatchHistoryEntity> = remember(watchHistoryList) {
+        watchHistoryList.associateBy { it.workId }
+    }
+    val favoriteWorksList by favoriteWorkDao.observeAll().collectAsState(initial = emptyList())
+    val favoriteWorkIds: Set<String> = remember(favoriteWorksList) {
+        favoriteWorksList.map { it.workId }.toSet()
     }
     val downloadedKeys = remember(downloads) {
         downloads.filter { it.status == DownloadStatus.COMPLETED.name }.map { it.id }.toSet()
@@ -233,6 +280,10 @@ private fun AnimstreamApp() {
     var activeTab by remember { mutableStateOf("catalog") }
     var sectionTab by remember { mutableStateOf("discover") }
     var selectedLetter by remember { mutableStateOf("Tous") }
+    var selectedSort by remember { mutableStateOf("az") }
+    var selectedPeriod by remember { mutableStateOf("all") }
+    var selectedLangFilter by remember { mutableStateOf("all") }
+    var selectedGenre by remember { mutableStateOf("Tous") }
 
     var catalog by remember { mutableStateOf<List<GroupedWork>>(emptyList()) }
     var spotlight by remember { mutableStateOf(DiscoverySpotlight(emptyList(), emptyList())) }
@@ -248,7 +299,41 @@ private fun AnimstreamApp() {
 
     var selectedWork by remember { mutableStateOf<GroupedWork?>(null) }
     var selectedEpisode by remember { mutableStateOf<GroupedEpisode?>(null) }
+    var isLoadingEpisodes by remember { mutableStateOf(false) }
+    var isLoadingSeasonQualities by remember { mutableStateOf(false) }
     var isLoadingLecteurs by remember { mutableStateOf(false) }
+    var detailOpenJob by remember { mutableStateOf<Job?>(null) }
+    var spotlightJob by remember { mutableStateOf<Job?>(null) }
+    val lastWorkBgCheckMs = remember { mutableMapOf<String, Long>() }
+
+    fun toggleFavorite(work: GroupedWork) {
+        val currentlyFav = work.id in favoriteWorkIds
+        triggerHaptic()
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                if (currentlyFav) {
+                    favoriteWorkDao.deleteByWorkId(work.id)
+                } else {
+                    favoriteWorkDao.upsert(
+                        FavoriteWorkEntity(
+                            workId = work.id,
+                            titreSerie = work.titreSerie,
+                            mediaType = work.type,
+                            posterUrl = work.posterUrl,
+                            releaseYear = work.releaseYear,
+                            seasonsCount = work.seasons.size.coerceAtLeast(1),
+                            addedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        }
+        Toast.makeText(
+            context,
+            if (currentlyFav) "Retiré de vos favoris" else "Ajouté aux favoris",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
 
     var isExtracting by remember { mutableStateOf(false) }
     var extractionJob by remember { mutableStateOf<Job?>(null) }
@@ -383,6 +468,25 @@ private fun AnimstreamApp() {
         currentOfflineItem = null
         currentPlayingWork = work
         currentPlayingEpisode = episode
+        val existingProgress = playbackProgressMap[episode.key]
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                watchHistoryDao.upsert(
+                    WatchHistoryEntity(
+                        workId = work.id,
+                        episodeKey = episode.key,
+                        titreSerie = work.titreSerie,
+                        posterUrl = work.posterUrl,
+                        episodeTitle = episode.episodeTitle,
+                        seasonNumber = episode.saison,
+                        episodeNumber = episode.episode,
+                        positionMs = existingProgress?.positionMs ?: 0L,
+                        durationMs = existingProgress?.durationMs ?: 0L,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
         val hasNext = work.episodes.indexOfFirst { it.key == episode.key }
             .let { idx -> idx >= 0 && idx + 1 < work.episodes.size }
 
@@ -458,14 +562,45 @@ private fun AnimstreamApp() {
         }
     }
 
-    fun loadSpotlight(worksList: List<GroupedWork>) {
+    fun loadSpotlight(worksList: List<GroupedWork>, forceRefresh: Boolean = false) {
         if (worksList.isEmpty()) return
-        scope.launch {
-            isLoadingSpotlight = true
-            runCatching {
-                repository.fetchDiscoverySpotlight(context, worksList)
-            }.onSuccess { result ->
-                spotlight = result
+        spotlightJob?.cancel()
+        spotlightJob = scope.launch {
+            if (!forceRefresh && spotlight.popular.isEmpty() && spotlight.newest.isEmpty()) {
+                val localSnap = FirebaseCatalogCacheRepository.loadLocalSpotlightSnapshot(context, worksList)
+                if (localSnap != null) {
+                    spotlight = localSnap.spotlight
+                }
+            }
+
+            val hasVisibleSpotlight = spotlight.popular.isNotEmpty() || spotlight.newest.isNotEmpty()
+            if (!hasVisibleSpotlight) {
+                isLoadingSpotlight = true
+            }
+
+            var shouldRefreshInBackground = forceRefresh
+            if (!forceRefresh) {
+                val fbSnap = FirebaseCatalogCacheRepository.fetchHomeSpotlightFromFirebase(context, worksList)
+                if (fbSnap != null) {
+                    spotlight = fbSnap.spotlight
+                    isLoadingSpotlight = false
+                    shouldRefreshInBackground = FirebaseCatalogCacheRepository.isSpotlightStale(fbSnap.updatedAtMs)
+                } else {
+                    shouldRefreshInBackground = true
+                }
+            }
+
+            if (shouldRefreshInBackground) {
+                runCatching {
+                    repository.fetchDiscoverySpotlight(context, worksList)
+                }.onSuccess { fresh ->
+                    spotlight = fresh
+                    FirebaseCatalogCacheRepository.saveHomeSpotlightToFirebase(
+                        context = context,
+                        spotlight = fresh,
+                        forceOverwrite = forceRefresh
+                    )
+                }
             }
             isLoadingSpotlight = false
         }
@@ -569,10 +704,22 @@ private fun AnimstreamApp() {
                         .putString("last_catalog_sync_iso", delta.latestTimestamp)
                         .apply()
                     if (delta.addedOrUpdatedCount > 0) {
+                        delta.updatedWorkIds.forEach { updatedId ->
+                            lastWorkBgCheckMs.remove(updatedId)
+                            repository.invalidateWorkMemoryCache(updatedId)
+                        }
+                        val favIds = runCatching {
+                            withContext(Dispatchers.IO) { favoriteWorkDao.getAllIds().toSet() }
+                        }.getOrDefault(emptySet())
+                        val matchedFavIds = delta.updatedWorkIds.intersect(favIds)
+                        if (matchedFavIds.isNotEmpty()) {
+                            val titles = matchedFavIds.mapNotNull { delta.updatedTitles[it] }
+                            showLocalFavoriteUpdateNotification(context, matchedFavIds.size, titles)
+                        }
                         val updatedRoom = repository.loadAllFromRoomAtoZ(context, "tout").distinctBy { it.id }
                         if (updatedRoom.isNotEmpty()) {
                             catalog = updatedRoom
-                            loadSpotlight(updatedRoom)
+                            loadSpotlight(updatedRoom, forceRefresh = true)
                         }
                     }
                     if (forceResync) {
@@ -655,23 +802,14 @@ private fun AnimstreamApp() {
     }
 
     fun openWorkDetail(work: GroupedWork) {
+        detailOpenJob?.cancel()
         selectedWork = work
-        scope.launch {
-            val hydrated = repository.hydrateWorkEpisodes(work, context)
-            catalog = catalog.map { item ->
-                if (item.id == hydrated.id) {
-                    hydrated.copy(
-                        episodes = emptyList(),
-                        episodesCached = hydrated.episodesCached,
-                        cachedEpisodesCount = hydrated.cachedEpisodesCount
-                    )
-                } else {
-                    item
-                }
-            }
-            if (selectedWork?.id == hydrated.id) {
-                selectedWork = hydrated
-                val withPoster = repository.fetchSingleWorkTmdbDetail(hydrated, context)
+        isLoadingEpisodes = work.episodes.isEmpty()
+        isLoadingSeasonQualities = false
+
+        detailOpenJob = scope.launch {
+            suspend fun enrichTmdbAndMerge(target: GroupedWork): GroupedWork {
+                val withPoster = repository.fetchSingleWorkTmdbDetail(target, context)
                 if (withPoster.posterUrl.isNotBlank() || withPoster.backdropUrl.isNotBlank() || (withPoster.tmdbId ?: 0) > 0) {
                     catalog = catalog.map { item ->
                         if (item.id == withPoster.id) {
@@ -696,9 +834,132 @@ private fun AnimstreamApp() {
                 if (mergedCatalog.size != catalog.size) {
                     catalog = mergedCatalog
                 }
-                if (selectedWork?.id == withPoster.id) {
+                return mergedSurvivor
+            }
+
+            val fastCached = repository.loadWorkEpisodesFromFastCache(work, context)
+            if (fastCached != null) {
+                val cachedWork = fastCached.first
+                catalog = catalog.map { item ->
+                    if (item.id == cachedWork.id) {
+                        cachedWork.copy(
+                            episodes = emptyList(),
+                            episodesCached = cachedWork.episodesCached,
+                            cachedEpisodesCount = cachedWork.cachedEpisodesCount
+                        )
+                    } else {
+                        item
+                    }
+                }
+                var displayedWork = cachedWork
+                if (selectedWork?.id == cachedWork.id) {
+                    selectedWork = cachedWork
+                }
+                isLoadingEpisodes = false
+
+                if (selectedWork?.id == cachedWork.id) {
+                    displayedWork = enrichTmdbAndMerge(cachedWork)
+                    if (selectedWork?.id == cachedWork.id || selectedWork?.id == displayedWork.id) {
+                        selectedWork = displayedWork
+                    }
+                }
+
+                // Mise à jour automatique en arrière-plan depuis Supabase (cooldown 15 min par animé)
+                val nowCheckMs = System.currentTimeMillis()
+                val lastCheckForWork = lastWorkBgCheckMs[displayedWork.id] ?: 0L
+                if (nowCheckMs - lastCheckForWork < 15L * 60L * 1000L) {
+                    return@launch
+                }
+                lastWorkBgCheckMs[displayedWork.id] = nowCheckMs
+
+                val freshSupabase = runCatching {
+                    repository.fetchWorkEpisodesFromSupabaseAndSync(
+                        work = displayedWork,
+                        context = context,
+                        hydrateLecteurs = false,
+                        persistCaches = false
+                    )
+                }.getOrNull()
+
+                if (freshSupabase != null &&
+                    freshSupabase.episodes.isNotEmpty() &&
+                    FirebaseCatalogCacheRepository.hasEpisodeCatalogChanged(displayedWork.episodes, freshSupabase.episodes) &&
+                    (selectedWork?.id == displayedWork.id || selectedWork?.id == freshSupabase.id)
+                ) {
+                    isLoadingEpisodes = true
+                    val prevByKey = displayedWork.episodes.associateBy { it.key }
+                    val mergedPreservingLecteurs = freshSupabase.copy(
+                        episodes = freshSupabase.episodes.map { ep ->
+                            val prevEp = prevByKey[ep.key]
+                            val mergedLangs = if (prevEp != null) {
+                                (prevEp.availableLanguages + ep.availableLanguages)
+                                    .distinct()
+                                    .sortedBy { it.priority }
+                            } else {
+                                ep.availableLanguages
+                            }
+                            if (prevEp != null && prevEp.lecteursLoaded) {
+                                ep.copy(
+                                    lecteurs = prevEp.lecteurs,
+                                    lecteursLoaded = true,
+                                    availableLanguages = mergedLangs
+                                )
+                            } else {
+                                ep.copy(availableLanguages = mergedLangs)
+                            }
+                        }
+                    )
+                    val firstSeason = mergedPreservingLecteurs.seasons.firstOrNull() ?: 1
+                    val hydratedUpdated = runCatching {
+                        repository.hydrateSeasonLecteurs(mergedPreservingLecteurs, firstSeason, maxEpisodes = 12)
+                    }.getOrDefault(mergedPreservingLecteurs)
+
+                    repository.saveSyncedEpisodesToCaches(context, hydratedUpdated)
+
+                    catalog = catalog.map { item ->
+                        if (item.id == hydratedUpdated.id) {
+                            hydratedUpdated.copy(
+                                episodes = emptyList(),
+                                episodesCached = hydratedUpdated.episodesCached,
+                                cachedEpisodesCount = hydratedUpdated.cachedEpisodesCount
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                    if (selectedWork?.id == displayedWork.id || selectedWork?.id == hydratedUpdated.id) {
+                        selectedWork = hydratedUpdated
+                    }
+                    isLoadingEpisodes = false
+                }
+                return@launch
+            }
+
+            // Aucun cache Room/Firebase encore disponible : chargement complet depuis Supabase + sauvegarde Room/Firebase
+            val fetched = runCatching {
+                repository.fetchWorkEpisodesFromSupabaseAndSync(work, context, hydrateLecteurs = true)
+            }.getOrDefault(work)
+
+            catalog = catalog.map { item ->
+                if (item.id == fetched.id) {
+                    fetched.copy(
+                        episodes = emptyList(),
+                        episodesCached = fetched.episodesCached,
+                        cachedEpisodesCount = fetched.cachedEpisodesCount
+                    )
+                } else {
+                    item
+                }
+            }
+            if (selectedWork?.id == fetched.id) {
+                selectedWork = fetched
+                isLoadingEpisodes = false
+                val mergedSurvivor = enrichTmdbAndMerge(fetched)
+                if (selectedWork?.id == fetched.id || selectedWork?.id == mergedSurvivor.id) {
                     selectedWork = mergedSurvivor
                 }
+            } else {
+                isLoadingEpisodes = false
             }
         }
     }
@@ -763,19 +1024,22 @@ private fun AnimstreamApp() {
             return@LaunchedEffect
         }
 
-        // 1. Recherche locale 0 octet (mémoire/Room + dictionnaire EN↔FR↔Romaji + alias mémorisés)
-        val memoryPool = if (catalog.isNotEmpty()) {
-            catalog
-        } else {
-            repository.loadAllFromRoomAtoZ(context, "tout")
+        // Anti-rebond + exécution hors thread UI pour garder une frappe instantanée et fluide
+        delay(160)
+        val (memoryPool, combinedLocal) = withContext(Dispatchers.Default) {
+            val pool = if (catalog.isNotEmpty()) {
+                catalog
+            } else {
+                repository.loadAllFromRoomAtoZ(context, "tout")
+            }
+            val localAliasMatches = repository.searchLocalWithAliases(context, pool, q)
+            val roomDirectMatches = if (localAliasMatches.isEmpty()) {
+                repository.searchRoom(context, q, "tout")
+            } else {
+                emptyList()
+            }
+            pool to (localAliasMatches + roomDirectMatches).distinctBy { it.id }
         }
-        val localAliasMatches = repository.searchLocalWithAliases(context, memoryPool, q)
-        val roomDirectMatches = if (localAliasMatches.isEmpty()) {
-            repository.searchRoom(context, q, "tout")
-        } else {
-            emptyList()
-        }
-        val combinedLocal = (localAliasMatches + roomDirectMatches).distinctBy { it.id }
         searchResults = combinedLocal
 
         if (combinedLocal.isNotEmpty()) {
@@ -824,7 +1088,12 @@ private fun AnimstreamApp() {
                 pendingWebContext = null
             }
             selectedEpisode != null -> selectedEpisode = null
-            selectedWork != null -> selectedWork = null
+            selectedWork != null -> {
+                detailOpenJob?.cancel()
+                isLoadingEpisodes = false
+                isLoadingSeasonQualities = false
+                selectedWork = null
+            }
             searchQuery.isNotBlank() -> searchQuery = ""
         }
     }
@@ -905,7 +1174,18 @@ private fun AnimstreamApp() {
                         work = activeWork,
                         downloadedEpisodeKeys = downloadedKeys,
                         downloadedLanguageMap = downloadedLanguageMap,
-                        onBack = { selectedWork = null },
+                        playbackProgressMap = playbackProgressMap,
+                        lastWatchedEpisodeKey = watchHistoryMap[activeWork.id]?.episodeKey,
+                        isFavorite = activeWork.id in favoriteWorkIds,
+                        isLoadingEpisodes = isLoadingEpisodes,
+                        isLoadingSeasonQualities = isLoadingSeasonQualities,
+                        onBack = {
+                            detailOpenJob?.cancel()
+                            isLoadingEpisodes = false
+                            isLoadingSeasonQualities = false
+                            selectedWork = null
+                        },
+                        onToggleFavorite = { toggleFavorite(activeWork) },
                         onSelectEpisode = { episode ->
                             selectedEpisode = episode
                             if (!episode.lecteursLoaded) {
@@ -914,15 +1194,23 @@ private fun AnimstreamApp() {
                         },
                         onSeasonSelected = { season ->
                             val targetWork = activeWork
+                            val needsHydration = targetWork.episodes.any { it.saison == season && !it.lecteursLoaded }
                             scope.launch {
-                                val updated = repository.hydrateSeasonLecteurs(targetWork, season)
-                                val current = selectedWork
-                                if (current != null && current.id == targetWork.id) {
-                                    val updatedByKey = updated.episodes.associateBy { it.key }
-                                    val mergedEpisodes = current.episodes.map { ep ->
-                                        updatedByKey[ep.key] ?: ep
+                                if (needsHydration) {
+                                    isLoadingSeasonQualities = true
+                                }
+                                try {
+                                    val updated = repository.hydrateSeasonLecteurs(targetWork, season, maxEpisodes = 12)
+                                    val current = selectedWork
+                                    if (current != null && current.id == targetWork.id) {
+                                        val updatedByKey = updated.episodes.associateBy { it.key }
+                                        val mergedEpisodes = current.episodes.map { ep ->
+                                            updatedByKey[ep.key] ?: ep
+                                        }
+                                        updateWorkInCatalog(current.copy(episodes = mergedEpisodes))
                                     }
-                                    updateWorkInCatalog(current.copy(episodes = mergedEpisodes))
+                                } finally {
+                                    isLoadingSeasonQualities = false
                                 }
                             }
                         },
@@ -1127,11 +1415,21 @@ private fun AnimstreamApp() {
                                         allWorks = catalog,
                                         searchResults = searchResults,
                                         spotlight = spotlight,
+                                        watchHistory = watchHistoryList,
+                                        favorites = favoriteWorksList,
                                         isLoadingSpotlight = isLoadingSpotlight,
                                         sectionTab = sectionTab,
                                         onSectionSelect = { sectionTab = it },
                                         selectedLetter = selectedLetter,
                                         onLetterSelect = { selectedLetter = it },
+                                        selectedSort = selectedSort,
+                                        onSortSelect = { selectedSort = it },
+                                        selectedPeriod = selectedPeriod,
+                                        onPeriodSelect = { selectedPeriod = it },
+                                        selectedLangFilter = selectedLangFilter,
+                                        onLangFilterSelect = { selectedLangFilter = it },
+                                        selectedGenre = selectedGenre,
+                                        onGenreSelect = { selectedGenre = it },
                                         isListView = isListView,
                                         onToggleListView = { isListView = !isListView },
                                         isLoading = isLoading,
@@ -1296,7 +1594,7 @@ private fun AnimstreamApp() {
 
             AnimatedVisibility(
                 visible = showIntro,
-                exit = fadeOut(animationSpec = tween(durationMillis = 360))
+                exit = fadeOut(animationSpec = tween(durationMillis = 180))
             ) {
                 AnimstreamIntroOverlay(onFinished = { showIntro = false })
             }
@@ -1358,7 +1656,7 @@ private fun AnimstreamLogoMark(size: Dp, modifier: Modifier = Modifier) {
 
 @Composable
 private fun AnimstreamIntroOverlay(onFinished: () -> Unit) {
-    val scale = remember { Animatable(0.84f) }
+    val scale = remember { Animatable(0.92f) }
     val alpha = remember { Animatable(0f) }
     val progress = remember { Animatable(0f) }
 
@@ -1366,18 +1664,18 @@ private fun AnimstreamIntroOverlay(onFinished: () -> Unit) {
         launch {
             scale.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
             )
         }
         launch {
             alpha.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 420)
+                animationSpec = tween(durationMillis = 180)
             )
         }
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 1220, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
         )
         onFinished()
     }
@@ -1459,11 +1757,21 @@ private fun CatalogHomeContent(
     allWorks: List<GroupedWork>,
     searchResults: List<GroupedWork>?,
     spotlight: DiscoverySpotlight,
+    watchHistory: List<WatchHistoryEntity> = emptyList(),
+    favorites: List<FavoriteWorkEntity> = emptyList(),
     isLoadingSpotlight: Boolean,
     sectionTab: String,
     onSectionSelect: (String) -> Unit,
     selectedLetter: String,
     onLetterSelect: (String) -> Unit,
+    selectedSort: String = "az",
+    onSortSelect: (String) -> Unit = {},
+    selectedPeriod: String = "all",
+    onPeriodSelect: (String) -> Unit = {},
+    selectedLangFilter: String = "all",
+    onLangFilterSelect: (String) -> Unit = {},
+    selectedGenre: String = "Tous",
+    onGenreSelect: (String) -> Unit = {},
     isListView: Boolean,
     onToggleListView: () -> Unit,
     isLoading: Boolean,
@@ -1480,18 +1788,68 @@ private fun CatalogHomeContent(
     onOpenDonate: () -> Unit = {}
 ) {
     val isSearchActive = searchQuery.isNotBlank()
-    val filteredAtoZ = remember(allWorks, selectedLetter) {
-        val distinct = allWorks.distinctBy { it.id }
-        if (selectedLetter == "Tous") {
-            distinct
-        } else if (selectedLetter == "#") {
-            distinct.filter { w ->
-                val ch = w.titreSerie.trim().firstOrNull()?.uppercaseChar()
-                ch == null || ch !in 'A'..'Z'
+    val worksById = remember(allWorks) { allWorks.associateBy { it.id } }
+    val availableGenres = remember(allWorks) {
+        allWorks.asSequence()
+            .flatMap { it.genres.asSequence() }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(10)
+            .map { it.key }
+    }
+    val filteredAtoZ by produceState(
+        initialValue = allWorks,
+        allWorks,
+        selectedLetter,
+        selectedSort,
+        selectedPeriod,
+        selectedLangFilter,
+        selectedGenre
+    ) {
+        value = withContext(Dispatchers.Default) {
+            var list = allWorks.distinctBy { it.id }
+            if (selectedLetter == "#") {
+                list = list.filter { w ->
+                    val ch = w.titreSerie.trim().firstOrNull()?.uppercaseChar()
+                    ch == null || ch !in 'A'..'Z'
+                }
+            } else if (selectedLetter != "Tous") {
+                list = list.filter { w ->
+                    w.titreSerie.trim().startsWith(selectedLetter, ignoreCase = true)
+                }
             }
-        } else {
-            distinct.filter { w ->
-                w.titreSerie.trim().startsWith(selectedLetter, ignoreCase = true)
+            list = when (selectedPeriod) {
+                "2024+" -> list.filter { it.releaseYear >= 2024 }
+                "2020_2023" -> list.filter { it.releaseYear in 2020..2023 }
+                "classic" -> list.filter { it.releaseYear in 1900..2019 }
+                else -> list
+            }
+            list = when (selectedLangFilter) {
+                "vf" -> list.filter { w ->
+                    w.titreSerie.contains("VF", ignoreCase = true) ||
+                        w.episodes.any { ep -> ep.availableLanguages.contains(LangueCode.VF) }
+                }
+                "vostfr" -> list.filter { w ->
+                    w.titreSerie.contains("VOSTFR", ignoreCase = true) ||
+                        w.episodes.any { ep -> ep.availableLanguages.contains(LangueCode.VOSTFR) } ||
+                        !w.titreSerie.contains(" VF", ignoreCase = true)
+                }
+                else -> list
+            }
+            if (selectedGenre != "Tous") {
+                list = list.filter { w ->
+                    w.genres.any { it.equals(selectedGenre, ignoreCase = true) }
+                }
+            }
+            when (selectedSort) {
+                "recent" -> list.sortedWith(compareByDescending<GroupedWork> { it.releaseYear }.thenBy { it.titreSerie.lowercase() })
+                "seasons" -> list.sortedWith(compareByDescending<GroupedWork> { it.seasons.size }.thenBy { it.titreSerie.lowercase() })
+                "rating" -> list.sortedWith(compareByDescending<GroupedWork> { it.rating }.thenBy { it.titreSerie.lowercase() })
+                else -> list.sortedBy { it.titreSerie.lowercase() }
             }
         }
     }
@@ -1575,7 +1933,7 @@ private fun CatalogHomeContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (isSearchActive || sectionTab == "catalog") {
+                    if (isSearchActive || sectionTab == "catalog" || sectionTab == "favorites") {
                         FilterChip(
                             selected = isListView,
                             onClick = onToggleListView,
@@ -1715,6 +2073,7 @@ private fun CatalogHomeContent(
                     "discover" to "Découvrir",
                     "popular" to "Populaires",
                     "newest" to "Nouveautés",
+                    "favorites" to if (favorites.isNotEmpty()) "Favoris (${favorites.size})" else "Favoris",
                     "catalog" to "Catalogue A–Z"
                 )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1828,6 +2187,8 @@ private fun CatalogHomeContent(
             sectionTab == "discover" -> {
                 DiscoverOverviewContent(
                     spotlight = spotlight,
+                    watchHistory = watchHistory,
+                    worksById = worksById,
                     isLoadingSpotlight = isLoadingSpotlight,
                     totalCatalogCount = allWorks.size,
                     onOpenPopular = { onSectionSelect("popular") },
@@ -1835,6 +2196,74 @@ private fun CatalogHomeContent(
                     onOpenCatalog = { onSectionSelect("catalog") },
                     onWorkClick = onWorkClick
                 )
+            }
+
+            sectionTab == "favorites" -> {
+                val favWorks = remember(favorites, worksById) {
+                    favorites.map { fav ->
+                        worksById[fav.workId] ?: GroupedWork(
+                            id = fav.workId,
+                            titreSerie = fav.titreSerie,
+                            type = fav.mediaType,
+                            posterUrl = fav.posterUrl,
+                            backdropUrl = fav.posterUrl,
+                            synopsis = "",
+                            releaseYear = fav.releaseYear,
+                            rating = 0.0,
+                            genres = emptyList(),
+                            duration = null,
+                            seasons = (1..fav.seasonsCount.coerceAtLeast(1)).toList(),
+                            episodes = emptyList()
+                        )
+                    }
+                }
+                if (favWorks.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = CineFlowIcons.FavoriteBorder,
+                                contentDescription = null,
+                                tint = CrimsonBright,
+                                modifier = Modifier.size(38.dp)
+                            )
+                            Text(
+                                text = "Aucun favori pour l’instant",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Appuyez sur le cœur dans la fiche d’un animé pour le retrouver ici et recevoir une alerte dès qu’un nouvel épisode sort.",
+                                color = TextMuted,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                } else if (isListView) {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    ) {
+                        items(favWorks, key = { it.id }) { work ->
+                            WorkCompactRow(work = work, onClick = { onWorkClick(work) })
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 148.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    ) {
+                        items(favWorks, key = { it.id }) { work ->
+                            WorkCatalogCard(work = work, onClick = { onWorkClick(work) })
+                        }
+                    }
+                }
             }
 
             sectionTab == "popular" || sectionTab == "newest" -> {
@@ -1874,6 +2303,112 @@ private fun CatalogHomeContent(
                 val alphabet = remember {
                     listOf("Tous", "#") + ('A'..'Z').map { it.toString() }
                 }
+                val sortOptions = remember {
+                    listOf("az" to "A–Z", "recent" to "Récents", "seasons" to "Saisons+", "rating" to "Note ★")
+                }
+                val periodOptions = remember {
+                    listOf("all" to "Toutes dates", "2024+" to "2024–2026", "2020_2023" to "2020–2023", "classic" to "<2020")
+                }
+                val langOptions = remember {
+                    listOf("all" to "VF & VOSTFR", "vf" to "VF", "vostfr" to "VOSTFR")
+                }
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(bottom = 6.dp)
+                ) {
+                    items(sortOptions) { (key, label) ->
+                        val active = selectedSort == key
+                        Surface(
+                            onClick = { onSortSelect(key) },
+                            color = if (active) Color(0x33E11D48) else ObsidianSurface,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.border(
+                                1.dp,
+                                if (active) CrimsonBright else ObsidianBorder,
+                                RoundedCornerShape(8.dp)
+                            )
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) Color.White else TextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                    items(periodOptions) { (key, label) ->
+                        val active = selectedPeriod == key
+                        if (key != "all" || selectedPeriod != "all") {
+                            Surface(
+                                onClick = { onPeriodSelect(if (active) "all" else key) },
+                                color = if (active) Color(0x3338BDF8) else ObsidianSurface,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.border(
+                                    1.dp,
+                                    if (active) Color(0xFF38BDF8) else ObsidianBorder,
+                                    RoundedCornerShape(8.dp)
+                                )
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (active) Color(0xFFBAE6FD) else TextMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                    items(langOptions) { (key, label) ->
+                        if (key != "all" || selectedLangFilter != "all") {
+                            val active = selectedLangFilter == key
+                            Surface(
+                                onClick = { onLangFilterSelect(if (active) "all" else key) },
+                                color = if (active) Color(0x33A855F7) else ObsidianSurface,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.border(
+                                    1.dp,
+                                    if (active) Color(0xFFA855F7) else ObsidianBorder,
+                                    RoundedCornerShape(8.dp)
+                                )
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (active) Color(0xFFE9D5FF) else TextMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (availableGenres.isNotEmpty()) {
+                        items(availableGenres) { genre ->
+                            val active = selectedGenre == genre
+                            Surface(
+                                onClick = { onGenreSelect(if (active) "Tous" else genre) },
+                                color = if (active) Color(0x3310B981) else ObsidianSurface,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.border(
+                                    1.dp,
+                                    if (active) Color(0xFF34D399) else ObsidianBorder,
+                                    RoundedCornerShape(8.dp)
+                                )
+                            ) {
+                                Text(
+                                    text = genre,
+                                    color = if (active) Color(0xFFA7F3D0) else TextMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(bottom = 10.dp)
@@ -1904,7 +2439,7 @@ private fun CatalogHomeContent(
                 if (filteredAtoZ.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
-                            text = "Aucun animé pour cette lettre.",
+                            text = "Aucun animé ne correspond à ces filtres.",
                             color = TextMuted,
                             fontSize = 14.sp
                         )
@@ -2012,6 +2547,8 @@ private fun FloatingDockItem(
 @Composable
 private fun DiscoverOverviewContent(
     spotlight: DiscoverySpotlight,
+    watchHistory: List<WatchHistoryEntity> = emptyList(),
+    worksById: Map<String, GroupedWork> = emptyMap(),
     isLoadingSpotlight: Boolean,
     totalCatalogCount: Int,
     onOpenPopular: () -> Unit,
@@ -2028,6 +2565,59 @@ private fun DiscoverOverviewContent(
         if (featured != null) {
             item {
                 FeaturedSpotlightHero(work = featured, onClick = { onWorkClick(featured) })
+            }
+        }
+
+        if (watchHistory.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .height(18.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color(0xFF38BDF8), CrimsonBright)
+                                    )
+                                )
+                        )
+                        Text(
+                            text = "Reprendre la lecture",
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(watchHistory, key = { it.workId }) { hist ->
+                            val targetWork = worksById[hist.workId] ?: GroupedWork(
+                                id = hist.workId,
+                                titreSerie = hist.titreSerie,
+                                type = "anime",
+                                posterUrl = hist.posterUrl,
+                                backdropUrl = hist.posterUrl,
+                                synopsis = "",
+                                releaseYear = 0,
+                                rating = 0.0,
+                                genres = emptyList(),
+                                duration = null,
+                                seasons = listOf(hist.seasonNumber.coerceAtLeast(1)),
+                                episodes = emptyList()
+                            )
+                            ContinueWatchingCard(
+                                entry = hist,
+                                fallbackPosterUrl = targetWork.posterUrl,
+                                onClick = { onWorkClick(targetWork) }
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -2714,3 +3304,150 @@ private fun WorkCatalogCard(
         }
     }
 }
+
+@Composable
+private fun ContinueWatchingCard(
+    entry: WatchHistoryEntity,
+    fallbackPosterUrl: String,
+    onClick: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val poster = entry.posterUrl.ifBlank { fallbackPosterUrl }
+    val aura = remember(entry.workId) { resolveAnimeAura(entry.workId, emptyList()) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val progressRatio = if (entry.durationMs > 0L) {
+        (entry.positionMs.toFloat() / entry.durationMs.toFloat()).coerceIn(0.03f, 1f)
+    } else 0f
+
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        color = ObsidianSurface,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .width(156.dp)
+            .tactilePressScale(interactionSource)
+            .border(
+                1.dp,
+                Brush.verticalGradient(
+                    colors = listOf(Color(0x6638BDF8), ObsidianBorder)
+                ),
+                RoundedCornerShape(16.dp)
+            )
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(92.dp)
+                    .background(aura.surfaceTint),
+                contentAlignment = Alignment.Center
+            ) {
+                if (poster.isNotBlank()) {
+                    AsyncImage(
+                        model = remember(poster) {
+                            ImageRequest.Builder(ctx)
+                                .data(poster)
+                                .size(320, 200)
+                                .crossfade(true)
+                                .build()
+                        },
+                        contentDescription = entry.titreSerie,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        text = entry.titreSerie.take(2).uppercase(),
+                        color = aura.primary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color(0xCC08090C))
+                            )
+                        )
+                )
+
+                Surface(
+                    color = Color(0xCC08090C),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .border(1.dp, Color(0x8838BDF8), CircleShape)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Reprendre",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    color = Color(0xDD08090C),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                ) {
+                    Text(
+                        text = "S${entry.seasonNumber.toString().padStart(2, '0')}E${entry.episodeNumber.toString().padStart(2, '0')}",
+                        color = Color(0xFF7DD3FC),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+
+                if (progressRatio > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(Color(0x55FFFFFF))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progressRatio)
+                                .fillMaxHeight()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(Color(0xFF38BDF8), CrimsonBright)
+                                    )
+                                )
+                        )
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                Text(
+                    text = entry.titreSerie,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (entry.episodeTitle.isNotBlank()) entry.episodeTitle else "Épisode ${entry.episodeNumber}",
+                    color = TextMuted,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+

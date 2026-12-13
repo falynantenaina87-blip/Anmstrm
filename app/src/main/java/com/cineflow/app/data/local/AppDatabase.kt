@@ -50,6 +50,31 @@ data class PlaybackProgressEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "watch_history")
+data class WatchHistoryEntity(
+    @PrimaryKey val workId: String,
+    val episodeKey: String,
+    val titreSerie: String,
+    val posterUrl: String = "",
+    val episodeTitle: String = "",
+    val seasonNumber: Int = 1,
+    val episodeNumber: Int = 1,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "favorite_works")
+data class FavoriteWorkEntity(
+    @PrimaryKey val workId: String,
+    val titreSerie: String,
+    val mediaType: String = "anime",
+    val posterUrl: String = "",
+    val releaseYear: Int = 0,
+    val seasonsCount: Int = 1,
+    val addedAt: Long = System.currentTimeMillis()
+)
+
 @Entity(
     tableName = "cached_works",
     indices = [
@@ -273,14 +298,54 @@ interface PlaybackProgressDao {
     suspend fun saveProgress(progress: PlaybackProgressEntity)
 }
 
+@Dao
+interface WatchHistoryDao {
+    @Query("SELECT * FROM watch_history ORDER BY updatedAt DESC LIMIT 20")
+    fun observeRecentHistory(): Flow<List<WatchHistoryEntity>>
+
+    @Query("SELECT * FROM watch_history WHERE workId = :workId LIMIT 1")
+    suspend fun getByWorkId(workId: String): WatchHistoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: WatchHistoryEntity)
+
+    @Query("UPDATE watch_history SET positionMs = :positionMs, durationMs = :durationMs, updatedAt = :updatedAt WHERE episodeKey = :episodeKey")
+    suspend fun updatePositionForEpisode(
+        episodeKey: String,
+        positionMs: Long,
+        durationMs: Long,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("DELETE FROM watch_history WHERE workId = :workId")
+    suspend fun deleteByWorkId(workId: String)
+}
+
+@Dao
+interface FavoriteWorkDao {
+    @Query("SELECT * FROM favorite_works ORDER BY addedAt DESC")
+    fun observeAll(): Flow<List<FavoriteWorkEntity>>
+
+    @Query("SELECT workId FROM favorite_works")
+    suspend fun getAllIds(): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: FavoriteWorkEntity)
+
+    @Query("DELETE FROM favorite_works WHERE workId = :workId")
+    suspend fun deleteByWorkId(workId: String)
+}
+
 @Database(
     entities = [
         DownloadedEpisodeEntity::class,
         PlaybackProgressEntity::class,
         CachedWorkEntity::class,
-        CachedEpisodeEntity::class
+        CachedEpisodeEntity::class,
+        WatchHistoryEntity::class,
+        FavoriteWorkEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -288,10 +353,40 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun playbackProgressDao(): PlaybackProgressDao
     abstract fun cachedWorkDao(): CachedWorkDao
     abstract fun cachedEpisodeDao(): CachedEpisodeDao
+    abstract fun watchHistoryDao(): WatchHistoryDao
+    abstract fun favoriteWorkDao(): FavoriteWorkDao
 
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        private val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `watch_history` (" +
+                        "`workId` TEXT NOT NULL PRIMARY KEY, " +
+                        "`episodeKey` TEXT NOT NULL, " +
+                        "`titreSerie` TEXT NOT NULL, " +
+                        "`posterUrl` TEXT NOT NULL DEFAULT '', " +
+                        "`episodeTitle` TEXT NOT NULL DEFAULT '', " +
+                        "`seasonNumber` INTEGER NOT NULL DEFAULT 1, " +
+                        "`episodeNumber` INTEGER NOT NULL DEFAULT 1, " +
+                        "`positionMs` INTEGER NOT NULL DEFAULT 0, " +
+                        "`durationMs` INTEGER NOT NULL DEFAULT 0, " +
+                        "`updatedAt` INTEGER NOT NULL DEFAULT 0)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `favorite_works` (" +
+                        "`workId` TEXT NOT NULL PRIMARY KEY, " +
+                        "`titreSerie` TEXT NOT NULL, " +
+                        "`mediaType` TEXT NOT NULL DEFAULT 'anime', " +
+                        "`posterUrl` TEXT NOT NULL DEFAULT '', " +
+                        "`releaseYear` INTEGER NOT NULL DEFAULT 0, " +
+                        "`seasonsCount` INTEGER NOT NULL DEFAULT 1, " +
+                        "`addedAt` INTEGER NOT NULL DEFAULT 0)"
+                )
+            }
+        }
 
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -299,7 +394,10 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "cineflow_local.db"
-                ).fallbackToDestructiveMigration().build()
+                )
+                    .addMigrations(MIGRATION_9_10)
+                    .fallbackToDestructiveMigration()
+                    .build()
                 INSTANCE = instance
                 instance
             }

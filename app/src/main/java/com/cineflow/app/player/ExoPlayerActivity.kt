@@ -171,9 +171,9 @@ class ExoPlayerActivity : ComponentActivity() {
             }.getOrDefault(emptyList())
 
             if (!startInWebMode && (effectiveOfflineUrl.isNotBlank() || offlineDownload != null)) {
-                val dao = runCatching {
-                    AppDatabase.getDatabase(applicationContext).playbackProgressDao()
-                }.getOrNull()
+                val appDb = runCatching { AppDatabase.getDatabase(applicationContext) }.getOrNull()
+                val dao = appDb?.playbackProgressDao()
+                val historyDao = appDb?.watchHistoryDao()
                 progressDao = dao
 
                 val selector = runCatching { DefaultTrackSelector(this) }.getOrNull()
@@ -206,14 +206,17 @@ class ExoPlayerActivity : ComponentActivity() {
                         repeatOnLifecycle(Lifecycle.State.STARTED) {
                             while (true) {
                                 if (activePlayer.isPlaying && activePlayer.duration > 0 && currentEpisodeKey.isNotBlank()) {
+                                    val pos = activePlayer.currentPosition
+                                    val dur = activePlayer.duration
                                     runCatching {
                                         dao.saveProgress(
                                             PlaybackProgressEntity(
                                                 episodeKey = currentEpisodeKey,
-                                                positionMs = activePlayer.currentPosition,
-                                                durationMs = activePlayer.duration
+                                                positionMs = pos,
+                                                durationMs = dur
                                             )
                                         )
+                                        historyDao?.updatePositionForEpisode(currentEpisodeKey, pos, dur)
                                     }
                                 }
                                 delay(5_000L)
@@ -313,6 +316,7 @@ class ExoPlayerActivity : ComponentActivity() {
         if (currentEpisodeKey.isNotBlank() && player.duration > 0) {
             val pos = player.currentPosition
             val dur = player.duration
+            val historyDao = runCatching { AppDatabase.getDatabase(applicationContext).watchHistoryDao() }.getOrNull()
             lifecycleScope.launch(Dispatchers.IO) {
                 runCatching {
                     dao.saveProgress(
@@ -322,6 +326,7 @@ class ExoPlayerActivity : ComponentActivity() {
                             durationMs = dur
                         )
                     )
+                    historyDao?.updatePositionForEpisode(currentEpisodeKey, pos, dur)
                 }
             }
         }
@@ -492,6 +497,22 @@ private fun NativePlayerOverlayScreen(
     var gestureHudSide by remember { mutableStateOf<PlayerGestureSide?>(null) }
     var gestureHudPercent by remember { mutableIntStateOf(0) }
     var gestureHudNonce by remember { mutableIntStateOf(0) }
+    var introSkippedManually by remember { mutableStateOf(false) }
+    var showSkipIntro by remember { mutableStateOf(false) }
+
+    LaunchedEffect(player, useWebMode, introSkippedManually) {
+        if (player == null || useWebMode || introSkippedManually) {
+            showSkipIntro = false
+            return@LaunchedEffect
+        }
+        while (true) {
+            val pos = player.currentPosition
+            val dur = player.duration
+            showSkipIntro = dur > 95_000L && pos in 0L..240_000L
+            if (pos > 240_000L) break
+            delay(1_000L)
+        }
+    }
 
     val speeds = listOf(0.5f, 1.0f, 1.25f, 1.5f, 2.0f)
     val qualities = listOf("Auto" to Int.MAX_VALUE, "1080p" to 1080, "720p" to 720, "480p" to 480)
@@ -777,6 +798,41 @@ private fun NativePlayerOverlayScreen(
                         trackColor = Color(0x33FFFFFF)
                     )
                 }
+            }
+        }
+
+        // Bouton Passer l'intro (+85s) pendant les 4 premières minutes de lecture native
+        AnimatedVisibility(
+            visible = !useWebMode && player != null && showSkipIntro && !introSkippedManually,
+            enter = fadeIn(animationSpec = tween(180)),
+            exit = fadeOut(animationSpec = tween(180)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .displayCutoutPadding()
+                .padding(end = 20.dp, bottom = 74.dp)
+        ) {
+            Button(
+                onClick = {
+                    val active = player ?: return@Button
+                    val target = (active.currentPosition + 85_000L).coerceAtMost((active.duration - 2_000L).coerceAtLeast(0L))
+                    active.seekTo(target)
+                    introSkippedManually = true
+                    showSkipIntro = false
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xD9E11D48)),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier.border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(12.dp))
+            ) {
+                Text(
+                    text = "Passer l'intro (+85s)",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(CineFlowIcons.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
             }
         }
 

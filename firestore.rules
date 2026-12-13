@@ -621,6 +621,126 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidSpotlightCardMap(item) {
+      return item is map &&
+        item.keys().hasAll([
+          'id',
+          'type',
+          'titreSerie',
+          'originalTitle',
+          'posterUrl',
+          'backdropUrl',
+          'rating',
+          'releaseYear',
+          'tmdbId',
+          'seasonsCount',
+          'totalEpisodes'
+        ]) &&
+        item.keys().hasOnly([
+          'id',
+          'type',
+          'titreSerie',
+          'originalTitle',
+          'posterUrl',
+          'backdropUrl',
+          'rating',
+          'releaseYear',
+          'tmdbId',
+          'seasonsCount',
+          'totalEpisodes'
+        ]) &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 160 &&
+        item.type in ['anime', 'serie', 'film'] &&
+        item.titreSerie is string && item.titreSerie.size() >= 1 && item.titreSerie.size() <= 180 &&
+        item.originalTitle is string && item.originalTitle.size() <= 180 &&
+        item.posterUrl is string && item.posterUrl.size() <= 500 &&
+        (item.posterUrl.size() == 0 || item.posterUrl.matches('^https://.*')) &&
+        item.backdropUrl is string && item.backdropUrl.size() <= 500 &&
+        (item.backdropUrl.size() == 0 || item.backdropUrl.matches('^https://.*')) &&
+        item.rating is number && item.rating >= 0 && item.rating <= 10 &&
+        item.releaseYear is int && item.releaseYear >= 0 && item.releaseYear <= 2100 &&
+        item.tmdbId is int && item.tmdbId >= 0 && item.tmdbId <= 100000000 &&
+        item.seasonsCount is int && item.seasonsCount >= 1 && item.seasonsCount <= 100 &&
+        item.totalEpisodes is int && item.totalEpisodes >= 0 && item.totalEpisodes <= 5000;
+    }
+
+    function isValidHomeSpotlightCache(data) {
+      return data.keys().hasAll([
+          'cacheId',
+          'popular',
+          'newest',
+          'updatedByVisitorId',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'cacheId',
+          'popular',
+          'newest',
+          'updatedByVisitorId',
+          'updatedAt'
+        ]) &&
+        data.cacheId == 'home_spotlight' &&
+        data.popular is list && data.popular.size() <= 20 &&
+        (data.popular.size() == 0 || isValidSpotlightCardMap(data.popular[0])) &&
+        data.newest is list && data.newest.size() <= 20 &&
+        (data.newest.size() == 0 || isValidSpotlightCardMap(data.newest[0])) &&
+        isValidVisitorId(data.updatedByVisitorId) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidEpisodeMetaMap(item) {
+      return item is map &&
+        item.keys().hasAll(['k', 's', 'e', 'ct', 't', 'ce', 'd', 'l', 'ids']) &&
+        item.keys().hasOnly(['k', 's', 'e', 'ct', 't', 'ce', 'd', 'l', 'ids']) &&
+        item.k is string && item.k.size() >= 1 && item.k.size() <= 200 &&
+        item.s is int && item.s >= 0 && item.s <= 500 &&
+        item.e is int && item.e >= 0 && item.e <= 5000 &&
+        item.ct is string && item.ct.size() <= 80 &&
+        item.t is string && item.t.size() >= 1 && item.t.size() <= 200 &&
+        item.ce is string && item.ce.size() <= 30 &&
+        item.d is string && item.d.size() <= 30 &&
+        item.l is list && item.l.size() <= 10 &&
+        (item.l.size() == 0 || (item.l[0] is string && item.l[0].size() <= 20)) &&
+        item.ids is list && item.ids.size() <= 20 &&
+        (item.ids.size() == 0 || (item.ids[0] is string && item.ids[0].size() <= 64));
+    }
+
+    function isValidAnimeEpisodesCache(data) {
+      return data.keys().hasAll([
+          'workId',
+          'canonicalWorkId',
+          'workTitle',
+          'mediaType',
+          'seasons',
+          'episodeCount',
+          'episodes',
+          'updatedByVisitorId',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'workId',
+          'canonicalWorkId',
+          'workTitle',
+          'mediaType',
+          'seasons',
+          'episodeCount',
+          'episodes',
+          'updatedByVisitorId',
+          'updatedAt'
+        ]) &&
+        isValidId(data.workId) &&
+        data.canonicalWorkId is string && data.canonicalWorkId.size() >= 1 && data.canonicalWorkId.size() <= 160 &&
+        data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
+        data.mediaType in ['anime', 'serie', 'film'] &&
+        data.seasons is list && data.seasons.size() >= 1 && data.seasons.size() <= 100 &&
+        data.seasons[0] is int &&
+        data.episodeCount is int && data.episodeCount >= 0 && data.episodeCount <= 5000 &&
+        data.episodes is list && data.episodes.size() <= 2500 &&
+        (data.episodes.size() == 0 || isValidEpisodeMetaMap(data.episodes[0])) &&
+        isValidVisitorId(data.updatedByVisitorId) &&
+        data.updatedAt == request.time;
+    }
+
     match /admins/{adminUid} {
       allow get: if isSignedIn() && request.auth.uid == adminUid;
       allow list, create, update, delete: if false;
@@ -893,6 +1013,35 @@ service cloud.firestore {
           (configId == 'app_update' && isValidAppUpdateConfig(incoming()))
         );
       allow delete: if isValidId(configId) && isAdmin();
+    }
+
+    match /catalog_cache/{cacheId} {
+      allow get: if isValidId(cacheId) && cacheId == 'home_spotlight';
+      allow list: if isAdmin();
+      allow create: if isValidId(cacheId) &&
+        cacheId == 'home_spotlight' &&
+        isAdmin() &&
+        isValidHomeSpotlightCache(incoming());
+      allow update: if isValidId(cacheId) &&
+        cacheId == 'home_spotlight' &&
+        isAdmin() &&
+        isValidHomeSpotlightCache(incoming());
+      allow delete: if isValidId(cacheId) && isAdmin();
+    }
+
+    match /anime_episodes_cache/{workId} {
+      allow get: if isValidId(workId);
+      allow list: if isAdmin();
+      allow create: if isValidId(workId) &&
+        isAdmin() &&
+        isValidAnimeEpisodesCache(incoming()) &&
+        incoming().workId == workId;
+      allow update: if isValidId(workId) &&
+        isAdmin() &&
+        isValidAnimeEpisodesCache(incoming()) &&
+        incoming().workId == workId &&
+        incoming().workId == existing().workId;
+      allow delete: if isValidId(workId) && isAdmin();
     }
   }
 }

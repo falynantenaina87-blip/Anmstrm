@@ -760,6 +760,113 @@
         "donateLinkUrl",
         "updatedAt"
       ]
+    },
+    "HomeSpotlightCache": {
+      "title": "HomeSpotlightCache",
+      "description": "Shared homepage snapshot of Popular and Newest anime cards (metadata only, no stream links), overwritten in place when refreshed in the background.",
+      "type": "object",
+      "properties": {
+        "cacheId": {
+          "type": "string",
+          "description": "Fixed cache document ID ('home_spotlight').",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "popular": {
+          "type": "array",
+          "description": "Bounded list of up to 20 compact popular anime spotlight cards."
+        },
+        "newest": {
+          "type": "array",
+          "description": "Bounded list of up to 20 compact newest anime spotlight cards."
+        },
+        "updatedByVisitorId": {
+          "type": "string",
+          "description": "Visitor identifier that refreshed this shared snapshot.",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the homepage snapshot was last updated."
+        }
+      },
+      "required": [
+        "cacheId",
+        "popular",
+        "newest",
+        "updatedByVisitorId",
+        "updatedAt"
+      ]
+    },
+    "AnimeEpisodesCache": {
+      "title": "AnimeEpisodesCache",
+      "description": "Shared episode list metadata cache (without stream/lecteur URLs) for fast initial display while Supabase checks for new episodes in the background.",
+      "type": "object",
+      "properties": {
+        "workId": {
+          "type": "string",
+          "description": "Sanitized anime work identifier matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "canonicalWorkId": {
+          "type": "string",
+          "description": "Original canonical GroupedWork identifier (e.g. anime::tokyo revengers).",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "workTitle": {
+          "type": "string",
+          "description": "Display title of the anime.",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["anime", "serie", "film"],
+          "description": "Normalized media type."
+        },
+        "seasons": {
+          "type": "array",
+          "description": "Available season numbers."
+        },
+        "episodeCount": {
+          "type": "integer",
+          "description": "Total number of cached episodes."
+        },
+        "episodes": {
+          "type": "array",
+          "description": "Compact list of episode metadata maps (season, episode, title, languages, sourceFilmIds — no stream URLs)."
+        },
+        "updatedByVisitorId": {
+          "type": "string",
+          "description": "Visitor identifier that refreshed this episode list.",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the cached episode list was last updated."
+        }
+      },
+      "required": [
+        "workId",
+        "canonicalWorkId",
+        "workTitle",
+        "mediaType",
+        "seasons",
+        "episodeCount",
+        "episodes",
+        "updatedByVisitorId",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -806,6 +913,14 @@
     "/app_config/{configId}": {
       "schema": { "$ref": "#/entities/MonetizationConfig" },
       "description": "Publicly readable, admin-managed application configuration documents such as voluntary donation settings."
+    },
+    "/catalog_cache/{cacheId}": {
+      "schema": { "$ref": "#/entities/HomeSpotlightCache" },
+      "description": "Shared homepage Popular & Newest spotlight cache, overwritten in place during background updates."
+    },
+    "/anime_episodes_cache/{workId}": {
+      "schema": { "$ref": "#/entities/AnimeEpisodesCache" },
+      "description": "Shared anime episode list metadata cache (no stream URLs) for fast loading with background updates."
     }
   }
 }
