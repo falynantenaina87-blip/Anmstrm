@@ -41,9 +41,20 @@ object OfflineVideoThumbnails {
         localFilePath: String
     ): File? {
         if (localFilePath.isNotBlank() && !localFilePath.startsWith("http", ignoreCase = true)) {
-            val clean = localFilePath.removePrefix("file://")
-            val f = File(clean)
-            if (f.exists() && f.length() > 0L) return f
+            val clean = localFilePath.removePrefix("file://").trim()
+            val confined = runCatching {
+                val f = File(clean).canonicalFile
+                val allowedRoots = listOfNotNull(
+                    runCatching { context.applicationContext.filesDir.canonicalPath }.getOrNull(),
+                    runCatching { context.applicationContext.cacheDir.canonicalPath }.getOrNull()
+                )
+                if (allowedRoots.any { f.path.startsWith(it + File.separator) } && f.exists() && f.length() > 0L) {
+                    f
+                } else {
+                    null
+                }
+            }.getOrNull()
+            if (confined != null) return confined
         }
         return DirectDownloader.getCompletedFileIfExists(context, episodeKey)
     }

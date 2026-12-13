@@ -392,6 +392,7 @@ fun SocialFeedVideoPlayer(
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                             exoPlayer.playWhenReady = false
+                            runCatching { exoPlayer.pause() }
                         } else if (event == Lifecycle.Event.ON_RESUME && shouldPlayNow) {
                             exoPlayer.playWhenReady = true
                         }
@@ -540,11 +541,56 @@ private fun InlineSocialWebVideo(
     shouldPlay: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
+    val lifecycleOwner = remember(context) { context.findActivity() as? LifecycleOwner }
+
+    DisposableEffect(lifecycleOwner, webViewRef.value) {
+        val wv = webViewRef.value
+        val owner = lifecycleOwner
+        if (wv == null || owner == null) return@DisposableEffect onDispose {}
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    runCatching {
+                        wv.onPause()
+                        wv.pauseTimers()
+                        wv.evaluateJavascript(
+                            "try { document.querySelectorAll('video, audio').forEach(function(v){ v.pause(); }); } catch(e){}",
+                            null
+                        )
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (shouldPlay) {
+                        runCatching {
+                            wv.resumeTimers()
+                            wv.onResume()
+                        }
+                    }
+                }
+                else -> {}
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(shouldPlay, webViewRef.value) {
         val wv = webViewRef.value ?: return@LaunchedEffect
-        if (shouldPlay) wv.onResume() else wv.onPause()
+        if (shouldPlay) {
+            wv.resumeTimers()
+            wv.onResume()
+        } else {
+            wv.onPause()
+            wv.pauseTimers()
+            wv.evaluateJavascript(
+                "try { document.querySelectorAll('video, audio').forEach(function(v){ v.pause(); }); } catch(e){}",
+                null
+            )
+        }
     }
 
     AndroidView(
@@ -560,13 +606,62 @@ private fun InlineSocialWebVideo(
                 settings.mediaPlaybackRequiresUserGesture = false
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
+                @Suppress("DEPRECATION")
+                settings.allowFileAccessFromFileURLs = false
+                @Suppress("DEPRECATION")
+                settings.allowUniversalAccessFromFileURLs = false
+                @Suppress("DEPRECATION")
+                settings.setGeolocationEnabled(false)
+                @Suppress("DEPRECATION")
+                settings.saveFormData = false
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    settings.safeBrowsingEnabled = true
+                }
                 settings.javaScriptCanOpenWindowsAutomatically = false
                 settings.setSupportMultipleWindows(false)
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 runCatching {
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 }
-                webChromeClient = WebChromeClient()
+                webChromeClient = object : WebChromeClient() {
+                    override fun onCreateWindow(
+                        view: WebView?,
+                        isDialog: Boolean,
+                        isUserGesture: Boolean,
+                        resultMsg: android.os.Message?
+                    ): Boolean = false
+
+                    override fun onJsAlert(
+                        view: WebView?,
+                        url: String?,
+                        message: String?,
+                        result: android.webkit.JsResult?
+                    ): Boolean {
+                        result?.cancel()
+                        return true
+                    }
+
+                    override fun onJsConfirm(
+                        view: WebView?,
+                        url: String?,
+                        message: String?,
+                        result: android.webkit.JsResult?
+                    ): Boolean {
+                        result?.cancel()
+                        return true
+                    }
+
+                    override fun onJsPrompt(
+                        view: WebView?,
+                        url: String?,
+                        message: String?,
+                        defaultValue: String?,
+                        result: android.webkit.JsPromptResult?
+                    ): Boolean {
+                        result?.cancel()
+                        return true
+                    }
+                }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
@@ -576,8 +671,10 @@ private fun InlineSocialWebVideo(
                         return !url.startsWith("https://")
                     }
                 }
-                tag = embedUrl
-                loadUrl(embedUrl)
+                if (embedUrl.startsWith("https://")) {
+                    tag = embedUrl
+                    loadUrl(embedUrl)
+                }
                 webViewRef.value = this
             }
         },
@@ -589,8 +686,11 @@ private fun InlineSocialWebVideo(
         },
         onRelease = { wv ->
             runCatching {
-                wv.loadUrl("about:blank")
                 wv.stopLoading()
+                wv.loadUrl("about:blank")
+                wv.webChromeClient = null
+                wv.webViewClient = WebViewClient()
+                wv.removeAllViews()
                 wv.destroy()
             }
         },

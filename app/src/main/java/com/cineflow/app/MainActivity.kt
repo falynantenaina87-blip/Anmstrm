@@ -101,8 +101,11 @@ import com.cineflow.app.extractor.WebViewStreamExtractor
 import com.cineflow.app.player.ExoPlayerActivity
 import androidx.compose.foundation.BorderStroke
 import com.cineflow.app.BuildConfig
+import com.cineflow.app.data.repository.AboutContactConfig
+import com.cineflow.app.data.repository.AboutContactRepository
 import com.cineflow.app.data.repository.AppUpdateConfig
 import com.cineflow.app.data.repository.AppUpdateRepository
+import com.cineflow.app.ui.components.AboutContactDialog
 import com.cineflow.app.ui.components.AdminAccessDialog
 import com.cineflow.app.ui.components.AppUpdateDialog
 import com.cineflow.app.ui.components.DownloadBurstStyle
@@ -363,6 +366,8 @@ private fun AnimstreamApp() {
     var showSupportDialog by remember { mutableStateOf(false) }
     var appUpdateConfig by remember { mutableStateOf(AppUpdateConfig()) }
     var showAppUpdateDialog by remember { mutableStateOf(false) }
+    var aboutContactConfig by remember { mutableStateOf(AboutContactConfig()) }
+    var showAboutDialog by remember { mutableStateOf(false) }
 
     var currentPlayingWork by remember { mutableStateOf<GroupedWork?>(null) }
     var currentPlayingEpisode by remember { mutableStateOf<GroupedEpisode?>(null) }
@@ -972,6 +977,9 @@ private fun AnimstreamApp() {
             monetizationConfig = MonetizationRepository.fetchConfig(context)
         }
         launch {
+            aboutContactConfig = AboutContactRepository.fetchConfig(context)
+        }
+        launch {
             val cfg = AppUpdateRepository.fetchUpdateConfig(context)
             appUpdateConfig = cfg
             if (cfg.isObsolete(BuildConfig.VERSION_CODE) || cfg.isUpdateAvailable(BuildConfig.VERSION_CODE)) {
@@ -1124,6 +1132,7 @@ private fun AnimstreamApp() {
                             loadSocial(silent = true)
                             scope.launch {
                                 monetizationConfig = MonetizationRepository.fetchConfig(context)
+                                aboutContactConfig = AboutContactRepository.fetchConfig(context)
                             }
                         }
                     )
@@ -1443,7 +1452,8 @@ private fun AnimstreamApp() {
                                         unreadNotificationsCount = visitorNotifications.count { !it.read },
                                         onOpenNotifications = { showNotificationsDialog = true },
                                         showDonateButton = monetizationConfig.hasDonateInfo,
-                                        onOpenDonate = { showSupportDialog = true }
+                                        onOpenDonate = { showSupportDialog = true },
+                                        onOpenAbout = { showAboutDialog = true }
                                     )
                                 }
                             }
@@ -1587,6 +1597,13 @@ private fun AnimstreamApp() {
                     currentVersionCode = BuildConfig.VERSION_CODE,
                     currentVersionName = BuildConfig.VERSION_NAME,
                     onDismiss = { showAppUpdateDialog = false }
+                )
+            }
+
+            if (showAboutDialog) {
+                AboutContactDialog(
+                    config = aboutContactConfig,
+                    onDismiss = { showAboutDialog = false }
                 )
             }
 
@@ -1785,7 +1802,8 @@ private fun CatalogHomeContent(
     unreadNotificationsCount: Int = 0,
     onOpenNotifications: () -> Unit = {},
     showDonateButton: Boolean = false,
-    onOpenDonate: () -> Unit = {}
+    onOpenDonate: () -> Unit = {},
+    onOpenAbout: () -> Unit = {}
 ) {
     val isSearchActive = searchQuery.isNotBlank()
     val worksById = remember(allWorks) { allWorks.associateBy { it.id } }
@@ -2006,6 +2024,26 @@ private fun CatalogHomeContent(
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
+                        }
+                    }
+                    Surface(
+                        onClick = onOpenAbout,
+                        color = ObsidianSurface,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .border(1.dp, ObsidianBorder, CircleShape)
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = CineFlowIcons.Info,
+                                contentDescription = "À propos et contact",
+                                tint = TextMuted,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
                     }
                     Surface(

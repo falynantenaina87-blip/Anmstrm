@@ -1172,8 +1172,13 @@ class WebViewStreamExtractor(private val context: Context) {
                 val mainHandler = Handler(Looper.getMainLooper())
                 val iframeUrl = normalizeUrl(lecteur.urlIframe)
                 val iframeUri = runCatching { Uri.parse(iframeUrl) }.getOrNull()
+                val iframeScheme = iframeUri?.scheme?.lowercase().orEmpty()
+                if (iframeScheme != "http" && iframeScheme != "https") {
+                    if (continuation.isActive) continuation.resume(null)
+                    return@suspendCancellableCoroutine
+                }
                 val originHost = iframeUri?.host.orEmpty()
-                val baseOrigin = if (originHost.isNotBlank()) "${iframeUri?.scheme ?: "https"}://$originHost" else ""
+                val baseOrigin = if (originHost.isNotBlank()) "$iframeScheme://$originHost" else ""
 
                 val webView = runCatching {
                     WebView(context.applicationContext).apply {
@@ -1190,6 +1195,13 @@ class WebViewStreamExtractor(private val context: Context) {
                             allowFileAccessFromFileURLs = false
                             @Suppress("DEPRECATION")
                             allowUniversalAccessFromFileURLs = false
+                            @Suppress("DEPRECATION")
+                            setGeolocationEnabled(false)
+                            @Suppress("DEPRECATION")
+                            saveFormData = false
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                safeBrowsingEnabled = true
+                            }
                             mediaPlaybackRequiresUserGesture = false
                             loadsImagesAutomatically = false
                             blockNetworkImage = true

@@ -40,8 +40,8 @@ private fun copyTextToClipboard(context: Context, label: String, value: String) 
 }
 
 private fun openHttpsExternally(context: Context, url: String) {
-    val clean = url.trim()
-    if (!clean.startsWith("https://")) return
+    val clean = url.replace("\r", "").replace("\n", "").trim()
+    if (!SocialVideoUrlHelper.isSafeExternalHttpsUrl(clean)) return
     runCatching {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(clean)))
     }

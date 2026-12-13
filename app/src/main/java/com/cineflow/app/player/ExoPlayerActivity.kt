@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -44,6 +45,9 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -57,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +69,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.MediaItem
@@ -105,6 +112,7 @@ class ExoPlayerActivity : ComponentActivity() {
     private var trackSelector: DefaultTrackSelector? = null
     private var progressDao: PlaybackProgressDao? = null
     private var currentEpisodeKey: String = ""
+    private var activeWebPlayerView: WebView? = null
     private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -143,9 +151,7 @@ class ExoPlayerActivity : ComponentActivity() {
             hasNextEpisode = intent?.getBooleanExtra("EXTRA_HAS_NEXT", false) ?: false
             isOffline = intent?.getBooleanExtra("EXTRA_IS_OFFLINE", false) ?: false
 
-            val hasLocalDiskFile = isOffline && videoUrl.isNotBlank() &&
-                !videoUrl.startsWith("http", ignoreCase = true) &&
-                File(videoUrl.removePrefix("file://")).let { it.exists() && it.length() > 0L }
+            val hasLocalDiskFile = isOffline && isAllowedLocalOfflineFile(this, videoUrl)
 
             val offlineDownload = if (isOffline && !hasLocalDiskFile && currentEpisodeKey.isNotBlank()) {
                 runCatching { CineFlowDownloadService.getExistingDownload(this, currentEpisodeKey) }.getOrNull()
@@ -292,7 +298,8 @@ class ExoPlayerActivity : ComponentActivity() {
                         onNextEpisode = {
                             setResult(RESULT_OK)
                             finish()
-                        }
+                        },
+                        onWebViewBound = { wv -> activeWebPlayerView = wv }
                     )
                 }
             }
@@ -307,10 +314,42 @@ class ExoPlayerActivity : ComponentActivity() {
         super.onResume()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         runCatching { enableImmersiveFullscreen() }
+        runCatching {
+            activeWebPlayerView?.resumeTimers()
+            activeWebPlayerView?.onResume()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        runCatching {
+            exoPlayer?.playWhenReady = false
+            exoPlayer?.pause()
+        }
+        runCatching {
+            activeWebPlayerView?.onPause()
+            activeWebPlayerView?.pauseTimers()
+            activeWebPlayerView?.evaluateJavascript(
+                "try { document.querySelectorAll('video, audio').forEach(function(v){ v.pause(); }); } catch(e){}",
+                null
+            )
+        }
     }
 
     override fun onStop() {
         super.onStop()
+        runCatching {
+            exoPlayer?.playWhenReady = false
+            exoPlayer?.pause()
+        }
+        runCatching {
+            activeWebPlayerView?.onPause()
+            activeWebPlayerView?.pauseTimers()
+            activeWebPlayerView?.evaluateJavascript(
+                "try { document.querySelectorAll('video, audio').forEach(function(v){ v.pause(); }); } catch(e){}",
+                null
+            )
+        }
         val player = exoPlayer ?: return
         val dao = progressDao ?: return
         if (currentEpisodeKey.isNotBlank() && player.duration > 0) {
@@ -358,9 +397,7 @@ class ExoPlayerActivity : ComponentActivity() {
 
         val upstreamFactory = DefaultDataSource.Factory(this, httpFactory)
 
-        val isLocalDiskFile = isOffline && url.isNotBlank() &&
-            !url.startsWith("http", ignoreCase = true) &&
-            File(url.removePrefix("file://")).let { it.exists() && it.length() > 0L }
+        val isLocalDiskFile = isOffline && isAllowedLocalOfflineFile(this, url)
 
         val dataSourceFactory = if (isOffline && !isLocalDiskFile) {
             val resilientUpstream = DefaultDataSource.Factory(
@@ -399,9 +436,9 @@ class ExoPlayerActivity : ComponentActivity() {
                 baseItem
             }
         } else {
-            val resolvedUri = if (isOffline && url.isNotBlank() && !url.startsWith("http", ignoreCase = true) && !url.startsWith("file://", ignoreCase = true)) {
-                val localFile = File(url)
-                if (localFile.exists()) Uri.fromFile(localFile) else Uri.parse(url)
+            val resolvedUri = if (isOffline && isAllowedLocalOfflineFile(this, url)) {
+                val localFile = File(url.removePrefix("file://")).canonicalFile
+                Uri.fromFile(localFile)
             } else {
                 Uri.parse(url)
             }
@@ -442,11 +479,38 @@ class ExoPlayerActivity : ComponentActivity() {
         }
     }
 
+    private fun isAllowedLocalOfflineFile(context: Context, rawPath: String): Boolean {
+        val cleaned = rawPath.trim()
+        if (cleaned.isBlank() || cleaned.startsWith("http", ignoreCase = true)) return false
+        val filePath = cleaned.removePrefix("file://")
+        return runCatching {
+            val candidate = File(filePath).canonicalFile
+            if (!candidate.exists() || candidate.length() <= 0L) return@runCatching false
+            val allowedRoots = listOfNotNull(
+                runCatching { context.filesDir.canonicalPath }.getOrNull(),
+                runCatching { context.cacheDir.canonicalPath }.getOrNull(),
+                runCatching { context.getExternalFilesDir(null)?.canonicalPath }.getOrNull()
+            )
+            allowedRoots.any { root ->
+                candidate.path.startsWith(root + File.separator)
+            }
+        }.getOrDefault(false)
+    }
+
     override fun onDestroy() {
         runCatching { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
         super.onDestroy()
-        runCatching { exoPlayer?.release() }
+        runCatching {
+            exoPlayer?.stop()
+            exoPlayer?.release()
+        }
         exoPlayer = null
+        runCatching {
+            activeWebPlayerView?.stopLoading()
+            activeWebPlayerView?.loadUrl("about:blank")
+            activeWebPlayerView?.destroy()
+        }
+        activeWebPlayerView = null
     }
 }
 
@@ -466,7 +530,8 @@ private fun NativePlayerOverlayScreen(
     readInitialContrast: () -> Float,
     onSetLandscape: (Boolean) -> Unit,
     onBack: () -> Unit,
-    onNextEpisode: () -> Unit
+    onNextEpisode: () -> Unit,
+    onWebViewBound: (WebView?) -> Unit = {}
 ) {
     val configuration = LocalConfiguration.current
     var isLandscape by remember {
@@ -493,12 +558,48 @@ private fun NativePlayerOverlayScreen(
     var webControlsTimerNonce by remember { mutableIntStateOf(0) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
+    // Verrouillage tactile de l'écran et lecture rapide ×2 par appui maintenu
+    var isLocked by remember { mutableStateOf(false) }
+    var showUnlockOverlay by remember { mutableStateOf(false) }
+    var lockHintNonce by remember { mutableIntStateOf(0) }
+    var isHolding2x by remember { mutableStateOf(false) }
+    val latestIsLocked = rememberUpdatedState(isLocked)
+    val latestPlaybackSpeed = rememberUpdatedState(playbackSpeed)
+    val latestControlsVisible = rememberUpdatedState(controlsVisible)
+
     // HUD gestuel Volume (droite) / Contraste-Luminosité (gauche)
     var gestureHudSide by remember { mutableStateOf<PlayerGestureSide?>(null) }
     var gestureHudPercent by remember { mutableIntStateOf(0) }
     var gestureHudNonce by remember { mutableIntStateOf(0) }
     var introSkippedManually by remember { mutableStateOf(false) }
     var showSkipIntro by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = isLocked) {
+        showUnlockOverlay = true
+        lockHintNonce++
+    }
+
+    LaunchedEffect(isLocked, showUnlockOverlay, lockHintNonce) {
+        if (isLocked && showUnlockOverlay) {
+            delay(2_600L)
+            showUnlockOverlay = false
+        } else if (!isLocked) {
+            showUnlockOverlay = false
+        }
+    }
+
+    LaunchedEffect(isLocked) {
+        if (isLocked) {
+            showQualityMenu = false
+            showServerMenu = false
+            controlsVisible = false
+            playerViewRef?.hideController()
+            if (isHolding2x && player != null) {
+                isHolding2x = false
+                runCatching { player.setPlaybackSpeed(playbackSpeed) }
+            }
+        }
+    }
 
     LaunchedEffect(player, useWebMode, introSkippedManually) {
         if (player == null || useWebMode || introSkippedManually) {
@@ -592,6 +693,7 @@ private fun NativePlayerOverlayScreen(
                 onLoadingChanged = { isWebLoading = it },
                 onFullscreenChanged = { isVideoFullscreen = it },
                 onReloadRequested = { reloadNonce++ },
+                onWebViewBound = onWebViewBound,
                 modifier = Modifier.fillMaxSize()
             )
             if (isWebLoading && !isVideoFullscreen) {
@@ -642,6 +744,8 @@ private fun NativePlayerOverlayScreen(
                     val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                     val maxVolume = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
                     val touchSlop = maxOf(ViewConfiguration.get(ctx).scaledTouchSlop, 22)
+                    val density = ctx.resources.displayMetrics.density
+                    val holdHandler = Handler(Looper.getMainLooper())
 
                     var downX = 0f
                     var downY = 0f
@@ -649,11 +753,15 @@ private fun NativePlayerOverlayScreen(
                     var dragSide: PlayerGestureSide? = null
                     var startContrast = 0.5f
                     var startVolRatio = 0.5f
+                    var inDeadZone = false
+                    var holdActivated = false
+                    var speedBeforeHold = 1.0f
+                    var pendingHoldRunnable: Runnable? = null
 
                     PlayerView(ctx).apply {
                         playerViewRef = this
                         this.player = player
-                        useController = true
+                        useController = !latestIsLocked.value
                         keepScreenOn = true
                         controllerShowTimeoutMs = 3_000
                         controllerHideOnTouch = true
@@ -664,9 +772,38 @@ private fun NativePlayerOverlayScreen(
                             }
                         )
 
+                        addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                            override fun onViewAttachedToWindow(v: View) = Unit
+                            override fun onViewDetachedFromWindow(v: View) {
+                                pendingHoldRunnable?.let { holdHandler.removeCallbacks(it) }
+                                pendingHoldRunnable = null
+                                if (holdActivated) {
+                                    holdActivated = false
+                                    isHolding2x = false
+                                    runCatching { player.setPlaybackSpeed(speedBeforeHold) }
+                                }
+                            }
+                        })
+
                         setOnTouchListener { v, event ->
+                            if (latestIsLocked.value) {
+                                pendingHoldRunnable?.let { holdHandler.removeCallbacks(it) }
+                                pendingHoldRunnable = null
+                                isDragging = false
+                                dragSide = null
+                                if (holdActivated) {
+                                    holdActivated = false
+                                    isHolding2x = false
+                                    runCatching { player.setPlaybackSpeed(speedBeforeHold) }
+                                }
+                                return@setOnTouchListener true
+                            }
+
                             val w = v.width.toFloat().coerceAtLeast(1f)
                             val h = v.height.toFloat().coerceAtLeast(1f)
+                            // Zones mortes haut et bas : protègent contre les gestes système (notifications, barre de navigation)
+                            val topDeadPx = maxOf(h * 0.18f, 56f * density).coerceAtMost(h * 0.28f)
+                            val bottomDeadPx = maxOf(h * 0.18f, 56f * density).coerceAtMost(h * 0.28f)
 
                             when (event.actionMasked) {
                                 MotionEvent.ACTION_DOWN -> {
@@ -674,13 +811,48 @@ private fun NativePlayerOverlayScreen(
                                     downY = event.y
                                     isDragging = false
                                     dragSide = null
-                                    false
+                                    holdActivated = false
+                                    pendingHoldRunnable?.let { holdHandler.removeCallbacks(it) }
+                                    pendingHoldRunnable = null
+
+                                    inDeadZone = downY < topDeadPx || downY > (h - bottomDeadPx)
+                                    if (inDeadZone) {
+                                        // En bas, si les contrôles sont visibles, laisser les clics sur la barre de progression
+                                        if (latestControlsVisible.value && downY > (h - bottomDeadPx)) {
+                                            false
+                                        } else {
+                                            true
+                                        }
+                                    } else {
+                                        speedBeforeHold = latestPlaybackSpeed.value
+                                        val runnable = Runnable {
+                                            if (!isDragging && !latestIsLocked.value && !inDeadZone) {
+                                                holdActivated = true
+                                                isHolding2x = true
+                                                runCatching { player.setPlaybackSpeed(2.0f) }
+                                                runCatching { v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+                                            }
+                                        }
+                                        pendingHoldRunnable = runnable
+                                        holdHandler.postDelayed(runnable, 320L)
+                                        false
+                                    }
                                 }
 
                                 MotionEvent.ACTION_MOVE -> {
+                                    if (inDeadZone) {
+                                        return@setOnTouchListener !(latestControlsVisible.value && downY > (h - bottomDeadPx))
+                                    }
+                                    if (holdActivated) {
+                                        return@setOnTouchListener true
+                                    }
                                     val dx = event.x - downX
                                     val dy = event.y - downY
-                                    val inGestureVerticalZone = downY > h * 0.12f && downY < h * 0.80f
+                                    if (abs(dx) > touchSlop * 0.8f || abs(dy) > touchSlop * 0.8f) {
+                                        pendingHoldRunnable?.let { holdHandler.removeCallbacks(it) }
+                                        pendingHoldRunnable = null
+                                    }
+                                    val inGestureVerticalZone = downY >= topDeadPx && downY <= (h - bottomDeadPx)
 
                                     if (!isDragging && inGestureVerticalZone && abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.15f) {
                                         isDragging = true
@@ -720,10 +892,20 @@ private fun NativePlayerOverlayScreen(
                                 }
 
                                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                    val consumed = isDragging
+                                    pendingHoldRunnable?.let { holdHandler.removeCallbacks(it) }
+                                    pendingHoldRunnable = null
+                                    val wasHolding = holdActivated
+                                    if (wasHolding) {
+                                        holdActivated = false
+                                        isHolding2x = false
+                                        runCatching { player.setPlaybackSpeed(speedBeforeHold) }
+                                    }
+                                    val wasDeadConsumed = inDeadZone && !(latestControlsVisible.value && downY > (h - bottomDeadPx))
+                                    val consumed = isDragging || wasHolding || wasDeadConsumed
                                     isDragging = false
                                     dragSide = null
-                                    if (consumed) {
+                                    inDeadZone = false
+                                    if (consumed && !wasHolding && !wasDeadConsumed) {
                                         gestureHudNonce++
                                     }
                                     consumed
@@ -732,6 +914,12 @@ private fun NativePlayerOverlayScreen(
                                 else -> false
                             }
                         }
+                    }
+                },
+                update = { pv ->
+                    pv.useController = !isLocked
+                    if (isLocked) {
+                        pv.hideController()
                     }
                 }
             )
@@ -801,9 +989,46 @@ private fun NativePlayerOverlayScreen(
             }
         }
 
+        // Indicateur de lecture rapide ×2 pendant l'appui maintenu
+        AnimatedVisibility(
+            visible = isHolding2x && !isLocked,
+            enter = fadeIn(animationSpec = tween(120)),
+            exit = fadeOut(animationSpec = tween(120)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .displayCutoutPadding()
+                .padding(top = 14.dp)
+        ) {
+            Surface(
+                color = Color(0xD90D0F16),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.border(1.dp, Color(0x88E11D48), RoundedCornerShape(20.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = CineFlowIcons.Speed,
+                        contentDescription = null,
+                        tint = Color(0xFFF43F5E),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Lecture ×2",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+        }
+
         // Bouton Passer l'intro (+85s) pendant les 4 premières minutes de lecture native
         AnimatedVisibility(
-            visible = !useWebMode && player != null && showSkipIntro && !introSkippedManually,
+            visible = !isLocked && !useWebMode && player != null && showSkipIntro && !introSkippedManually,
             enter = fadeIn(animationSpec = tween(180)),
             exit = fadeOut(animationSpec = tween(180)),
             modifier = Modifier
@@ -837,7 +1062,7 @@ private fun NativePlayerOverlayScreen(
         }
 
         // Bouton discret de réouverture de la barre supérieure en mode WebView lorsqu'elle est masquée
-        if (!isVideoFullscreen && useWebMode && !controlsVisible) {
+        if (!isLocked && !isVideoFullscreen && useWebMode && !controlsVisible) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = Color(0x88000000),
@@ -862,7 +1087,7 @@ private fun NativePlayerOverlayScreen(
         }
 
         AnimatedVisibility(
-            visible = !isVideoFullscreen && (controlsVisible || showQualityMenu || showServerMenu),
+            visible = !isLocked && !isVideoFullscreen && (controlsVisible || showQualityMenu || showServerMenu),
             enter = fadeIn(animationSpec = tween(180)) + slideInVertically(initialOffsetY = { -it }),
             exit = fadeOut(animationSpec = tween(220)) + slideOutVertically(targetOffsetY = { -it }),
             modifier = Modifier.align(Alignment.TopCenter)
@@ -1015,6 +1240,29 @@ private fun NativePlayerOverlayScreen(
                         }
                     }
 
+                    AssistChip(
+                        onClick = {
+                            isLocked = true
+                            showUnlockOverlay = true
+                            lockHintNonce++
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = CineFlowIcons.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = "Verrouiller",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    )
+
                     if (hasNextEpisode) {
                         Button(
                             onClick = onNextEpisode,
@@ -1025,6 +1273,65 @@ private fun NativePlayerOverlayScreen(
                             Spacer(Modifier.width(4.dp))
                             Icon(CineFlowIcons.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
+                    }
+                }
+            }
+        }
+
+        // Bouclier tactile intégral lorsque l'écran est verrouillé
+        if (isLocked) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            val up = waitForUpOrCancellation()
+                            if (up != null) {
+                                showUnlockOverlay = !showUnlockOverlay
+                                if (showUnlockOverlay) lockHintNonce++
+                            }
+                        }
+                    }
+            ) {
+                AnimatedVisibility(
+                    visible = showUnlockOverlay,
+                    enter = fadeIn(animationSpec = tween(160)),
+                    exit = fadeOut(animationSpec = tween(180)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .displayCutoutPadding()
+                        .padding(bottom = 32.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            isLocked = false
+                            showUnlockOverlay = false
+                            controlsVisible = true
+                            webControlsTimerNonce++
+                            if (!useWebMode) {
+                                playerViewRef?.showController()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xE611131B)),
+                        shape = RoundedCornerShape(24.dp),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                        modifier = Modifier.border(1.dp, Color(0x88F43F5E), RoundedCornerShape(24.dp))
+                    ) {
+                        Icon(
+                            imageVector = CineFlowIcons.LockOpen,
+                            contentDescription = null,
+                            tint = Color(0xFFF43F5E),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Écran verrouillé · Appuyer pour déverrouiller",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -1053,8 +1360,45 @@ private fun LockedVideoWebPlayer(
     onLoadingChanged: (Boolean) -> Unit,
     onFullscreenChanged: (Boolean) -> Unit,
     onReloadRequested: () -> Unit,
+    onWebViewBound: (WebView?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycleOwner = remember(context) {
+        (context as? LifecycleOwner) ?: (context as? android.content.ContextWrapper)?.baseContext as? LifecycleOwner
+    }
+    var currentWebView by remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(lifecycleOwner, currentWebView) {
+        val wv = currentWebView
+        val owner = lifecycleOwner
+        if (wv == null || owner == null) return@DisposableEffect onDispose {}
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    runCatching {
+                        wv.onPause()
+                        wv.pauseTimers()
+                        wv.evaluateJavascript(
+                            "try { document.querySelectorAll('video, audio').forEach(function(v){ v.pause(); }); } catch(e){}",
+                            null
+                        )
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    runCatching {
+                        wv.resumeTimers()
+                        wv.onResume()
+                    }
+                }
+                else -> {}
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+        }
+    }
     val adDomains = remember {
         setOf(
             "doubleclick.net", "googlesyndication.com", "googleadservices.com",
@@ -1104,6 +1448,8 @@ private fun LockedVideoWebPlayer(
             customViewCallback = null
             onFullscreenChanged(false)
             onLoadingChanged(false)
+            onWebViewBound(null)
+            currentWebView = null
         }
     }
 
@@ -1145,6 +1491,8 @@ private fun LockedVideoWebPlayer(
                         }
 
                         WebView(ctx).apply {
+                            onWebViewBound(this)
+                            currentWebView = this
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -1162,6 +1510,13 @@ private fun LockedVideoWebPlayer(
                                 allowFileAccessFromFileURLs = false
                                 @Suppress("DEPRECATION")
                                 allowUniversalAccessFromFileURLs = false
+                                @Suppress("DEPRECATION")
+                                setGeolocationEnabled(false)
+                                @Suppress("DEPRECATION")
+                                saveFormData = false
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    safeBrowsingEnabled = true
+                                }
                                 loadWithOverviewMode = true
                                 useWideViewPort = true
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -1271,6 +1626,10 @@ private fun LockedVideoWebPlayer(
                                     view: WebView,
                                     request: WebResourceRequest
                                 ): WebResourceResponse? {
+                                    val scheme = request.url.scheme?.lowercase().orEmpty()
+                                    if (scheme != "http" && scheme != "https" && scheme != "blob" && scheme != "data") {
+                                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                    }
                                     val host = request.url.host.orEmpty()
                                     if (adDomains.any { host.contains(it, ignoreCase = true) }) {
                                         return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
@@ -1308,9 +1667,12 @@ private fun LockedVideoWebPlayer(
                     }
                 },
                 onRelease = { view ->
+                    onWebViewBound(null)
+                    currentWebView = null
                     if (view is WebView) {
                         runCatching {
                             view.stopLoading()
+                            view.loadUrl("about:blank")
                             view.webChromeClient = null
                             view.webViewClient = WebViewClient()
                             (view.parent as? ViewGroup)?.removeView(view)

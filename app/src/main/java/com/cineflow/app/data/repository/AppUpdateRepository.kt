@@ -2,6 +2,7 @@ package com.cineflow.app.data.repository
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -16,6 +17,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -139,14 +141,66 @@ data class ApkDownloadProgress(
 )
 
 object InAppUpdateInstaller {
+    private const val MAX_APK_BYTES = 250L * 1024L * 1024L
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractPackageSignerHashes(
+        packageInfo: android.content.pm.PackageInfo?
+    ): Set<String> {
+        if (packageInfo == null) return emptySet()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = packageInfo.signingInfo ?: return emptySet()
+            val signers = if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+            signers?.map { sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+        } else {
+            packageInfo.signatures?.map { sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun verifyApkSigningCertificate(context: Context, apkFile: File): Boolean {
+        if (!apkFile.exists() || apkFile.length() <= 0L || apkFile.length() > MAX_APK_BYTES) {
+            return false
+        }
+        return runCatching {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val installedInfo = pm.getPackageInfo(context.packageName, flags)
+            val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return@runCatching false
+            if (archiveInfo.packageName != context.packageName) {
+                return@runCatching false
+            }
+            val installedHashes = extractPackageSignerHashes(installedInfo)
+            val archiveHashes = extractPackageSignerHashes(archiveInfo)
+            installedHashes.isNotEmpty() && archiveHashes.isNotEmpty() && installedHashes.any { it in archiveHashes }
+        }.getOrDefault(false)
+    }
 
     suspend fun downloadApk(
         context: Context,
         urlStr: String,
         onProgress: (ApkDownloadProgress) -> Unit
     ): File? = withContext(Dispatchers.IO) {
+        val cleanUrl = urlStr.replace("\r", "").replace("\n", "").trim()
+        if (!cleanUrl.startsWith("https://")) {
+            onProgress(ApkDownloadProgress(error = "URL de mise à jour non sécurisée (HTTPS requis)."))
+            return@withContext null
+        }
         runCatching {
-            val url = URL(urlStr)
+            val url = URL(cleanUrl)
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 12_000
                 readTimeout = 30_000
@@ -154,12 +208,23 @@ object InAppUpdateInstaller {
                 setRequestProperty("User-Agent", "Animstream-Updater/1.0")
             }
             conn.connect()
+            if (!conn.url?.protocol.equals("https", ignoreCase = true)) {
+                conn.disconnect()
+                onProgress(ApkDownloadProgress(error = "Redirection non sécurisée bloquée (HTTPS requis)."))
+                return@withContext null
+            }
             if (conn.responseCode !in 200..299) {
+                conn.disconnect()
                 onProgress(ApkDownloadProgress(error = "Erreur serveur HTTP ${conn.responseCode}"))
                 return@withContext null
             }
 
             val totalBytes = conn.contentLength.toLong()
+            if (totalBytes > MAX_APK_BYTES) {
+                conn.disconnect()
+                onProgress(ApkDownloadProgress(error = "Fichier APK trop volumineux (>250 Mo)."))
+                return@withContext null
+            }
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val outputFile = File(updatesDir, "animstream_latest.apk")
             if (outputFile.exists()) outputFile.delete()
@@ -172,8 +237,11 @@ object InAppUpdateInstaller {
                     var lastPercent = -1
 
                     while (input.read(buffer).also { bytesRead = it } != -1) {
-                        output.write(buffer, 0, bytesRead)
                         downloadedBytes += bytesRead
+                        if (downloadedBytes > MAX_APK_BYTES) {
+                            throw SecurityException("Taille de téléchargement dépassée.")
+                        }
+                        output.write(buffer, 0, bytesRead)
                         val pct = if (totalBytes > 0) ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100) else 0
                         if (pct != lastPercent) {
                             lastPercent = pct
@@ -189,6 +257,11 @@ object InAppUpdateInstaller {
                 }
             }
             conn.disconnect()
+            if (!verifyApkSigningCertificate(context, outputFile)) {
+                runCatching { outputFile.delete() }
+                onProgress(ApkDownloadProgress(error = "Signature de l'APK invalide : installation bloquée par sécurité."))
+                return@withContext null
+            }
             onProgress(
                 ApkDownloadProgress(
                     bytesDownloaded = downloadedBytes,
@@ -225,7 +298,7 @@ object InAppUpdateInstaller {
     }
 
     fun launchApkInstallation(context: Context, apkFile: File): Boolean {
-        if (!apkFile.exists()) return false
+        if (!apkFile.exists() || !verifyApkSigningCertificate(context, apkFile)) return false
         return runCatching {
             val apkUri = FileProvider.getUriForFile(
                 context,

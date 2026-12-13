@@ -31,6 +31,8 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.cineflow.app.data.FirebaseCommunityClient
 import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.model.toGroupedWork
+import com.cineflow.app.data.repository.AboutContactConfig
+import com.cineflow.app.data.repository.AboutContactRepository
 import com.cineflow.app.data.repository.AnimeComment
 import com.cineflow.app.data.repository.AnimePosterEntry
 import com.cineflow.app.data.repository.AnimeReport
@@ -119,6 +121,7 @@ fun AdminScreen(
     var animeRequests by remember { mutableStateOf<List<AnimeRequest>>(emptyList()) }
     var monetizationConfig by remember { mutableStateOf(MonetizationConfig()) }
     var appUpdateConfig by remember { mutableStateOf(AppUpdateConfig()) }
+    var aboutContactConfig by remember { mutableStateOf(AboutContactConfig()) }
     var isLoadingData by remember { mutableStateOf(false) }
     var dataError by remember { mutableStateOf<String?>(null) }
 
@@ -227,6 +230,8 @@ fun AdminScreen(
                 .onSuccess { monetizationConfig = it }
             runCatching { AppUpdateRepository.fetchUpdateConfig(context) }
                 .onSuccess { appUpdateConfig = it }
+            runCatching { AboutContactRepository.fetchConfig(context) }
+                .onSuccess { aboutContactConfig = it }
             isLoadingData = false
         }
     }
@@ -716,6 +721,24 @@ fun AdminScreen(
                         )
                     }
                 }
+                item {
+                    Surface(
+                        onClick = { activeSection = 6 },
+                        color = if (activeSection == 6) AdminCrimson else AdminSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .border(1.dp, if (activeSection == 6) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                    ) {
+                        Text(
+                            text = "À propos",
+                            color = if (activeSection == 6) Color.White else AdminMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -1143,6 +1166,12 @@ fun AdminScreen(
                 AdminUpdatePanel(
                     initialConfig = appUpdateConfig,
                     onConfigSaved = { appUpdateConfig = it },
+                    onError = { err -> dataError = mapAdminError(err) }
+                )
+            } else if (activeSection == 6) {
+                AdminAboutPanel(
+                    initialConfig = aboutContactConfig,
+                    onConfigSaved = { aboutContactConfig = it },
                     onError = { err -> dataError = mapAdminError(err) }
                 )
             } else {

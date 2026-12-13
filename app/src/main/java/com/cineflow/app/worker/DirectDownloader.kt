@@ -105,17 +105,31 @@ object DirectDownloader {
         File(downloadsDir(context), "${safeKey(episodeKey)}.complete")
 
     fun getCompletedFileIfExists(context: Context, episodeKey: String): File? {
+        val dir = downloadsDir(context)
+        val dirCanonical = runCatching { dir.canonicalPath }.getOrNull() ?: return null
         val marker = getCompleteMarker(context, episodeKey)
         if (!marker.exists()) return null
         val declaredName = runCatching {
-            marker.readLines().firstOrNull { it.startsWith("file=") }?.removePrefix("file=")?.trim()
+            marker.readLines()
+                .firstOrNull { it.startsWith("file=") }
+                ?.removePrefix("file=")
+                ?.trim()
+                ?.let { File(it).name }
+                ?.takeIf { it.isNotBlank() && !it.startsWith(".") }
         }.getOrNull()
         val candidates = buildList {
-            if (!declaredName.isNullOrBlank()) add(File(downloadsDir(context), declaredName))
+            if (!declaredName.isNullOrBlank()) add(File(dir, declaredName))
             add(getTargetFile(context, episodeKey))
-            add(File(downloadsDir(context), "${safeKey(episodeKey)}.ts"))
+            add(File(dir, "${safeKey(episodeKey)}.ts"))
         }
-        return candidates.firstOrNull { it.exists() && it.length() > 0L }
+        return candidates.firstOrNull { candidate ->
+            runCatching {
+                val canonical = candidate.canonicalFile
+                canonical.path.startsWith(dirCanonical + File.separator) &&
+                    canonical.exists() &&
+                    canonical.length() > 0L
+            }.getOrDefault(false)
+        }
     }
 
     fun deleteFiles(context: Context, episodeKey: String) {

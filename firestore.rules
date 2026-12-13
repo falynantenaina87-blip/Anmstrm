@@ -621,6 +621,39 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidAboutContactConfig(data) {
+      return data.keys().hasAll([
+          'appTitle',
+          'aboutDescription',
+          'developerNote',
+          'contactEmail',
+          'contactLabel',
+          'contactUrl',
+          'availabilityNote',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'appTitle',
+          'aboutDescription',
+          'developerNote',
+          'contactEmail',
+          'contactLabel',
+          'contactUrl',
+          'availabilityNote',
+          'updatedAt'
+        ]) &&
+        data.appTitle is string && data.appTitle.size() >= 1 && data.appTitle.size() <= 80 &&
+        data.aboutDescription is string && data.aboutDescription.size() <= 1200 &&
+        data.developerNote is string && data.developerNote.size() <= 300 &&
+        data.contactEmail is string && data.contactEmail.size() <= 120 &&
+        (data.contactEmail.size() == 0 || data.contactEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')) &&
+        data.contactLabel is string && data.contactLabel.size() <= 60 &&
+        data.contactUrl is string && data.contactUrl.size() <= 500 &&
+        (data.contactUrl.size() == 0 || data.contactUrl.matches('^https://.*')) &&
+        data.availabilityNote is string && data.availabilityNote.size() <= 120 &&
+        data.updatedAt == request.time;
+    }
+
     function isValidSpotlightCardMap(item) {
       return item is map &&
         item.keys().hasAll([
@@ -1005,12 +1038,14 @@ service cloud.firestore {
       allow create: if isValidId(configId) &&
         isAdmin() && (
           (configId == 'monetization' && isValidMonetizationConfig(incoming())) ||
-          (configId == 'app_update' && isValidAppUpdateConfig(incoming()))
+          (configId == 'app_update' && isValidAppUpdateConfig(incoming())) ||
+          (configId == 'about_contact' && isValidAboutContactConfig(incoming()))
         );
       allow update: if isValidId(configId) &&
         isAdmin() && (
           (configId == 'monetization' && isValidMonetizationConfig(incoming())) ||
-          (configId == 'app_update' && isValidAppUpdateConfig(incoming()))
+          (configId == 'app_update' && isValidAppUpdateConfig(incoming())) ||
+          (configId == 'about_contact' && isValidAboutContactConfig(incoming()))
         );
       allow delete: if isValidId(configId) && isAdmin();
     }
