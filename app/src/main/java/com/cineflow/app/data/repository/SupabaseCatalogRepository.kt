@@ -562,19 +562,25 @@ class SupabaseCatalogRepository {
         }
 
         val rows = mutableListOf<FilmRowDto>()
-        val encodedTitle = URLEncoder.encode(work.titreSerie, "UTF-8")
-        for (page in 0 until 5) {
-            val offset = page * 1000
-            val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&titre_serie=eq.$encodedTitle&order=cle_tri.asc&offset=$offset&limit=1000"
-            val res = supabaseGet(url, preferCount = false)
-            if (res.statusCode !in 200..299 || res.body.isBlank()) break
-            val batch = runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }.getOrNull() ?: break
-            rows.addAll(batch)
-            if (batch.size < 1000) break
+        val dedupedTitle = cleanDuplicateTitle(work.titreSerie)
+        val titlesToTry = listOf(work.titreSerie, dedupedTitle).distinct()
+
+        for (targetTitle in titlesToTry) {
+            val encodedTitle = URLEncoder.encode(targetTitle, "UTF-8")
+            for (page in 0 until 5) {
+                val offset = page * 1000
+                val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&titre_serie=eq.$encodedTitle&order=cle_tri.asc&offset=$offset&limit=1000"
+                val res = supabaseGet(url, preferCount = false)
+                if (res.statusCode !in 200..299 || res.body.isBlank()) break
+                val batch = runCatching { jsonParser.decodeFromString<List<FilmRowDto>>(res.body) }.getOrNull() ?: break
+                rows.addAll(batch)
+                if (batch.size < 1000) break
+            }
+            if (rows.isNotEmpty()) break
         }
 
         if (rows.isEmpty()) {
-            val cleanTitle = work.titreSerie.replace("(", " ").replace(")", " ").replace(",", " ").replace("*", " ").trim()
+            val cleanTitle = dedupedTitle.replace("(", " ").replace(")", " ").replace(",", " ").replace("*", " ").trim()
             if (cleanTitle.isNotBlank()) {
                 val orExpr = URLEncoder.encode("(titre_serie.ilike.*$cleanTitle*,titre.ilike.*$cleanTitle*)", "UTF-8")
                 val url = "${SupabaseManager.supabaseUrl}/rest/v1/films?select=$FILM_SELECT_FIELDS&or=$orExpr&order=cle_tri.asc&limit=1000"
@@ -817,19 +823,42 @@ class SupabaseCatalogRepository {
         return byId.values.toList()
     }
 
+    /**
+     * Élimine les répétitions de type "Tokyo Revengers 4 - Tokyo Revengers 4" produites par certains scrapers.
+     */
+    private fun cleanDuplicateTitle(raw: String): String {
+        var clean = raw.trim()
+        val separators = listOf(" - ", " — ", " – ", " : ")
+        for (sep in separators) {
+            if (clean.contains(sep)) {
+                val parts = clean.split(sep).map { it.trim() }.filter { it.isNotEmpty() }
+                if (parts.size >= 2) {
+                    val first = parts[0]
+                    val second = parts[1]
+                    if (first.equals(second, ignoreCase = true) ||
+                        second.startsWith(first, ignoreCase = true) ||
+                        first.startsWith(second, ignoreCase = true)) {
+                        clean = if (first.length >= second.length) first else second
+                    }
+                }
+            }
+        }
+        return clean
+    }
+
     private fun deriveSeriesTitle(titreSerieRaw: String?, titreRaw: String?): String {
-        val base = titreSerieRaw?.trim().orEmpty()
+        val base = cleanDuplicateTitle(titreSerieRaw?.trim().orEmpty())
         if (base.isNotEmpty()) {
             val stripped = base.replace(Regex("\\s*[—–\\-:|]+\\s*S\\d{1,2}\\s*E\\d{1,4}.*$", RegexOption.IGNORE_CASE), "").trim()
-            return stripped.ifEmpty { base }
+            return cleanDuplicateTitle(stripped.ifEmpty { base })
         }
-        val ep = titreRaw?.trim().orEmpty()
+        val ep = cleanDuplicateTitle(titreRaw?.trim().orEmpty())
         if (ep.isEmpty()) return "Œuvre sans titre"
         val stripped = ep
             .replace(Regex("\\s*[—–\\-:|]+\\s*S\\d{1,2}\\s*E\\d{1,4}.*$", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s+S\\d{1,2}\\s*E\\d{1,4}.*$", RegexOption.IGNORE_CASE), "")
             .trim()
-        return stripped.ifEmpty { ep }
+        return cleanDuplicateTitle(stripped.ifEmpty { ep })
     }
 
     private fun extractSeasonEpisode(titreRaw: String?, explicitSeason: Int?, explicitEpisode: Int?): Pair<Int, Int> {
@@ -847,6 +876,20 @@ class SupabaseCatalogRepository {
                 e = titleE
             }
         }
+
+        // Si la saison n'a pas été spécifiée ou est 1 par défaut, détecter un numéro de saison dans le titre
+        if (s <= 1 && titreRaw != null) {
+            val clean = cleanDuplicateTitle(titreRaw)
+            val seasonMatch = Regex("\\b(?:Saison|Season|Part|Partie|Cour|S)\\s*(\\d{1,2})\\b", RegexOption.IGNORE_CASE).find(clean)
+                ?: Regex("\\b(?:[A-Za-zÀ-ÿ]+)\\s+(\\d{1,2})\\b").find(clean)
+            if (seasonMatch != null) {
+                val foundS = seasonMatch.groupValues[1].toIntOrNull() ?: 0
+                if (foundS in 2..25) {
+                    s = foundS
+                }
+            }
+        }
+
         return (if (s > 0) s else 1) to (if (e > 0) e else 1)
     }
 
@@ -937,6 +980,13 @@ class SupabaseCatalogRepository {
                 val defaultCleTri = "${saisonNum.toString().padStart(3, '0')}|${epNum.toString().padStart(4, '0')}"
                 val resolvedCleTri = epMeta.cleTri.trim().ifEmpty { defaultCleTri }
 
+                val defaultCodeEpisode = "S${saisonNum.toString().padStart(2, '0')}E${epNum.toString().padStart(2, '0')}"
+                val resolvedCodeEpisode = if (saisonNum > 1 && (epMeta.codeEpisode == null || epMeta.codeEpisode.startsWith("S01", ignoreCase = true))) {
+                    defaultCodeEpisode
+                } else {
+                    epMeta.codeEpisode?.trim()?.takeIf { it.isNotEmpty() } ?: defaultCodeEpisode
+                }
+
                 GroupedEpisode(
                     key = epKey,
                     titreSerie = resolvedTitle,
@@ -952,7 +1002,7 @@ class SupabaseCatalogRepository {
                     lecteurs = sortedLecteurs,
                     sourceFilmIds = sourceIds.distinct(),
                     lecteursLoaded = lecteurRows.isNotEmpty(),
-                    codeEpisode = epMeta.codeEpisode?.trim()?.takeIf { it.isNotEmpty() }
+                    codeEpisode = resolvedCodeEpisode
                 )
             }.sortedWith(
                 compareBy<GroupedEpisode> { it.saison }
@@ -1174,11 +1224,17 @@ class SupabaseCatalogRepository {
         )
         val expanded = mutableListOf<String>()
         for (raw in rawCandidates) {
-            val cleaned = cleanTitleForSearch(raw)
+            val deduped = cleanDuplicateTitle(raw)
+            val cleaned = cleanTitleForSearch(deduped)
             if (cleaned.isNotBlank()) expanded.add(cleaned)
             val beforeColon = cleaned.substringBefore(":").substringBefore(" - ").trim()
             if (beforeColon.length >= 3 && beforeColon != cleaned) {
                 expanded.add(beforeColon)
+            }
+            // Retirer le numéro de saison en fin de titre (ex: "Tokyo Revengers 4" -> "Tokyo Revengers", "The Apothecary Diaries 3" -> "The Apothecary Diaries")
+            val baseSeries = cleaned.replace(Regex("\\s+\\d{1,2}\\s*$"), "").trim()
+            if (baseSeries.length >= 3 && baseSeries != cleaned) {
+                expanded.add(baseSeries)
             }
         }
         return expanded.distinct()
