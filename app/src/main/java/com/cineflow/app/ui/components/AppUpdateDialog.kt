@@ -40,6 +40,7 @@ fun AppUpdateDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isObsolete = config.isObsolete(currentVersionCode)
+    val hasDownloadUrl = config.apkUrl.trim().startsWith("https://")
 
     var isDownloading by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableStateOf<ApkDownloadProgress?>(null) }
@@ -94,8 +95,6 @@ fun AppUpdateDialog(
                             )
                         }
                     }
-
-                    val hasDownloadUrl = config.apkUrl.trim().startsWith("https://")
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
