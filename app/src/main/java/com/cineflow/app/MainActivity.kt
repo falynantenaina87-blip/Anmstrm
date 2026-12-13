@@ -305,6 +305,7 @@ private fun AnimstreamApp() {
     var detailOpenJob by remember { mutableStateOf<Job?>(null) }
     var spotlightJob by remember { mutableStateOf<Job?>(null) }
     val lastWorkBgCheckMs = remember { mutableMapOf<String, Long>() }
+    val triggerHaptic = rememberHapticTrigger()
 
     fun toggleFavorite(work: GroupedWork) {
         val currentlyFav = work.id in favoriteWorkIds
@@ -362,7 +363,6 @@ private fun AnimstreamApp() {
     var showSupportDialog by remember { mutableStateOf(false) }
     var appUpdateConfig by remember { mutableStateOf(AppUpdateConfig()) }
     var showAppUpdateDialog by remember { mutableStateOf(false) }
-    val triggerHaptic = rememberHapticTrigger()
 
     var currentPlayingWork by remember { mutableStateOf<GroupedWork?>(null) }
     var currentPlayingEpisode by remember { mutableStateOf<GroupedEpisode?>(null) }
@@ -706,8 +706,8 @@ private fun AnimstreamApp() {
                     if (delta.addedOrUpdatedCount > 0) {
                         delta.updatedWorkIds.forEach { updatedId ->
                             lastWorkBgCheckMs.remove(updatedId)
-                            repository.invalidateWorkMemoryCache(updatedId)
                         }
+                        repository.invalidateWorkMemoryCache(delta.updatedWorkIds)
                         val favIds = runCatching {
                             withContext(Dispatchers.IO) { favoriteWorkDao.getAllIds().toSet() }
                         }.getOrDefault(emptySet())
@@ -2204,6 +2204,7 @@ private fun CatalogHomeContent(
                         worksById[fav.workId] ?: GroupedWork(
                             id = fav.workId,
                             titreSerie = fav.titreSerie,
+                            originalTitle = null,
                             type = fav.mediaType,
                             posterUrl = fav.posterUrl,
                             backdropUrl = fav.posterUrl,
@@ -2212,6 +2213,7 @@ private fun CatalogHomeContent(
                             rating = 0.0,
                             genres = emptyList(),
                             duration = null,
+                            tmdbId = null,
                             seasons = (1..fav.seasonsCount.coerceAtLeast(1)).toList(),
                             episodes = emptyList()
                         )
@@ -2599,6 +2601,7 @@ private fun DiscoverOverviewContent(
                             val targetWork = worksById[hist.workId] ?: GroupedWork(
                                 id = hist.workId,
                                 titreSerie = hist.titreSerie,
+                                originalTitle = null,
                                 type = "anime",
                                 posterUrl = hist.posterUrl,
                                 backdropUrl = hist.posterUrl,
@@ -2607,6 +2610,7 @@ private fun DiscoverOverviewContent(
                                 rating = 0.0,
                                 genres = emptyList(),
                                 duration = null,
+                                tmdbId = null,
                                 seasons = listOf(hist.seasonNumber.coerceAtLeast(1)),
                                 episodes = emptyList()
                             )
