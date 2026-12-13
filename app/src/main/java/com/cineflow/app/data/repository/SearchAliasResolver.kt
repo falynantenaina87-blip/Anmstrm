@@ -197,6 +197,27 @@ object SearchAliasResolver {
         return expanded.toList()
     }
 
+    fun getBuiltinEquivalents(title: String): List<String> {
+        val norm = normalizeKey(title)
+        if (norm.length < 3) return emptyList()
+        for (group in BUILTIN_ALIAS_GROUPS) {
+            if (group.any { it == norm }) {
+                return group
+            }
+        }
+        return emptyList()
+    }
+
+    fun areBuiltinEquivalent(a: String, b: String): Boolean {
+        val normA = normalizeKey(a)
+        val normB = normalizeKey(b)
+        if (normA.isBlank() || normB.isBlank()) return false
+        if (normA == normB) return true
+        return BUILTIN_ALIAS_GROUPS.any { group ->
+            group.contains(normA) && group.contains(normB)
+        }
+    }
+
     fun searchLocalWorksWithAliases(
         context: Context,
         works: List<GroupedWork>,
@@ -236,6 +257,10 @@ object SearchAliasResolver {
                     scoreText(work.titreSerie, 100),
                     scoreText(work.originalTitle.orEmpty(), 96)
                 )
+                for (inlineAlias in work.aliases) {
+                    val s = scoreText(inlineAlias, 95)
+                    if (s > best) best = s
+                }
                 val learned = memAliasesByWorkId[work.id].orEmpty()
                 for (alias in learned) {
                     val s = scoreText(alias, 95)

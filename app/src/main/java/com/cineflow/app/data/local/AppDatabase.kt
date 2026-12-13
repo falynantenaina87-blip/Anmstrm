@@ -168,6 +168,9 @@ interface CachedWorkDao {
     @Query("UPDATE cached_works SET originalTitle = :originalTitle WHERE id = :id AND (originalTitle = '' OR originalTitle IS NULL)")
     suspend fun updateOriginalTitleIfBlank(id: String, originalTitle: String)
 
+    @Query("DELETE FROM cached_works WHERE id = :id")
+    suspend fun deleteById(id: String)
+
     @Query("DELETE FROM cached_works")
     suspend fun clearAll()
 }

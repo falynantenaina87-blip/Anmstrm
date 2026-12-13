@@ -520,6 +520,9 @@ private fun AnimstreamApp() {
             }
 
             val alreadySynced = !dbChanged && prefs.getBoolean("catalog_synced_v1", false)
+            if (!dbChanged) {
+                repository.migrateCachedCatalogIfNeeded(context)
+            }
             val cached = if (dbChanged) emptyList() else repository.loadAllFromRoomAtoZ(context, "tout")
             if (cached.isNotEmpty() && alreadySynced) {
                 val distinctCached = cached.distinctBy { it.id }
@@ -538,7 +541,7 @@ private fun AnimstreamApp() {
                 val lastCheckMs = prefs.getLong("last_delta_check_ms", 0L)
                 var lastSyncIso = prefs.getString("last_catalog_sync_iso", "").orEmpty()
                 if (lastSyncIso.isBlank()) {
-                    lastSyncIso = java.time.Instant.now().toString()
+                    lastSyncIso = repository.fetchLatestServerDateAjout() ?: java.time.Instant.now().toString()
                     prefs.edit().putString("last_catalog_sync_iso", lastSyncIso).apply()
                     if (!forceResync) return@launch
                 }
@@ -607,10 +610,11 @@ private fun AnimstreamApp() {
                     syncStatusMessage = "Chargement des animés… ($count titres)"
                 }
             }.onSuccess { synced ->
+                val serverLatestIso = repository.fetchLatestServerDateAjout() ?: java.time.Instant.now().toString()
                 prefs.edit()
                     .putBoolean("catalog_synced_v1", true)
                     .putString("last_supabase_url", currentSupaUrl)
-                    .putString("last_catalog_sync_iso", java.time.Instant.now().toString())
+                    .putString("last_catalog_sync_iso", serverLatestIso)
                     .putLong("last_delta_check_ms", System.currentTimeMillis())
                     .apply()
                 val distinctSynced = synced.distinctBy { it.id }
@@ -632,11 +636,11 @@ private fun AnimstreamApp() {
         }
     }
 
-    fun refreshEpisodeLecteurs(workId: String, ep: GroupedEpisode) {
+    fun refreshEpisodeLecteurs(workId: String, ep: GroupedEpisode, forceRefresh: Boolean = false) {
         scope.launch {
             isLoadingLecteurs = true
             runCatching {
-                repository.fetchLecteursForEpisode(ep)
+                repository.fetchLecteursForEpisode(ep, forceRefresh = forceRefresh)
             }.onSuccess { hydratedEp ->
                 selectedWork = selectedWork?.let { w ->
                     if (w.id != workId) w
@@ -668,7 +672,7 @@ private fun AnimstreamApp() {
             if (selectedWork?.id == hydrated.id) {
                 selectedWork = hydrated
                 val withPoster = repository.fetchSingleWorkTmdbDetail(hydrated, context)
-                if (withPoster.posterUrl.isNotBlank() || withPoster.backdropUrl.isNotBlank()) {
+                if (withPoster.posterUrl.isNotBlank() || withPoster.backdropUrl.isNotBlank() || (withPoster.tmdbId ?: 0) > 0) {
                     catalog = catalog.map { item ->
                         if (item.id == withPoster.id) {
                             item.copy(
@@ -684,8 +688,16 @@ private fun AnimstreamApp() {
                         }
                     }
                 }
+                val (mergedSurvivor, mergedCatalog) = repository.mergeMatchingTmdbWorksInRoom(
+                    context = context,
+                    resolvedWork = withPoster,
+                    currentCatalog = catalog
+                )
+                if (mergedCatalog.size != catalog.size) {
+                    catalog = mergedCatalog
+                }
                 if (selectedWork?.id == withPoster.id) {
-                    selectedWork = withPoster
+                    selectedWork = mergedSurvivor
                 }
             }
         }
@@ -857,7 +869,7 @@ private fun AnimstreamApp() {
                         downloadedKeys = downloadedKeys,
                         downloadedLanguageMap = downloadedLanguageMap,
                         isLoadingLecteurs = isLoadingLecteurs,
-                        onRefreshLecteurs = { refreshEpisodeLecteurs(activeWork.id, activeEpisode) },
+                        onRefreshLecteurs = { refreshEpisodeLecteurs(activeWork.id, activeEpisode, forceRefresh = true) },
                         onBack = { selectedEpisode = null },
                         onPlayStream = { lecteur ->
                             launchEpisodePlayback(activeWork, activeEpisode, lecteur)
@@ -901,10 +913,16 @@ private fun AnimstreamApp() {
                             }
                         },
                         onSeasonSelected = { season ->
+                            val targetWork = activeWork
                             scope.launch {
-                                val updated = repository.hydrateSeasonLecteurs(activeWork, season)
-                                if (updated != activeWork) {
-                                    updateWorkInCatalog(updated)
+                                val updated = repository.hydrateSeasonLecteurs(targetWork, season)
+                                val current = selectedWork
+                                if (current != null && current.id == targetWork.id) {
+                                    val updatedByKey = updated.episodes.associateBy { it.key }
+                                    val mergedEpisodes = current.episodes.map { ep ->
+                                        updatedByKey[ep.key] ?: ep
+                                    }
+                                    updateWorkInCatalog(current.copy(episodes = mergedEpisodes))
                                 }
                             }
                         },
