@@ -95,9 +95,13 @@ fun AppUpdateDialog(
                         }
                     }
 
+                    val hasDownloadUrl = config.apkUrl.trim().startsWith("https://")
+
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isObsolete) "MISE À JOUR OBLIGATOIRE" else "MISE À JOUR DISPONIBLE",
+                            text = if (isObsolete) {
+                                if (!hasDownloadUrl) "ACCÈS SUSPENDU · MAINTENANCE" else "MISE À JOUR OBLIGATOIRE"
+                            } else "MISE À JOUR DISPONIBLE",
                             color = if (isObsolete) UpCrimsonBright else Color(0xFF38BDF8),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Black,
@@ -114,7 +118,11 @@ fun AppUpdateDialog(
 
                 Text(
                     text = if (isObsolete) {
-                        "Cette version d'Animstream (v$currentVersionName) est désormais obsolète et ne fonctionne plus. Veuillez installer la mise à jour officielle pour continuer à regarder vos animés."
+                        if (!hasDownloadUrl) {
+                            "Cette version de test d'Animstream (v$currentVersionName) est désormais fermée. L'accès est temporairement suspendu pendant la finalisation et la préparation de la prochaine version."
+                        } else {
+                            "Cette version d'Animstream (v$currentVersionName) est désormais obsolète et ne fonctionne plus. Veuillez installer la mise à jour officielle pour continuer à regarder vos animés."
+                        }
                     } else {
                         "Une nouvelle version d'Animstream (v${config.latestVersionName}) est disponible. Installez-la pour profiter des dernières nouveautés et corrections."
                     },
@@ -212,59 +220,85 @@ fun AppUpdateDialog(
                         Spacer(Modifier.width(8.dp))
                     }
 
-                    Button(
-                        enabled = !isDownloading,
-                        onClick = {
-                            val apk = downloadedFile
-                            if (apk != null && apk.exists()) {
+                    if (isObsolete && !hasDownloadUrl) {
+                        Surface(
+                            color = Color(0xFF1E293B),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = CineFlowIcons.Lock,
+                                    contentDescription = null,
+                                    tint = UpCrimsonBright,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Mise à jour en préparation…",
+                                    color = Color(0xFFE2E8F0),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    } else {
+                        Button(
+                            enabled = !isDownloading,
+                            onClick = {
+                                val apk = downloadedFile
+                                if (apk != null && apk.exists()) {
+                                    if (!InAppUpdateInstaller.canRequestPackageInstalls(context)) {
+                                        needsInstallPermission = true
+                                        InAppUpdateInstaller.openManageUnknownAppSources(context)
+                                    } else {
+                                        val launched = InAppUpdateInstaller.launchApkInstallation(context, apk)
+                                        if (!launched) {
+                                            Toast.makeText(context, "Impossible de lancer l'installateur.", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                    return@Button
+                                }
+
                                 if (!InAppUpdateInstaller.canRequestPackageInstalls(context)) {
                                     needsInstallPermission = true
                                     InAppUpdateInstaller.openManageUnknownAppSources(context)
-                                } else {
-                                    val launched = InAppUpdateInstaller.launchApkInstallation(context, apk)
-                                    if (!launched) {
-                                        Toast.makeText(context, "Impossible de lancer l'installateur.", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Autorisez l'installation pour Animstream", Toast.LENGTH_LONG).show()
+                                    return@Button
+                                }
+
+                                needsInstallPermission = false
+                                isDownloading = true
+                                downloadProgress = ApkDownloadProgress(percent = 0)
+
+                                scope.launch {
+                                    val file = InAppUpdateInstaller.downloadApk(
+                                        context = context,
+                                        urlStr = config.apkUrl
+                                    ) { prog ->
+                                        downloadProgress = prog
+                                    }
+                                    isDownloading = false
+                                    if (file != null && file.exists()) {
+                                        downloadedFile = file
+                                        InAppUpdateInstaller.launchApkInstallation(context, file)
                                     }
                                 }
-                                return@Button
-                            }
-
-                            if (!InAppUpdateInstaller.canRequestPackageInstalls(context)) {
-                                needsInstallPermission = true
-                                InAppUpdateInstaller.openManageUnknownAppSources(context)
-                                Toast.makeText(context, "Autorisez l'installation pour Animstream", Toast.LENGTH_LONG).show()
-                                return@Button
-                            }
-
-                            needsInstallPermission = false
-                            isDownloading = true
-                            downloadProgress = ApkDownloadProgress(percent = 0)
-
-                            scope.launch {
-                                val file = InAppUpdateInstaller.downloadApk(
-                                    context = context,
-                                    urlStr = config.apkUrl
-                                ) { prog ->
-                                    downloadProgress = prog
-                                }
-                                isDownloading = false
-                                if (file != null && file.exists()) {
-                                    downloadedFile = file
-                                    InAppUpdateInstaller.launchApkInstallation(context, file)
-                                }
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = UpCrimson
-                        ),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text(
-                            text = if (downloadedFile != null) "Installer maintenant" else "Mettre à jour",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = UpCrimson
+                            ),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = if (downloadedFile != null) "Installer maintenant" else "Mettre à jour",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
                     }
                 }
             }
