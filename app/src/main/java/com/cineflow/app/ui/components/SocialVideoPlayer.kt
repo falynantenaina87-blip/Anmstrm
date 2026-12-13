@@ -543,7 +543,7 @@ private fun InlineSocialWebVideo(
 ) {
     val context = LocalContext.current
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
-    val lifecycleOwner = remember(context) { context.findActivity() as? LifecycleOwner }
+    val lifecycleOwner = remember(context) { context.findLifecycleOwner() }
 
     DisposableEffect(lifecycleOwner, webViewRef.value) {
         val wv = webViewRef.value
