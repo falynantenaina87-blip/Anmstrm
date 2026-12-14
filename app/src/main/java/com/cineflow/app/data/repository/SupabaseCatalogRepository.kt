@@ -72,6 +72,17 @@ private data class AniListDiscoveryEntry(
 
 class SupabaseCatalogRepository {
 
+    companion object {
+        fun isVoeLecteur(nomServeur: String?, fournisseur: String?, urlIframe: String?): Boolean {
+            val s = nomServeur?.lowercase().orEmpty()
+            val f = fournisseur?.lowercase().orEmpty()
+            val u = urlIframe?.lowercase().orEmpty()
+            return s.contains("voe") || s.contains("voembed") ||
+                f.contains("voe") || f.contains("voembed") ||
+                u.contains("voe.") || u.contains("voe-") || u.contains("voembed") || u.contains("/embed-")
+        }
+    }
+
     private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
     private val naturalTokenRegex = Regex("(\\d+)|(\\D+)")
 
@@ -95,14 +106,8 @@ class SupabaseCatalogRepository {
         return tokensA.size.compareTo(tokensB.size)
     }
 
-    fun isVoeLecteur(nomServeur: String?, fournisseur: String?, urlIframe: String?): Boolean {
-        val s = nomServeur?.lowercase().orEmpty()
-        val f = fournisseur?.lowercase().orEmpty()
-        val u = urlIframe?.lowercase().orEmpty()
-        return s.contains("voe") || s.contains("voembed") ||
-            f.contains("voe") || f.contains("voembed") ||
-            u.contains("voe.") || u.contains("voe-") || u.contains("voembed") || u.contains("/embed-")
-    }
+    fun isVoeLecteur(nomServeur: String?, fournisseur: String?, urlIframe: String?): Boolean =
+        Companion.isVoeLecteur(nomServeur, fournisseur, urlIframe)
 
     private val lecteurComparator = Comparator<ResolvedLecteur> { a, b ->
         val statusCmp = a.statut.priority.compareTo(b.statut.priority)
