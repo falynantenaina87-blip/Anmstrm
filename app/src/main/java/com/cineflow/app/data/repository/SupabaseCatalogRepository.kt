@@ -95,11 +95,23 @@ class SupabaseCatalogRepository {
         return tokensA.size.compareTo(tokensB.size)
     }
 
+    fun isVoeLecteur(nomServeur: String?, fournisseur: String?, urlIframe: String?): Boolean {
+        val s = nomServeur?.lowercase().orEmpty()
+        val f = fournisseur?.lowercase().orEmpty()
+        val u = urlIframe?.lowercase().orEmpty()
+        return s.contains("voe") || s.contains("voembed") ||
+            f.contains("voe") || f.contains("voembed") ||
+            u.contains("voe.") || u.contains("voe-") || u.contains("voembed") || u.contains("/embed-")
+    }
+
     private val lecteurComparator = Comparator<ResolvedLecteur> { a, b ->
         val statusCmp = a.statut.priority.compareTo(b.statut.priority)
         if (statusCmp != 0) return@Comparator statusCmp
         val langCmp = a.langue.priority.compareTo(b.langue.priority)
         if (langCmp != 0) return@Comparator langCmp
+        val aVoe = isVoeLecteur(a.nomServeur, a.fournisseur, a.urlIframe)
+        val bVoe = isVoeLecteur(b.nomServeur, b.fournisseur, b.urlIframe)
+        if (aVoe != bVoe) return@Comparator if (aVoe) -1 else 1
         val qualCmp = CatalogNormalization.qualityPriority(a.qualite)
             .compareTo(CatalogNormalization.qualityPriority(b.qualite))
         if (qualCmp != 0) return@Comparator qualCmp

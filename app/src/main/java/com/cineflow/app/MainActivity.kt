@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -19,6 +20,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -232,6 +236,12 @@ class MainActivity : ComponentActivity() {
             AnimstreamApp()
         }
     }
+}
+
+private tailrec fun Context.findActivityLifecycleOwner(): LifecycleOwner? = when (this) {
+    is LifecycleOwner -> this
+    is ContextWrapper -> baseContext.findActivityLifecycleOwner()
+    else -> null
 }
 
 @Composable
@@ -1000,6 +1010,34 @@ private fun AnimstreamApp() {
         }
     }
 
+    val lifecycleOwner = remember(context) { context.findActivityLifecycleOwner() }
+    DisposableEffect(lifecycleOwner) {
+        if (lifecycleOwner == null) {
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    scope.launch {
+                        runCatching {
+                            monetizationConfig = MonetizationRepository.fetchConfig(context)
+                        }
+                        runCatching {
+                            val cfg = AppUpdateRepository.fetchUpdateConfig(context)
+                            appUpdateConfig = cfg
+                            if (cfg.isObsolete(BuildConfig.VERSION_CODE) || cfg.isUpdateAvailable(BuildConfig.VERSION_CODE)) {
+                                showAppUpdateDialog = true
+                            }
+                        }
+                    }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+    }
+
     LaunchedEffect(visitorIdentity.visitorId) {
         CommunityRepository.observeVisitorNotifications(context, visitorIdentity.visitorId)
             .collect { list ->
@@ -1142,6 +1180,11 @@ private fun AnimstreamApp() {
                             scope.launch {
                                 monetizationConfig = MonetizationRepository.fetchConfig(context)
                                 aboutContactConfig = AboutContactRepository.fetchConfig(context)
+                                val cfg = AppUpdateRepository.fetchUpdateConfig(context)
+                                appUpdateConfig = cfg
+                                showAppUpdateDialog =
+                                    cfg.isObsolete(BuildConfig.VERSION_CODE) ||
+                                        cfg.isUpdateAvailable(BuildConfig.VERSION_CODE)
                             }
                         }
                     )
@@ -1447,7 +1490,9 @@ private fun AnimstreamApp() {
                                         onToggleFavorite = { toggleFavorite(it) },
                                         unreadNotificationsCount = visitorNotifications.count { !it.read },
                                         onOpenNotifications = { showNotificationsDialog = true },
-                                        onOpenAbout = { showAboutDialog = true }
+                                        onOpenAbout = { showAboutDialog = true },
+                                        showDonateButton = monetizationConfig.hasDonateInfo,
+                                        onOpenDonate = { showSupportDialog = true }
                                     )
                                 }
                             }
@@ -1585,7 +1630,10 @@ private fun AnimstreamApp() {
                 )
             }
 
-            if (showAppUpdateDialog && (appUpdateConfig.isObsolete(BuildConfig.VERSION_CODE) || appUpdateConfig.isUpdateAvailable(BuildConfig.VERSION_CODE))) {
+            if (!showAdminScreen &&
+                showAppUpdateDialog &&
+                (appUpdateConfig.isObsolete(BuildConfig.VERSION_CODE) || appUpdateConfig.isUpdateAvailable(BuildConfig.VERSION_CODE))
+            ) {
                 AppUpdateDialog(
                     config = appUpdateConfig,
                     currentVersionCode = BuildConfig.VERSION_CODE,
@@ -1811,7 +1859,9 @@ private fun CatalogHomeContent(
     onToggleFavorite: (GroupedWork) -> Unit = {},
     unreadNotificationsCount: Int = 0,
     onOpenNotifications: () -> Unit = {},
-    onOpenAbout: () -> Unit = {}
+    onOpenAbout: () -> Unit = {},
+    showDonateButton: Boolean = false,
+    onOpenDonate: () -> Unit = {}
 ) {
     val isSearchActive = searchQuery.isNotBlank()
     val worksById = remember(allWorks) { allWorks.associateBy { it.id } }
@@ -1972,30 +2022,14 @@ private fun CatalogHomeContent(
                         )
                     }
 
-                    IconButton(
-                        onClick = {
-                            onSearchChange("")
-                            onSectionSelect(if (sectionTab == "favorites") "discover" else "favorites")
-                        },
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        BadgedBox(
-                            badge = {
-                                if (favorites.isNotEmpty()) {
-                                    Badge(containerColor = GoldAccent) {
-                                        Text(
-                                            text = "${favorites.size}",
-                                            color = Color(0xFF2B192A),
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Black
-                                        )
-                                    }
-                                }
-                            }
+                    if (showDonateButton) {
+                        IconButton(
+                            onClick = onOpenDonate,
+                            modifier = Modifier.size(38.dp)
                         ) {
                             Icon(
                                 imageVector = CineFlowIcons.Favorite,
-                                contentDescription = "Favoris",
+                                contentDescription = "Soutenir Animstream",
                                 tint = HeartRed,
                                 modifier = Modifier.size(22.dp)
                             )

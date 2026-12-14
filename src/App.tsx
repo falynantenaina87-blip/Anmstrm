@@ -60,9 +60,15 @@ import { PlayerModal } from './components/PlayerModal';
 import { DownloadsView } from './components/DownloadsView';
 import { SocialView } from './components/SocialView';
 import { AboutModal } from './components/AboutModal';
+import { SupportModal } from './components/SupportModal';
 import { AdminAccessModal } from './components/AdminAccessModal';
 import { AdminView } from './components/AdminView';
 import { getVisitorIdentity } from './utils/visitorIdentity';
+import {
+  DEFAULT_MONETIZATION_CONFIG,
+  hasDonateInfo,
+  MonetizationConfig
+} from './utils/appConfigHelpers';
 import {
   FavoriteWorkEntry,
   loadFavoritesMap,
@@ -73,6 +79,7 @@ import {
 import { resolveResumeItems, ResumeWorkItem } from './utils/resumeHelper';
 import {
   deleteVisitorNotification,
+  fetchMonetizationConfig,
   markVisitorNotificationRead,
   subscribeToVisitorNotifications,
   VisitorNotification
@@ -104,6 +111,10 @@ export default function App() {
   const [animeFilter, setAnimeFilter] = useState<AnimeFilterSection>('discover');
   const [searchQuery, setSearchQuery] = useState('');
   const [showAboutModal, setShowAboutModal] = useState(false);
+  const [monetizationConfig, setMonetizationConfig] = useState<MonetizationConfig>(
+    DEFAULT_MONETIZATION_CONFIG
+  );
+  const [showSupportModal, setShowSupportModal] = useState(false);
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => {
     try {
@@ -361,6 +372,12 @@ export default function App() {
   useEffect(() => {
     void loadCatalogInitial(false);
   }, [loadCatalogInitial]);
+
+  useEffect(() => {
+    void fetchMonetizationConfig()
+      .then(cfg => setMonetizationConfig(cfg))
+      .catch(() => undefined);
+  }, []);
 
   const handleSelectWork = useCallback(
     async (work: GroupedWork) => {
@@ -1399,14 +1416,8 @@ export default function App() {
           setAnimeFilter('discover');
           setSearchQuery('');
         }}
-        onOpenFavorites={() => {
-          setIsAdminOpen(false);
-          setPrimaryTab('anime');
-          setAnimeFilter('favorites');
-          setSearchQuery('');
-        }}
-        isFavoritesActive={!isAdminOpen && primaryTab === 'anime' && animeFilter === 'favorites'}
-        favoritesCount={favoriteWorks.length}
+        showDonateButton={hasDonateInfo(monetizationConfig)}
+        onOpenDonate={() => setShowSupportModal(true)}
         onOpenInfo={() => setShowAboutModal(true)}
         onRefresh={() => {
           void loadCatalogInitial(true);
@@ -1424,7 +1435,15 @@ export default function App() {
 
       <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6">
         {isAdminOpen ? (
-          <AdminView onExit={() => setIsAdminOpen(false)} onNotify={showToast} />
+          <AdminView
+            onExit={() => {
+              setIsAdminOpen(false);
+              void fetchMonetizationConfig()
+                .then(cfg => setMonetizationConfig(cfg))
+                .catch(() => undefined);
+            }}
+            onNotify={showToast}
+          />
         ) : primaryTab === 'offline' ? (
           <DownloadsView
             downloads={downloads}
@@ -1504,6 +1523,12 @@ export default function App() {
         visitorLabel={visitorIdentity.visitorLabel}
         versionButtonRef={aboutVersionButtonRef}
         onVersionClick={handleVersionClick}
+      />
+
+      <SupportModal
+        isOpen={showSupportModal}
+        config={monetizationConfig}
+        onClose={() => setShowSupportModal(false)}
       />
 
       {selectedWork && !activeEpisodeContext && (

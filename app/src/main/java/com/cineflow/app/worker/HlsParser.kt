@@ -88,7 +88,16 @@ object HlsParser {
 
     fun parseHeightFromText(raw: String?): Int? {
         if (raw.isNullOrBlank()) return null
-        return heightHintRegex.find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val explicit = heightHintRegex.find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (explicit != null) return explicit
+        val voeMatch = Regex("""_(n|h|l|m|s)(?:/index|-v\d|\.m3u8)""", RegexOption.IGNORE_CASE).find(raw)
+        return when (voeMatch?.groupValues?.getOrNull(1)?.lowercase()) {
+            "n" -> 1080
+            "h" -> 720
+            "l" -> 480
+            "m", "s" -> 360
+            else -> null
+        }
     }
 
     fun sortQualityLabels(labels: Iterable<String>): List<String> {

@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   increment,
   limit,
@@ -18,6 +19,13 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getVisitorIdentity } from '../utils/visitorIdentity';
+import {
+  AppUpdateConfig,
+  DEFAULT_APP_UPDATE_CONFIG,
+  DEFAULT_MONETIZATION_CONFIG,
+  MonetizationConfig,
+  normalizeAdminUpdateConfig
+} from '../utils/appConfigHelpers';
 
 export type ReportReason = 'indisponible' | 'lecture' | 'langue' | 'autre';
 export type ReportStatus = 'open' | 'resolved';
@@ -498,16 +506,7 @@ export interface AboutContactConfig {
   updatedAt: number;
 }
 
-export interface MonetizationConfig {
-  enabled: boolean;
-  supportMessage: string;
-  binancePayId: string;
-  usdtAddress: string;
-  usdtNetwork: string;
-  donateLinkLabel: string;
-  donateLinkUrl: string;
-  updatedAt: number;
-}
+export type { AppUpdateConfig, MonetizationConfig };
 
 export const DEFAULT_ABOUT_CONTACT: AboutContactConfig = {
   appTitle: 'Animstream',
@@ -521,16 +520,8 @@ export const DEFAULT_ABOUT_CONTACT: AboutContactConfig = {
   updatedAt: 0
 };
 
-export const DEFAULT_MONETIZATION: MonetizationConfig = {
-  enabled: false,
-  supportMessage: '',
-  binancePayId: '',
-  usdtAddress: '',
-  usdtNetwork: 'TRC20 / BEP20',
-  donateLinkLabel: 'Soutenir en ligne',
-  donateLinkUrl: '',
-  updatedAt: 0
-};
+export const DEFAULT_MONETIZATION: MonetizationConfig = DEFAULT_MONETIZATION_CONFIG;
+export const DEFAULT_APP_UPDATE: AppUpdateConfig = DEFAULT_APP_UPDATE_CONFIG;
 
 const ALL_POST_TYPES: SocialPostType[] = [
   'announcement',
@@ -1035,7 +1026,13 @@ export async function fetchAboutContactConfig(): Promise<AboutContactConfig> {
 
 export async function fetchMonetizationConfig(): Promise<MonetizationConfig> {
   try {
-    const snap = await getDoc(doc(db, 'app_config', 'monetization'));
+    const ref = doc(db, 'app_config', 'monetization');
+    let snap;
+    try {
+      snap = await getDocFromServer(ref);
+    } catch {
+      snap = await getDoc(ref);
+    }
     if (!snap.exists()) return DEFAULT_MONETIZATION;
     const data = snap.data();
     return {
@@ -1051,6 +1048,86 @@ export async function fetchMonetizationConfig(): Promise<MonetizationConfig> {
     };
   } catch {
     return DEFAULT_MONETIZATION;
+  }
+}
+
+export async function saveMonetizationConfigAsAdmin(
+  config: MonetizationConfig
+): Promise<MonetizationConfig> {
+  const rawDonateUrl = config.donateLinkUrl.replace(/[\r\n]/g, '').trim().slice(0, 500);
+  if (rawDonateUrl && !rawDonateUrl.startsWith('https://')) {
+    throw new Error('Le lien de don doit commencer par https://');
+  }
+  const safe: MonetizationConfig = {
+    enabled: Boolean(config.enabled),
+    supportMessage: cleanSingleLine(config.supportMessage, 280),
+    binancePayId: cleanSingleLine(config.binancePayId, 80),
+    usdtAddress: cleanSingleLine(config.usdtAddress, 140),
+    usdtNetwork: cleanSingleLine(config.usdtNetwork, 40) || 'TRC20 / BEP20',
+    donateLinkLabel: cleanSingleLine(config.donateLinkLabel, 40) || 'Soutenir en ligne',
+    donateLinkUrl: rawDonateUrl,
+    updatedAt: Date.now()
+  };
+
+  try {
+    await setDoc(doc(db, 'app_config', 'monetization'), {
+      enabled: safe.enabled,
+      supportMessage: safe.supportMessage,
+      binancePayId: safe.binancePayId,
+      usdtAddress: safe.usdtAddress,
+      usdtNetwork: safe.usdtNetwork,
+      donateLinkLabel: safe.donateLinkLabel,
+      donateLinkUrl: safe.donateLinkUrl,
+      updatedAt: serverTimestamp()
+    });
+    return safe;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'app_config/monetization');
+  }
+}
+
+export async function fetchAppUpdateConfig(): Promise<AppUpdateConfig> {
+  try {
+    const ref = doc(db, 'app_config', 'app_update');
+    let snap;
+    try {
+      snap = await getDocFromServer(ref);
+    } catch {
+      snap = await getDoc(ref);
+    }
+    if (!snap.exists()) return DEFAULT_APP_UPDATE;
+    const data = snap.data();
+    return {
+      latestVersionCode: Math.max(1, Number(data.latestVersionCode || 1)),
+      latestVersionName: cleanSingleLine(String(data.latestVersionName || ''), 30) || '1.0.0',
+      minSupportedVersionCode: Math.max(1, Number(data.minSupportedVersionCode || 1)),
+      apkUrl: cleanHttpsUrl(String(data.apkUrl || '')),
+      changelog: String(data.changelog || '').replace(/\r/g, '').trim().slice(0, 1000),
+      forceUpdate: Boolean(data.forceUpdate),
+      updatedAt: toNullableMillis(data.updatedAt) || 0
+    };
+  } catch {
+    return DEFAULT_APP_UPDATE;
+  }
+}
+
+export async function saveAppUpdateConfigAsAdmin(
+  config: AppUpdateConfig
+): Promise<AppUpdateConfig> {
+  const safe = normalizeAdminUpdateConfig(config);
+  try {
+    await setDoc(doc(db, 'app_config', 'app_update'), {
+      latestVersionCode: safe.latestVersionCode,
+      latestVersionName: safe.latestVersionName,
+      minSupportedVersionCode: safe.minSupportedVersionCode,
+      apkUrl: safe.apkUrl,
+      changelog: safe.changelog,
+      forceUpdate: safe.forceUpdate,
+      updatedAt: serverTimestamp()
+    });
+    return { ...safe, updatedAt: Date.now() };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'app_config/app_update');
   }
 }
 

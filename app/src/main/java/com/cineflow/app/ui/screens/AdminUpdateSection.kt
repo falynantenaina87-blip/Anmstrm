@@ -1,7 +1,6 @@
 package com.cineflow.app.ui.screens
 
 import android.widget.Toast
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,6 +31,7 @@ private val UpdAdminMuted = Color(0xFFDCD9EA)
 private val UpdAdminSubtle = Color(0xFFB4B0C8)
 private val UpdAdminSuccess = Color(0xFF10B981)
 private val UpdAdminAmber = Color(0xFFF59E0B)
+private val UpdAdminDanger = Color(0xFFDC2626)
 
 @Composable
 fun AdminUpdatePanel(
@@ -42,18 +42,65 @@ fun AdminUpdatePanel(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var latestCodeStr by remember(initialConfig) { mutableStateOf(initialConfig.latestVersionCode.toString()) }
-    var latestName by remember(initialConfig) { mutableStateOf(initialConfig.latestVersionName) }
-    var minCodeStr by remember(initialConfig) { mutableStateOf(initialConfig.minSupportedVersionCode.toString()) }
+    val currentCode = BuildConfig.VERSION_CODE
+    val currentName = BuildConfig.VERSION_NAME
+    val hasRemoteDoc = initialConfig.updatedAt > 0L
+
+    var latestCodeStr by remember(initialConfig) {
+        mutableStateOf(
+            (if (hasRemoteDoc) initialConfig.latestVersionCode else currentCode).toString()
+        )
+    }
+    var latestName by remember(initialConfig) {
+        mutableStateOf(
+            if (hasRemoteDoc) initialConfig.latestVersionName else currentName
+        )
+    }
+    var minCodeStr by remember(initialConfig) {
+        mutableStateOf(initialConfig.minSupportedVersionCode.toString())
+    }
     var apkUrl by remember(initialConfig) { mutableStateOf(initialConfig.apkUrl) }
     var changelog by remember(initialConfig) { mutableStateOf(initialConfig.changelog) }
     var forceUpdate by remember(initialConfig) { mutableStateOf(initialConfig.forceUpdate) }
 
     var isSaving by remember { mutableStateOf(false) }
     var localStatus by remember { mutableStateOf<String?>(null) }
+    var localError by remember { mutableStateOf<String?>(null) }
 
-    val currentCode = BuildConfig.VERSION_CODE
-    val currentName = BuildConfig.VERSION_NAME
+    fun persistConfig(target: AppUpdateConfig, successMsg: String) {
+        val cleanUrl = target.apkUrl.trim()
+        if (cleanUrl.isNotBlank() && !cleanUrl.startsWith("https://")) {
+            localError = "L'URL de l'APK doit impérativement débuter par https://"
+            Toast.makeText(context, localError, Toast.LENGTH_LONG).show()
+            return
+        }
+
+        scope.launch {
+            isSaving = true
+            localStatus = null
+            localError = null
+            runCatching {
+                AppUpdateRepository.saveUpdateConfigAsAdmin(context, target.copy(apkUrl = cleanUrl))
+            }.onSuccess { saved ->
+                latestCodeStr = saved.latestVersionCode.toString()
+                latestName = saved.latestVersionName
+                minCodeStr = saved.minSupportedVersionCode.toString()
+                apkUrl = saved.apkUrl
+                changelog = saved.changelog
+                forceUpdate = saved.forceUpdate
+                onConfigSaved(saved)
+                localStatus = successMsg
+                Toast.makeText(context, successMsg, Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                localError = err.localizedMessage ?: "Échec de l'enregistrement Firestore."
+                onError(err)
+            }
+            isSaving = false
+        }
+    }
+
+    val isCurrentBlocked = initialConfig.isObsolete(currentCode)
+    val isOldOnlyBlocked = !isCurrentBlocked && initialConfig.minSupportedVersionCode > 1
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -92,11 +139,46 @@ fun AdminUpdatePanel(
                     }
 
                     Text(
-                        text = "Contrôlez à distance le déploiement des APK (hébergés sur Supabase Storage ou votre CDN) et rendez obsolètes les anciennes versions pour forcer les utilisateurs à se mettre à jour.",
+                        text = "Activez ou coupez l'accès des anciennes versions en 1 clic directement depuis ici, sans rien modifier sur Firestore, Supabase ou GitHub.",
                         color = UpdAdminMuted,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
+
+                    Surface(
+                        color = when {
+                            isCurrentBlocked -> Color(0x44DC2626)
+                            isOldOnlyBlocked -> Color(0x33F59E0B)
+                            else -> Color(0x2210B981)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                when {
+                                    isCurrentBlocked -> Color(0x88F87171)
+                                    isOldOnlyBlocked -> Color(0x66FBBF24)
+                                    else -> Color(0x5534D399)
+                                },
+                                RoundedCornerShape(10.dp)
+                            )
+                    ) {
+                        Text(
+                            text = when {
+                                isCurrentBlocked ->
+                                    "⛔ Verrou actif : TOUTES les versions ≤ v$currentName (code $currentCode) sont bloquées"
+                                isOldOnlyBlocked ->
+                                    "⚠️ Obsolescence partielle : versions < code ${initialConfig.minSupportedVersionCode} bloquées"
+                                else ->
+                                    "✅ Aucun blocage actif : toutes les versions peuvent accéder à l'application"
+                            },
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -144,7 +226,123 @@ fun AdminUpdatePanel(
             }
         }
 
-        // 2. Configuration de la nouvelle version
+        // 2. Actions rapides d'obsolescence (1 clic)
+        item {
+            Surface(
+                color = UpdAdminSurface,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, UpdAdminBorder, RoundedCornerShape(16.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "1. Actions rapides d'obsolescence (Kill Switch)",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Text(
+                        text = "Fonctionne immédiatement sur tous les téléphones même sans lien APK. Toute personne ouvrant ou reprenant une version bloquée sera stoppée.",
+                        color = UpdAdminMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+
+                    Button(
+                        enabled = !isSaving,
+                        onClick = {
+                            val baseLatest = maxOf(latestCodeStr.toIntOrNull() ?: currentCode, currentCode)
+                            persistConfig(
+                                AppUpdateConfig(
+                                    latestVersionCode = baseLatest,
+                                    latestVersionName = latestName.trim().ifBlank { currentName },
+                                    minSupportedVersionCode = currentCode,
+                                    apkUrl = apkUrl.trim(),
+                                    changelog = changelog.trim(),
+                                    forceUpdate = true
+                                ),
+                                "Anciennes versions (< v$currentName) rendues obsolètes ✓"
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = UpdAdminCrimson),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Bloquer anciennes versions (< v$currentName)",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+
+                    Button(
+                        enabled = !isSaving,
+                        onClick = {
+                            val blockedTarget = currentCode + 1
+                            val baseLatest = maxOf(latestCodeStr.toIntOrNull() ?: blockedTarget, blockedTarget)
+                            persistConfig(
+                                AppUpdateConfig(
+                                    latestVersionCode = baseLatest,
+                                    latestVersionName = latestName.trim().ifBlank { currentName },
+                                    minSupportedVersionCode = blockedTarget,
+                                    apkUrl = apkUrl.trim(),
+                                    changelog = changelog.trim(),
+                                    forceUpdate = true
+                                ),
+                                "Accès bloqué pour toutes les versions (y compris v$currentName) ✓"
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = UpdAdminDanger),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Bloquer aussi v$currentName (Maintenance / Sans lien)",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+
+                    if (initialConfig.minSupportedVersionCode > 1 || initialConfig.forceUpdate) {
+                        OutlinedButton(
+                            enabled = !isSaving,
+                            onClick = {
+                                val baseLatest = maxOf(latestCodeStr.toIntOrNull() ?: currentCode, currentCode)
+                                persistConfig(
+                                    AppUpdateConfig(
+                                        latestVersionCode = baseLatest,
+                                        latestVersionName = latestName.trim().ifBlank { currentName },
+                                        minSupportedVersionCode = 1,
+                                        apkUrl = apkUrl.trim(),
+                                        changelog = changelog.trim(),
+                                        forceUpdate = false
+                                    ),
+                                    "Blocage levé : toutes les versions sont réactivées ✓"
+                                )
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Lever le blocage (Tout réactiver)",
+                                color = UpdAdminSuccess,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Configuration avancée / nouvelle version
         item {
             Surface(
                 color = UpdAdminSurface,
@@ -158,7 +356,7 @@ fun AdminUpdatePanel(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "1. Définir la version la plus récente",
+                        text = "2. Paramètres personnalisés & lien APK (optionnel)",
                         color = Color.White,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
@@ -171,7 +369,7 @@ fun AdminUpdatePanel(
                         OutlinedTextField(
                             value = latestCodeStr,
                             onValueChange = { latestCodeStr = it.filter(Char::isDigit) },
-                            label = { Text("Code version (ex: 14)", fontSize = 12.sp) },
+                            label = { Text("Code cible (ex: 15)", fontSize = 12.sp) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
                             singleLine = true,
@@ -185,7 +383,7 @@ fun AdminUpdatePanel(
                         OutlinedTextField(
                             value = latestName,
                             onValueChange = { latestName = it.take(30) },
-                            label = { Text("Nom version (ex: 1.4.7)", fontSize = 12.sp) },
+                            label = { Text("Nom version (ex: 1.4.8)", fontSize = 12.sp) },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
@@ -198,10 +396,26 @@ fun AdminUpdatePanel(
                     }
 
                     OutlinedTextField(
+                        value = minCodeStr,
+                        onValueChange = { minCodeStr = it.filter(Char::isDigit) },
+                        label = { Text("Version minimale autorisée (minSupportedVersionCode)", fontSize = 12.sp) },
+                        placeholder = { Text("Ex: 15 pour bloquer v14", fontSize = 12.sp, color = UpdAdminSubtle) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = UpdAdminCrimson,
+                            unfocusedBorderColor = UpdAdminBorder,
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        )
+                    )
+
+                    OutlinedTextField(
                         value = apkUrl,
                         onValueChange = { apkUrl = it },
-                        label = { Text("Lien direct HTTPS vers l'APK", fontSize = 12.sp) },
-                        placeholder = { Text("https://xxx.supabase.co/storage/v1/object/public/app-updates/app.apk", fontSize = 11.sp, color = UpdAdminSubtle) },
+                        label = { Text("Lien direct HTTPS vers l'APK (optionnel)", fontSize = 12.sp) },
+                        placeholder = { Text("Laisser vide pour maintenance bloquante sans lien", fontSize = 11.sp, color = UpdAdminSubtle) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -215,57 +429,11 @@ fun AdminUpdatePanel(
                     OutlinedTextField(
                         value = changelog,
                         onValueChange = { changelog = it.take(1000) },
-                        label = { Text("Nouveautés / Changelog (visible par les utilisateurs)", fontSize = 12.sp) },
-                        placeholder = { Text("• Correction des lecteurs\n• Ajout du nouveau catalogue", fontSize = 12.sp, color = UpdAdminSubtle) },
+                        label = { Text("Message / Changelog (visible par les utilisateurs)", fontSize = 12.sp) },
+                        placeholder = { Text("• Nouvelle mise à jour en préparation", fontSize = 12.sp, color = UpdAdminSubtle) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 90.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = UpdAdminCrimson,
-                            unfocusedBorderColor = UpdAdminBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        )
-                    )
-                }
-            }
-        }
-
-        // 3. Obsolescence et verrouillage
-        item {
-            Surface(
-                color = UpdAdminSurface,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, UpdAdminBorder, RoundedCornerShape(16.dp))
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "2. Rendre obsolètes les anciennes versions (Kill Switch)",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Text(
-                        text = "Toute version d'Animstream dont le versionCode est inférieur à la version minimale ci-dessous sera immédiatement bloquée. L'utilisateur ne pourra rien faire d'autre que mettre à jour.",
-                        color = UpdAdminMuted,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
-                    )
-
-                    OutlinedTextField(
-                        value = minCodeStr,
-                        onValueChange = { minCodeStr = it.filter(Char::isDigit) },
-                        label = { Text("Version minimale autorisée (minSupportedVersionCode)", fontSize = 12.sp) },
-                        placeholder = { Text("Ex: 13", fontSize = 12.sp, color = UpdAdminSubtle) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
+                            .heightIn(min = 84.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = UpdAdminCrimson,
                             unfocusedBorderColor = UpdAdminBorder,
@@ -281,7 +449,7 @@ fun AdminUpdatePanel(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Forcer la mise à jour (Bloquant)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Empêche de fermer la fenêtre de mise à jour même pour les versions non obsolètes", color = UpdAdminSubtle, fontSize = 11.sp)
+                            Text("Bloque aussi toute version < Code cible même sans modifier la version minimale", color = UpdAdminSubtle, fontSize = 11.sp)
                         }
                         Switch(
                             checked = forceUpdate,
@@ -296,83 +464,42 @@ fun AdminUpdatePanel(
             }
         }
 
-        // 4. Guide d'hébergement Supabase Storage
+        // 4. Bouton Enregistrer + retours visibles
         item {
-            Surface(
-                color = UpdAdminSurface,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, UpdAdminBorder, RoundedCornerShape(16.dp))
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "💡 Où déposer votre fichier APK (Hors GitHub) ?",
-                        color = UpdAdminAmber,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "1. Connectez-vous à votre console Supabase.\n" +
-                            "2. Allez dans 'Storage' et créez un bucket Public nommé 'app-updates'.\n" +
-                            "3. Déposez-y votre fichier APK (ex: animstream-1.4.7.apk).\n" +
-                            "4. Cliquez sur 'Get Public URL' et collez le lien dans le champ ci-dessus.\n" +
-                            "5. Cliquez sur 'Sauvegarder'. Dès lors, tous les utilisateurs recevront l'alerte et téléchargeront l'APK directement dans l'application !",
-                        color = UpdAdminMuted,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp
-                    )
-                }
+            if (!localError.isNullOrBlank()) {
+                Text(
+                    text = localError.orEmpty(),
+                    color = Color(0xFFFCA5A5),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                )
             }
-        }
-
-        // 5. Bouton Enregistrer
-        item {
-            if (localStatus != null) {
+            if (!localStatus.isNullOrBlank()) {
                 Text(
                     text = localStatus.orEmpty(),
                     color = UpdAdminSuccess,
                     fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 4.dp)
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
                 )
             }
 
             Button(
                 onClick = {
-                    val parsedLatestCode = latestCodeStr.toIntOrNull() ?: currentCode
-                    val parsedMinCode = minCodeStr.toIntOrNull() ?: 1
-                    val cleanUrl = apkUrl.trim()
-
-                    if (cleanUrl.isNotBlank() && !cleanUrl.startsWith("https://")) {
-                        Toast.makeText(context, "L'URL de l'APK doit impérativement débuter par https://", Toast.LENGTH_LONG).show()
-                        return@Button
-                    }
-
-                    scope.launch {
-                        isSaving = true
-                        localStatus = null
-                        runCatching {
-                            val newConfig = AppUpdateConfig(
-                                latestVersionCode = parsedLatestCode,
-                                latestVersionName = latestName.trim().ifBlank { currentName },
-                                minSupportedVersionCode = parsedMinCode,
-                                apkUrl = cleanUrl,
-                                changelog = changelog.trim(),
-                                forceUpdate = forceUpdate
-                            )
-                            AppUpdateRepository.saveUpdateConfigAsAdmin(context, newConfig)
-                        }.onSuccess { saved ->
-                            onConfigSaved(saved)
-                            localStatus = "Configuration de mise à jour enregistrée avec succès !"
-                            Toast.makeText(context, "Mise à jour enregistrée !", Toast.LENGTH_SHORT).show()
-                        }.onFailure { err ->
-                            onError(err)
-                        }
-                        isSaving = false
-                    }
+                    val parsedMinCode = (minCodeStr.toIntOrNull() ?: 1).coerceIn(1, 1_000_000)
+                    val rawLatest = latestCodeStr.toIntOrNull() ?: currentCode
+                    val effectiveLatestCode = maxOf(rawLatest, parsedMinCode).coerceIn(1, 1_000_000)
+                    persistConfig(
+                        AppUpdateConfig(
+                            latestVersionCode = effectiveLatestCode,
+                            latestVersionName = latestName.trim().ifBlank { currentName },
+                            minSupportedVersionCode = parsedMinCode,
+                            apkUrl = apkUrl.trim(),
+                            changelog = changelog.trim(),
+                            forceUpdate = forceUpdate
+                        ),
+                        "Configuration de mise à jour enregistrée ✓"
+                    )
                 },
                 enabled = !isSaving,
                 colors = ButtonDefaults.buttonColors(containerColor = UpdAdminCrimson),

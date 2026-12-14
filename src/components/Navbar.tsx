@@ -8,9 +8,8 @@ export type AnimeFilterSection = 'discover' | 'popular' | 'newest' | 'favorites'
 
 interface NavbarProps {
   onBrandClick: () => void;
-  onOpenFavorites: () => void;
-  isFavoritesActive: boolean;
-  favoritesCount: number;
+  showDonateButton: boolean;
+  onOpenDonate: () => void;
   onOpenInfo: () => void;
   onRefresh: () => void;
   isRefreshing: boolean;
@@ -35,9 +34,8 @@ function formatNotifDate(ms: number): string {
 
 export const Navbar: React.FC<NavbarProps> = ({
   onBrandClick,
-  onOpenFavorites,
-  isFavoritesActive,
-  favoritesCount,
+  showDonateButton,
+  onOpenDonate,
   onOpenInfo,
   onRefresh,
   isRefreshing,
@@ -83,7 +81,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <AnimstreamScriptWordmark className="h-5 sm:h-7 w-auto shrink-0" />
         </button>
 
-        {/* Right: 4 functional icons matching mockup (Bell, Info, Refresh, Red Heart) */}
+        {/* Right: Bell, Info, Refresh, plus conditional Red Heart for Donations when enabled */}
         <div className="flex items-center gap-0 sm:gap-1.5 shrink-0">
           {/* 1. Notifications Bell */}
           <div className="relative" ref={notifBoxRef}>
@@ -194,23 +192,18 @@ export const Navbar: React.FC<NavbarProps> = ({
             />
           </button>
 
-          {/* 4. Red Heart Favorites shortcut */}
-          <button
-            type="button"
-            onClick={onOpenFavorites}
-            aria-label="Mes animés favoris"
-            title="Favoris"
-            className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-              isFavoritesActive ? 'bg-white/15' : 'hover:bg-white/10'
-            }`}
-          >
-            <Heart className="w-5 h-5 sm:w-6 sm:h-6 fill-[#DC2626] text-[#DC2626]" />
-            {favoritesCount > 0 && (
-              <span className="absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[#EAB84B] text-[#2B192A] text-[10px] font-extrabold flex items-center justify-center tabular-nums">
-                {favoritesCount > 99 ? '99+' : favoritesCount}
-              </span>
-            )}
-          </button>
+          {/* 4. Red Heart Donations shortcut (only visible when donations are enabled) */}
+          {showDonateButton && (
+            <button
+              type="button"
+              onClick={onOpenDonate}
+              aria-label="Soutenir Animstream"
+              title="Soutenir le projet"
+              className="w-10 h-10 sm:w-11 sm:h-11 rounded-full hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <Heart className="w-5 h-5 sm:w-6 sm:h-6 fill-[#DC2626] text-[#DC2626]" />
+            </button>
+          )}
         </div>
       </div>
     </header>

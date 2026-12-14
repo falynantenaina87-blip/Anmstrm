@@ -269,6 +269,25 @@ function extractQualitiesFromText(text: string): CanonicalQuality[] {
       found.add(mapHeightToBucket(h));
     }
   }
+
+  // VOE / Voembed quality suffixes in URL (e.g. jbcd9nkbexbz_n = 1080p, _l = 480p, _h = 720p)
+  const voeMatch = text.match(/_(n|h|l|m|s)(?:\/index|-v\d|\.m3u8)/i);
+  if (voeMatch) {
+    const code = voeMatch[1].toLowerCase();
+    if (code === 'n') {
+      found.add('1080p');
+      found.add('480p');
+    } else if (code === 'h') {
+      found.add('720p');
+      found.add('480p');
+    } else if (code === 'l') {
+      found.add('480p');
+      found.add('1080p');
+    } else if (code === 'm' || code === 's') {
+      found.add('360p');
+    }
+  }
+
   return sortQualitiesDesc(Array.from(found));
 }
 
@@ -431,11 +450,28 @@ function extractProviderSpecificUrls(text: string, pageUrl: string): string[] {
     found.push(normalizeUrl(mixMatch[1]));
   }
 
-  // 3. VOE / Obfuscated base64 JSON / Rot13
+  // 3. VOE / Obfuscated base64 JSON / Rot13 / HLS sources
   const voeJsonRegex = /["'](?:file|source|hls|mp4|url)["']\s*:\s*["']((?:https?:|\/\/)[^"']+)["']/gi;
   for (const m of text.matchAll(voeJsonRegex)) {
     const candidate = normalizeUrl(m[1]);
-    if (isLikelyStreamUrl(candidate)) found.push(candidate);
+    if (isLikelyStreamUrl(candidate)) {
+      found.push(candidate);
+      if (candidate.includes('_n/index-v1-a1.m3u8')) {
+        found.push(candidate.replace('_n/index-v1-a1.m3u8', '_l/index-v1-a1.m3u8'));
+      } else if (candidate.includes('_l/index-v1-a1.m3u8')) {
+        found.push(candidate.replace('_l/index-v1-a1.m3u8', '_n/index-v1-a1.m3u8'));
+      }
+    }
+  }
+
+  // VOE script redirection pattern (e.g. window.location.href = 'https://voe.sx/e/...')
+  const voeRedirectRegex = /window\.location\.href\s*=\s*['"]((?:https?:|\/\/)[^'"]*(?:voe|embed)[^'"]*)['"]/i;
+  const redirectMatch = text.match(voeRedirectRegex);
+  if (redirectMatch?.[1]) {
+    const redirUrl = normalizeUrl(redirectMatch[1]);
+    if (isAllowedRemoteUrl(redirUrl)) {
+      found.push(redirUrl);
+    }
   }
 
   return found;
@@ -939,8 +975,27 @@ async function startServer() {
       });
     }
 
+    const isVoeCandidate = (c: RobotCandidateInput): boolean => {
+      const s = (c.nom_serveur || '').toLowerCase();
+      const u = (c.url_iframe || '').toLowerCase();
+      return (
+        s.includes('voe') ||
+        s.includes('voembed') ||
+        u.includes('voe.') ||
+        u.includes('voe-') ||
+        u.includes('voembed') ||
+        u.includes('/embed-')
+      );
+    };
+
+    const orderedCandidates = [...candidates].sort((a, b) => {
+      const aVoe = isVoeCandidate(a) ? 0 : 1;
+      const bVoe = isVoeCandidate(b) ? 0 : 1;
+      return aVoe - bVoe;
+    });
+
     const robotResults = await runRobotPool<RobotCandidateInput, RobotResult | null>(
-      candidates,
+      orderedCandidates,
       maxRobots,
       async cand => {
         const cleanIframe = normalizeUrl(cand.url_iframe || '');

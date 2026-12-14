@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   groupSupabaseCatalog,
   sortLecteurs,
+  isVoeLecteur,
   smartSearchWorks,
   normalizeLanguage,
   normalizeImageUrl,
@@ -30,6 +31,8 @@ import {
   isStreamEntryExpired,
   lecteurMatchesDownloadLanguage,
   normalizeDownloadLanguage,
+  adjustVoeStreamQualityUrl,
+  extractQualitiesFromLabel,
   selectBestStreamForQuality
 } from './streamExtractor';
 import {
@@ -882,5 +885,44 @@ test('detectStreamsFromLecteurs partitions detectionCache by language so VF and 
     globalThis.fetch = originalFetch;
     clearDetectionCacheForEpisode(epKey);
   }
+});
+
+test('isVoeLecteur detects VOE, voembed, and embed variants', () => {
+  assert.equal(isVoeLecteur({ nom_serveur: 'LECTEUR VOE' }), true);
+  assert.equal(isVoeLecteur({ nom_serveur: 'VOE', fournisseur: 'voembed' }), true);
+  assert.equal(isVoeLecteur({ url_iframe: 'https://embed1-voe.test/embed-jbcd9nkbexbz.html' }), true);
+  assert.equal(isVoeLecteur({ url_iframe: 'https://voe.sx/e/xyz' }), true);
+  assert.equal(isVoeLecteur({ nom_serveur: 'LECTEUR myTV', fournisseur: 'myTV' }), false);
+  assert.equal(isVoeLecteur({ nom_serveur: 'MOON', url_iframe: 'https://moon.to/1' }), false);
+});
+
+test('sortLecteurs orders VOE / voembed lecteur before other servers within same language', () => {
+  const lecteurs: MergedLecteur[] = [
+    { id: '1', film_id: '10', nom_serveur: 'LECTEUR Stape', url_iframe: 'https://stape.to/1', langue: 'VOSTFR', statut: 'actif', qualite: 'HD' },
+    { id: '2', film_id: '10', nom_serveur: 'LECTEUR myTV', url_iframe: 'https://mytv.to/1', langue: 'VOSTFR', statut: 'actif', qualite: 'HD' },
+    { id: '3', film_id: '10', nom_serveur: 'LECTEUR VOE', url_iframe: 'https://embed1-voe.test/embed-jbcd9nkbexbz.html', langue: 'VOSTFR', statut: 'actif', qualite: 'HD' },
+    { id: '4', film_id: '10', nom_serveur: 'LECTEUR MOON', url_iframe: 'https://moon.to/1', langue: 'VOSTFR', statut: 'actif', qualite: 'HD' }
+  ];
+
+  const sorted = sortLecteurs(lecteurs);
+  assert.equal(sorted[0].id, '3'); // VOE is prioritized first!
+  assert.equal(sorted[0].nom_serveur, 'LECTEUR VOE');
+  assert.equal(sorted.length, 4); // Other active readers remain present
+});
+
+test('adjustVoeStreamQualityUrl and extractQualitiesFromLabel map VOE 1080p and 480p streams accurately', () => {
+  const voe1080Url = 'https://host2.test/hls2/03/02190/jbcd9nkbexbz_n/index-v1-a1.m3u8?t=token123&s=123';
+  const voe480Url = 'https://host2.test/hls2/03/02190/jbcd9nkbexbz_l/index-v1-a1.m3u8?t=token123&s=123';
+
+  const qs = extractQualitiesFromLabel(voe1080Url);
+  assert.deepEqual(qs, ['1080p', '480p']);
+
+  // When requesting 480p, URL transitions from _n to _l
+  const adjusted480 = adjustVoeStreamQualityUrl(voe1080Url, '480p');
+  assert.equal(adjusted480, voe480Url);
+
+  // When requesting 1080p, URL transitions from _l to _n
+  const adjusted1080 = adjustVoeStreamQualityUrl(voe480Url, '1080p');
+  assert.equal(adjusted1080, voe1080Url);
 });
 

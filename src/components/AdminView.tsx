@@ -3,13 +3,16 @@ import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/aut
 import {
   ArrowLeft,
   CheckCircle2,
+  CloudDownload,
   Flag,
+  Heart,
   Loader2,
   LogIn,
   LogOut,
   MessageSquare,
   RefreshCw,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Trash2
 } from 'lucide-react';
@@ -17,20 +20,29 @@ import { auth, googleProvider } from '../firebase';
 import {
   AnimeComment,
   AnimeReport,
+  AppUpdateConfig,
+  DEFAULT_APP_UPDATE,
+  DEFAULT_MONETIZATION,
   deleteCommentAsAdmin,
   fetchAllReportsForAdmin,
+  fetchAppUpdateConfig,
+  fetchMonetizationConfig,
   fetchRecentCommentsForAdmin,
+  MonetizationConfig,
   replyToCommentAsAdmin,
   ReportReason,
-  resolveReportAndNotify
+  resolveReportAndNotify,
+  saveAppUpdateConfigAsAdmin,
+  saveMonetizationConfigAsAdmin
 } from '../services/communityService';
+import { isAppObsolete } from '../utils/appConfigHelpers';
 
 interface AdminViewProps {
   onExit: () => void;
   onNotify?: (msg: string) => void;
 }
 
-type AdminTab = 'reports' | 'comments';
+type AdminTab = 'reports' | 'comments' | 'donations' | 'updates';
 
 const REASON_LABELS: Record<ReportReason, string> = {
   indisponible: 'Indisponible',
@@ -64,6 +76,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
 
   const [reports, setReports] = useState<AnimeReport[]>([]);
   const [comments, setComments] = useState<AnimeComment[]>([]);
+  const [monetizationConfig, setMonetizationConfig] =
+    useState<MonetizationConfig>(DEFAULT_MONETIZATION);
+  const [updateConfig, setUpdateConfig] = useState<AppUpdateConfig>(DEFAULT_APP_UPDATE);
+  const [isSavingConfig, setIsSavingConfig] = useState(false);
   const [isLoadingData, setIsLoadingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
 
@@ -84,12 +100,20 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
     setIsLoadingData(true);
     setDataError(null);
     try {
-      const [fetchedReports, fetchedComments] = await Promise.all([
+      const [fetchedReports, fetchedComments, fetchedMoney, fetchedUpdate] = await Promise.all([
         fetchAllReportsForAdmin(),
-        fetchRecentCommentsForAdmin()
+        fetchRecentCommentsForAdmin(),
+        fetchMonetizationConfig(),
+        fetchAppUpdateConfig()
       ]);
       setReports(fetchedReports);
       setComments(fetchedComments);
+      setMonetizationConfig(fetchedMoney);
+      setUpdateConfig(
+        fetchedUpdate.updatedAt > 0
+          ? fetchedUpdate
+          : { ...fetchedUpdate, latestVersionCode: 14, latestVersionName: '1.4.7' }
+      );
     } catch {
       setDataError(
         'Accès refusé ou erreur de chargement. Connectez-vous avec le compte administrateur autorisé.'
@@ -284,8 +308,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
               onClick={() => setActiveTab('reports')}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                 activeTab === 'reports'
-                  ? 'bg-rose-600 text-white'
-                  : 'bg-[#11131B] border border-white/[0.08] text-zinc-300 hover:text-white'
+                  ? 'bg-[#5F222A] text-white'
+                  : 'bg-[#3A2338] border border-white/10 text-[#DCD9EA] hover:text-white'
               }`}
             >
               <Flag className="w-4 h-4" />
@@ -302,8 +326,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
               onClick={() => setActiveTab('comments')}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                 activeTab === 'comments'
-                  ? 'bg-rose-600 text-white'
-                  : 'bg-[#11131B] border border-white/[0.08] text-zinc-300 hover:text-white'
+                  ? 'bg-[#5F222A] text-white'
+                  : 'bg-[#3A2338] border border-white/10 text-[#DCD9EA] hover:text-white'
               }`}
             >
               <MessageSquare className="w-4 h-4" />
@@ -314,9 +338,393 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                 </span>
               )}
             </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('donations')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
+                activeTab === 'donations'
+                  ? 'bg-[#5F222A] text-white'
+                  : 'bg-[#3A2338] border border-white/10 text-[#DCD9EA] hover:text-white'
+              }`}
+            >
+              <Heart className="w-4 h-4 text-[#DC2626] fill-[#DC2626]" />
+              <span>{monetizationConfig.enabled ? 'Dons ✓' : 'Dons'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('updates')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
+                activeTab === 'updates'
+                  ? 'bg-[#5F222A] text-white'
+                  : 'bg-[#3A2338] border border-white/10 text-[#DCD9EA] hover:text-white'
+              }`}
+            >
+              <CloudDownload className="w-4 h-4 text-[#EAB84B]" />
+              <span>MàJ & Obsolescence</span>
+            </button>
           </div>
 
-          {activeTab === 'reports' ? (
+          {activeTab === 'donations' ? (
+            <div className="bg-[#3A2338] border border-white/15 rounded-3xl p-6 space-y-5">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-white">
+                    Dons & Soutien (100% Sans Pub)
+                  </h2>
+                  <p className="text-xs text-[#DCD9EA] mt-1">
+                    Activez pour afficher le cœur rouge de don en haut à droite de l’application.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={monetizationConfig.enabled}
+                    onChange={e =>
+                      setMonetizationConfig(prev => ({ ...prev, enabled: e.target.checked }))
+                    }
+                    className="w-5 h-5 accent-[#5F222A] cursor-pointer"
+                  />
+                  <span className="text-sm font-bold text-white">
+                    {monetizationConfig.enabled ? 'Activé' : 'Désactivé'}
+                  </span>
+                </label>
+              </div>
+
+              <div className="grid gap-3.5 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                    Message de remerciement
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={280}
+                    value={monetizationConfig.supportMessage}
+                    onChange={e =>
+                      setMonetizationConfig(prev => ({ ...prev, supportMessage: e.target.value }))
+                    }
+                    placeholder="Animstream est 100% gratuit et sans pub. Merci pour votre soutien !"
+                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white placeholder-white/40 focus:outline-none focus:border-[#EAB84B]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                    Binance Pay ID
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={monetizationConfig.binancePayId}
+                    onChange={e =>
+                      setMonetizationConfig(prev => ({ ...prev, binancePayId: e.target.value }))
+                    }
+                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white focus:outline-none focus:border-[#EAB84B]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                    Adresse USDT ({monetizationConfig.usdtNetwork})
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={140}
+                    value={monetizationConfig.usdtAddress}
+                    onChange={e =>
+                      setMonetizationConfig(prev => ({ ...prev, usdtAddress: e.target.value }))
+                    }
+                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white focus:outline-none focus:border-[#EAB84B]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                    Libellé bouton externe
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={40}
+                    value={monetizationConfig.donateLinkLabel}
+                    onChange={e =>
+                      setMonetizationConfig(prev => ({ ...prev, donateLinkLabel: e.target.value }))
+                    }
+                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white focus:outline-none focus:border-[#EAB84B]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                    Lien HTTPS de don (PayPal.me / Ko-fi…)
+                  </label>
+                  <input
+                    type="url"
+                    maxLength={500}
+                    value={monetizationConfig.donateLinkUrl}
+                    onChange={e =>
+                      setMonetizationConfig(prev => ({ ...prev, donateLinkUrl: e.target.value }))
+                    }
+                    placeholder="https://..."
+                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white placeholder-white/40 focus:outline-none focus:border-[#EAB84B]"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={isSavingConfig}
+                onClick={async () => {
+                  setIsSavingConfig(true);
+                  setDataError(null);
+                  try {
+                    const saved = await saveMonetizationConfigAsAdmin(monetizationConfig);
+                    setMonetizationConfig(saved);
+                    onNotify?.('Configuration des dons enregistrée ✓');
+                  } catch (err) {
+                    setDataError(
+                      err instanceof Error ? err.message : 'Erreur lors de l’enregistrement des dons.'
+                    );
+                  } finally {
+                    setIsSavingConfig(false);
+                  }
+                }}
+                className="h-11 px-5 rounded-xl bg-[#5F222A] hover:bg-[#7A2B36] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                {isSavingConfig && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>Enregistrer les dons</span>
+              </button>
+            </div>
+          ) : activeTab === 'updates' ? (
+            <div className="bg-[#3A2338] border border-white/15 rounded-3xl p-6 space-y-5">
+              <div className="space-y-1">
+                <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
+                  <ShieldAlert className="w-5 h-5 text-[#EAB84B]" />
+                  <span>Contrôle d’obsolescence & Mises à jour Android</span>
+                </h2>
+                <p className="text-xs text-[#DCD9EA]">
+                  Bloquez les anciennes versions ou même la version v1.4.7 (code 14) en 1 clic, sans rien toucher sur Firestore, Supabase ou GitHub.
+                </p>
+              </div>
+
+              <div
+                className={`rounded-2xl p-3.5 border text-xs font-semibold ${
+                  isAppObsolete(updateConfig, 14)
+                    ? 'bg-rose-950/50 border-rose-400/50 text-rose-100'
+                    : updateConfig.minSupportedVersionCode > 1
+                    ? 'bg-amber-950/40 border-amber-400/40 text-amber-100'
+                    : 'bg-emerald-950/40 border-emerald-400/40 text-emerald-100'
+                }`}
+              >
+                {isAppObsolete(updateConfig, 14)
+                  ? `⛔ Verrou actif : toutes les versions Android ≤ code 14 sont bloquées`
+                  : updateConfig.minSupportedVersionCode > 1
+                  ? `⚠️ Versions Android < code ${updateConfig.minSupportedVersionCode} bloquées`
+                  : '✅ Aucun blocage actif : toutes les versions fonctionnent'}
+              </div>
+
+              <div className="flex flex-wrap gap-2.5">
+                <button
+                  type="button"
+                  disabled={isSavingConfig}
+                  onClick={async () => {
+                    setIsSavingConfig(true);
+                    setDataError(null);
+                    try {
+                      const saved = await saveAppUpdateConfigAsAdmin({
+                        ...updateConfig,
+                        latestVersionCode: Math.max(updateConfig.latestVersionCode, 14),
+                        minSupportedVersionCode: 14,
+                        forceUpdate: true
+                      });
+                      setUpdateConfig(saved);
+                      onNotify?.('Anciennes versions (< v1.4.7) rendues obsolètes ✓');
+                    } catch (err) {
+                      setDataError(
+                        err instanceof Error ? err.message : 'Erreur Firestore.'
+                      );
+                    } finally {
+                      setIsSavingConfig(false);
+                    }
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-[#5F222A] hover:bg-[#7A2B36] disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer"
+                >
+                  Bloquer anciennes versions (&lt; code 14)
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isSavingConfig}
+                  onClick={async () => {
+                    setIsSavingConfig(true);
+                    setDataError(null);
+                    try {
+                      const saved = await saveAppUpdateConfigAsAdmin({
+                        ...updateConfig,
+                        latestVersionCode: Math.max(updateConfig.latestVersionCode, 15),
+                        minSupportedVersionCode: 15,
+                        forceUpdate: true
+                      });
+                      setUpdateConfig(saved);
+                      onNotify?.('Toutes les versions y compris v1.4.7 sont bloquées ✓');
+                    } catch (err) {
+                      setDataError(
+                        err instanceof Error ? err.message : 'Erreur Firestore.'
+                      );
+                    } finally {
+                      setIsSavingConfig(false);
+                    }
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-[#DC2626] hover:bg-red-500 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer"
+                >
+                  Bloquer aussi v1.4.7 (Maintenance / Sans lien)
+                </button>
+
+                {(updateConfig.minSupportedVersionCode > 1 || updateConfig.forceUpdate) && (
+                  <button
+                    type="button"
+                    disabled={isSavingConfig}
+                    onClick={async () => {
+                      setIsSavingConfig(true);
+                      setDataError(null);
+                      try {
+                        const saved = await saveAppUpdateConfigAsAdmin({
+                          ...updateConfig,
+                          minSupportedVersionCode: 1,
+                          forceUpdate: false
+                        });
+                        setUpdateConfig(saved);
+                        onNotify?.('Blocage levé : toutes les versions réactivées ✓');
+                      } catch (err) {
+                        setDataError(
+                          err instanceof Error ? err.message : 'Erreur Firestore.'
+                        );
+                      } finally {
+                        setIsSavingConfig(false);
+                      }
+                    }}
+                    className="px-4 py-2.5 rounded-xl border border-emerald-400/50 text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-50 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    Lever le blocage
+                  </button>
+                )}
+              </div>
+
+              <div className="grid gap-3.5 sm:grid-cols-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                    Code cible (latestVersionCode)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={updateConfig.latestVersionCode}
+                    onChange={e =>
+                      setUpdateConfig(prev => ({
+                        ...prev,
+                        latestVersionCode: Math.max(1, Number(e.target.value || 1))
+                      }))
+                    }
+                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white focus:outline-none focus:border-[#EAB84B]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                    Nom version
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={30}
+                    value={updateConfig.latestVersionName}
+                    onChange={e =>
+                      setUpdateConfig(prev => ({ ...prev, latestVersionName: e.target.value }))
+                    }
+                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white focus:outline-none focus:border-[#EAB84B]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                    Code min autorisé
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={updateConfig.minSupportedVersionCode}
+                    onChange={e =>
+                      setUpdateConfig(prev => ({
+                        ...prev,
+                        minSupportedVersionCode: Math.max(1, Number(e.target.value || 1))
+                      }))
+                    }
+                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white focus:outline-none focus:border-[#EAB84B]"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                    Lien APK HTTPS (optionnel)
+                  </label>
+                  <input
+                    type="url"
+                    maxLength={500}
+                    value={updateConfig.apkUrl}
+                    onChange={e =>
+                      setUpdateConfig(prev => ({ ...prev, apkUrl: e.target.value }))
+                    }
+                    placeholder="Laisser vide pour blocage maintenance sans lien"
+                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white placeholder-white/40 focus:outline-none focus:border-[#EAB84B]"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                    Message / Nouveautés
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={1000}
+                    value={updateConfig.changelog}
+                    onChange={e =>
+                      setUpdateConfig(prev => ({ ...prev, changelog: e.target.value }))
+                    }
+                    className="w-full bg-[#2B192A] border border-white/15 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-[#EAB84B]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-white">
+                  <input
+                    type="checkbox"
+                    checked={updateConfig.forceUpdate}
+                    onChange={e =>
+                      setUpdateConfig(prev => ({ ...prev, forceUpdate: e.target.checked }))
+                    }
+                    className="w-4 h-4 accent-[#5F222A] cursor-pointer"
+                  />
+                  <span>Forcer la mise à jour (bloquant)</span>
+                </label>
+
+                <button
+                  type="button"
+                  disabled={isSavingConfig}
+                  onClick={async () => {
+                    setIsSavingConfig(true);
+                    setDataError(null);
+                    try {
+                      const saved = await saveAppUpdateConfigAsAdmin(updateConfig);
+                      setUpdateConfig(saved);
+                      onNotify?.('Configuration de mise à jour enregistrée ✓');
+                    } catch (err) {
+                      setDataError(
+                        err instanceof Error ? err.message : 'Erreur lors de l’enregistrement.'
+                      );
+                    } finally {
+                      setIsSavingConfig(false);
+                    }
+                  }}
+                  className="h-10 px-5 rounded-xl bg-[#5F222A] hover:bg-[#7A2B36] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  {isSavingConfig && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>Sauvegarder</span>
+                </button>
+              </div>
+            </div>
+          ) : activeTab === 'reports' ? (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center gap-2">
                 {(

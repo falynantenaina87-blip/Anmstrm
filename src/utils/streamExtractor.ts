@@ -6,6 +6,7 @@ import {
   LanguageCode,
   MergedLecteur
 } from '../types';
+import { isVoeLecteur } from './catalogLogic';
 
 export const DOWNLOAD_LANGUAGES: DownloadLanguage[] = ['VF', 'VOSTFR'];
 
@@ -187,6 +188,20 @@ export function sortQualitiesDesc(qualities: DownloadQuality[]): DownloadQuality
   );
 }
 
+export function adjustVoeStreamQualityUrl(url: string, targetQuality: DownloadQuality): string {
+  if (!url) return url;
+  if (targetQuality === '480p' || targetQuality === '360p' || targetQuality === '240p') {
+    return url.replace(/_(?:n|h)(\/index-v\d|\.m3u8)/i, '_l$1');
+  }
+  if (targetQuality === '720p') {
+    return url.replace(/_(?:n|l)(\/index-v\d|\.m3u8)/i, '_h$1');
+  }
+  if (targetQuality === '1080p') {
+    return url.replace(/_(?:l|h)(\/index-v\d|\.m3u8)/i, '_n$1');
+  }
+  return url;
+}
+
 export function extractQualitiesFromLabel(text: string): DownloadQuality[] {
   const found = new Set<DownloadQuality>();
   const upper = text.toUpperCase();
@@ -195,6 +210,25 @@ export function extractQualitiesFromLabel(text: string): DownloadQuality[] {
   if (upper.includes('480') || upper.includes('SD')) found.add('480p');
   if (upper.includes('360')) found.add('360p');
   if (upper.includes('240')) found.add('240p');
+
+  // VOE / Voembed quality suffixes in URL (e.g. jbcd9nkbexbz_n / _l / _h)
+  const voeMatch = text.match(/_(n|h|l|m|s)(?:\/index|-v\d|\.m3u8)/i);
+  if (voeMatch) {
+    const code = voeMatch[1].toLowerCase();
+    if (code === 'n') {
+      found.add('1080p');
+      found.add('480p');
+    } else if (code === 'h') {
+      found.add('720p');
+      found.add('480p');
+    } else if (code === 'l') {
+      found.add('480p');
+      found.add('1080p');
+    } else if (code === 'm' || code === 's') {
+      found.add('360p');
+    }
+  }
+
   return sortQualitiesDesc(Array.from(found));
 }
 
@@ -257,19 +291,35 @@ export function selectBestStreamForQuality(
       : orderedLangPool;
 
   if (targetQuality === 'Auto') {
-    return pool[0] || orderedLangPool[0] || null;
+    const autoPicked = pool[0] || orderedLangPool[0] || null;
+    return autoPicked;
   }
 
   const exactMatch = pool.find(r => r.qualities.includes(targetQuality));
-  if (exactMatch) return exactMatch;
+  let chosen: RobotDetectedStream | null = null;
+  if (exactMatch) {
+    chosen = exactMatch;
+  } else {
+    const targetRank = QUALITY_ORDER[targetQuality];
+    const scored = [...pool].sort((a, b) => {
+      const aBest = a.qualities.length > 0 ? Math.min(...a.qualities.map(q => Math.abs(QUALITY_ORDER[q] - targetRank))) : 99;
+      const bBest = b.qualities.length > 0 ? Math.min(...b.qualities.map(q => Math.abs(QUALITY_ORDER[q] - targetRank))) : 99;
+      return aBest - bBest;
+    });
+    chosen = scored[0] || pool[0] || null;
+  }
 
-  const targetRank = QUALITY_ORDER[targetQuality];
-  const scored = [...pool].sort((a, b) => {
-    const aBest = a.qualities.length > 0 ? Math.min(...a.qualities.map(q => Math.abs(QUALITY_ORDER[q] - targetRank))) : 99;
-    const bBest = b.qualities.length > 0 ? Math.min(...b.qualities.map(q => Math.abs(QUALITY_ORDER[q] - targetRank))) : 99;
-    return aBest - bBest;
-  });
-  return scored[0] || pool[0] || null;
+  if (chosen && chosen.streamUrl && /_(?:n|h|l|m|s)(?:\/index|-v\d|\.m3u8)/i.test(chosen.streamUrl)) {
+    const adjustedUrl = adjustVoeStreamQualityUrl(chosen.streamUrl, targetQuality);
+    if (adjustedUrl !== chosen.streamUrl) {
+      return {
+        ...chosen,
+        streamUrl: adjustedUrl
+      };
+    }
+  }
+
+  return chosen;
 }
 
 function buildFallbackFromLecteurs(
@@ -281,10 +331,11 @@ function buildFallbackFromLecteurs(
   const active = lecteurs.filter(
     l => l.statut === 'actif' && l.url_iframe.trim() && matchesStrictLanguage(l.langue, languageFilter)
   );
-  const candidates =
+  const candidatesRaw =
     active.length > 0
       ? active
       : lecteurs.filter(l => l.url_iframe.trim() && matchesStrictLanguage(l.langue, languageFilter));
+  const candidates = [...candidatesRaw].sort((a, b) => (isVoeLecteur(a) ? 0 : 1) - (isVoeLecteur(b) ? 0 : 1));
 
   const results: RobotDetectedStream[] = candidates
     .filter(l => !isLikelyDecoyUrl(l.url_iframe))
@@ -417,6 +468,9 @@ export async function detectStreamsFromLecteurs(
   if (fallbackPool.length === 0) {
     return { qualities: [], results: [], bestStream: null, robotsUsed: 0 };
   }
+
+  // Priorité absolue à VOE / voembed pour les robots et les qualités (en conservant les autres)
+  fallbackPool = [...fallbackPool].sort((a, b) => (isVoeLecteur(a) ? 0 : 1) - (isVoeLecteur(b) ? 0 : 1));
 
   const runDetection = async (): Promise<EpisodeDetectionResult> => {
     for (let attempt = 0; attempt < 2; attempt++) {

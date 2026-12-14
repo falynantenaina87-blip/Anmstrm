@@ -222,7 +222,18 @@ class WebViewStreamExtractor(private val context: Context) {
         if (labelOrUrl.isNullOrBlank()) return null
         val match = Regex("(2160|1440|1080|720|480|360|240|144)p?", RegexOption.IGNORE_CASE)
             .find(labelOrUrl)
-        return match?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (match != null) {
+            return match.groupValues.getOrNull(1)?.toIntOrNull()
+        }
+        val voeMatch = Regex("""_(n|h|l|m|s)(?:/index|-v\d|\.m3u8)""", RegexOption.IGNORE_CASE)
+            .find(labelOrUrl)
+        return when (voeMatch?.groupValues?.getOrNull(1)?.lowercase()) {
+            "n" -> 1080
+            "h" -> 720
+            "l" -> 480
+            "m", "s" -> 360
+            else -> null
+        }
     }
 
     private fun extractQualityLabelsFromText(text: String?): List<String> {
@@ -235,6 +246,16 @@ class WebViewStreamExtractor(private val context: Context) {
                     found.add(HlsParser.mapHeightToLabel(h))
                 }
             }
+        val voeMatch = Regex("""_(n|h|l|m|s)(?:/index|-v\d|\.m3u8)""", RegexOption.IGNORE_CASE)
+            .find(text)
+        if (voeMatch != null) {
+            when (voeMatch.groupValues[1].lowercase()) {
+                "n" -> { found.add("1080p"); found.add("480p") }
+                "h" -> { found.add("720p"); found.add("480p") }
+                "l" -> { found.add("480p"); found.add("1080p") }
+                "m", "s" -> found.add("360p")
+            }
+        }
         val upper = text.uppercase()
         if (upper.contains("FHD")) found.add("1080p")
         if (upper.contains("HD") && !upper.contains("FHD") && found.isEmpty()) found.add("720p")
@@ -335,9 +356,8 @@ class WebViewStreamExtractor(private val context: Context) {
         if (candidates.isEmpty()) return null
 
         val masterAdaptive = candidates.firstOrNull { isMasterPlaylist(it.url) }
-        val adaptive = masterAdaptive ?: candidates.firstOrNull { isAdaptivePlaylist(it.url) }
-        if (targetQuality != DownloadQuality.AUTO && adaptive != null) {
-            return adaptive
+        if (targetQuality != DownloadQuality.AUTO && masterAdaptive != null) {
+            return masterAdaptive
         }
 
         val withHeights = candidates.map { c ->
@@ -849,6 +869,11 @@ class WebViewStreamExtractor(private val context: Context) {
         val candidates = langScoped
             .filter { it.statut == StatutLecteur.ACTIF && it.urlIframe.isNotBlank() }
             .ifEmpty { langScoped.filter { it.urlIframe.isNotBlank() } }
+            .sortedWith(
+                compareByDescending<ResolvedLecteur> {
+                    SupabaseCatalogRepository.isVoeLecteur(it.nomServeur, it.fournisseur, it.urlIframe)
+                }.thenBy { it.nomServeur }
+            )
             .take(maxRobots)
 
         if (candidates.isEmpty()) {
@@ -986,11 +1011,12 @@ class WebViewStreamExtractor(private val context: Context) {
                 else it.langue == primaryNormalized.langue
             }
             .sortedByDescending { c ->
+                val voeBoost = if (SupabaseCatalogRepository.isVoeLecteur(c.nomServeur, c.fournisseur, c.urlIframe)) 25 else 0
                 val prefBoost = if (preferredLecteurId.isNotBlank() && c.id == preferredLecteurId) 10 else 0
                 val exactBoost = if (resolvedStrictLang != null && c.langue == resolvedStrictLang) 3 else 0
                 val qh = parseQualityHeight(c.qualite)
                 val qBoost = if (targetQuality != DownloadQuality.AUTO && qh != null && qh == targetQuality.maxHeight) 1 else 0
-                prefBoost + exactBoost + qBoost
+                voeBoost + prefBoost + exactBoost + qBoost
             }
         val otherLanguages = if (resolvedStrictLang == null) {
             activeOthers.filter { it.langue != primaryNormalized.langue }
@@ -999,12 +1025,13 @@ class WebViewStreamExtractor(private val context: Context) {
         }
 
         val primaryAllowed = resolvedStrictLang == null || primaryNormalized.langue.matchesDownloadLanguage(resolvedStrictLang)
+        val primaryIsVoe = SupabaseCatalogRepository.isVoeLecteur(primaryNormalized.nomServeur, primaryNormalized.fournisseur, primaryNormalized.urlIframe)
 
         val orderedCandidates = buildList {
             if (preferredLecteurId.isNotBlank()) {
                 activeOthers.firstOrNull { it.id == preferredLecteurId }?.let { add(it) }
             }
-            if (primaryAllowed &&
+            if (primaryAllowed && primaryIsVoe &&
                 primaryNormalized.urlIframe.isNotBlank() &&
                 !excludeLecteurIds.contains(primaryNormalized.id) &&
                 none { it.urlIframe == primaryNormalized.urlIframe }
@@ -1013,6 +1040,13 @@ class WebViewStreamExtractor(private val context: Context) {
             }
             sameLanguage.forEach { cand ->
                 if (none { it.id == cand.id || it.urlIframe == cand.urlIframe }) add(cand)
+            }
+            if (primaryAllowed && !primaryIsVoe &&
+                primaryNormalized.urlIframe.isNotBlank() &&
+                !excludeLecteurIds.contains(primaryNormalized.id) &&
+                none { it.urlIframe == primaryNormalized.urlIframe }
+            ) {
+                add(primaryNormalized)
             }
             otherLanguages.forEach { cand ->
                 if (none { it.id == cand.id || it.urlIframe == cand.urlIframe }) add(cand)
@@ -1334,6 +1368,32 @@ class WebViewStreamExtractor(private val context: Context) {
                         )
                     }
 
+                    // Synthèse immédiate des variantes sœurs VOE (_n = 1080p, _l = 480p, _h = 720p)
+                    val voeNMatch = Regex("""_n(/index-v\d|\.m3u8)""", RegexOption.IGNORE_CASE).find(clean)
+                    val voeLMatch = Regex("""_l(/index-v\d|\.m3u8)""", RegexOption.IGNORE_CASE).find(clean)
+                    val voeHMatch = Regex("""_h(/index-v\d|\.m3u8)""", RegexOption.IGNORE_CASE).find(clean)
+
+                    if (voeNMatch != null) {
+                        val sisterL = clean.replace(voeNMatch.value, "_l" + voeNMatch.groupValues[1])
+                        if (discovered.none { it.url == sisterL }) {
+                            discovered.add(DiscoveredCandidate(url = sisterL, qualityHeight = 480, headers = headers, pageUrl = currentPageUrl))
+                        }
+                    } else if (voeLMatch != null) {
+                        val sisterN = clean.replace(voeLMatch.value, "_n" + voeLMatch.groupValues[1])
+                        if (discovered.none { it.url == sisterN }) {
+                            discovered.add(DiscoveredCandidate(url = sisterN, qualityHeight = 1080, headers = headers, pageUrl = currentPageUrl))
+                        }
+                    } else if (voeHMatch != null) {
+                        val sisterN = clean.replace(voeHMatch.value, "_n" + voeHMatch.groupValues[1])
+                        val sisterL = clean.replace(voeHMatch.value, "_l" + voeHMatch.groupValues[1])
+                        if (discovered.none { it.url == sisterN }) {
+                            discovered.add(DiscoveredCandidate(url = sisterN, qualityHeight = 1080, headers = headers, pageUrl = currentPageUrl))
+                        }
+                        if (discovered.none { it.url == sisterL }) {
+                            discovered.add(DiscoveredCandidate(url = sisterL, qualityHeight = 480, headers = headers, pageUrl = currentPageUrl))
+                        }
+                    }
+
                     when {
                         isMasterPlaylist(clean) -> {
                             if (graceScheduled.compareAndSet(false, true)) {
@@ -1342,7 +1402,7 @@ class WebViewStreamExtractor(private val context: Context) {
                         }
                         isAdaptivePlaylist(clean) -> {
                             if (graceScheduled.compareAndSet(false, true)) {
-                                HandlerCompat.postDelayed(mainHandler, { finalizeBestCandidate() }, handlerToken, 340L)
+                                HandlerCompat.postDelayed(mainHandler, { finalizeBestCandidate() }, handlerToken, 800L)
                             }
                         }
                         qh != null && targetQuality != DownloadQuality.AUTO && qh == targetQuality.maxHeight -> {
@@ -1350,12 +1410,12 @@ class WebViewStreamExtractor(private val context: Context) {
                         }
                         targetQuality == DownloadQuality.AUTO -> {
                             if (graceScheduled.compareAndSet(false, true)) {
-                                HandlerCompat.postDelayed(mainHandler, { finalizeBestCandidate() }, handlerToken, 320L)
+                                HandlerCompat.postDelayed(mainHandler, { finalizeBestCandidate() }, handlerToken, 500L)
                             }
                         }
                         else -> {
                             if (graceScheduled.compareAndSet(false, true)) {
-                                HandlerCompat.postDelayed(mainHandler, { finalizeBestCandidate() }, handlerToken, 500L)
+                                HandlerCompat.postDelayed(mainHandler, { finalizeBestCandidate() }, handlerToken, 600L)
                             }
                         }
                     }
@@ -1508,6 +1568,11 @@ class WebViewStreamExtractor(private val context: Context) {
                     (function() {
                       try {
                         var selectors = [
+                          '.play_ready',
+                          '[class*="play_ready" i]',
+                          '[id*="play_ready" i]',
+                          '.btn-play',
+                          '#btn-play',
                           '.vjs-big-play-button',
                           '.plyr__control--overlaid',
                           '.jw-icon-display',
@@ -1519,6 +1584,7 @@ class WebViewStreamExtractor(private val context: Context) {
                           '[class*="play" i]',
                           'button.play',
                           '#play',
+                          'button',
                           'video',
                           'iframe'
                         ];
@@ -1555,10 +1621,32 @@ class WebViewStreamExtractor(private val context: Context) {
                 fun dispatchRealTouchTap(force: Boolean = false) {
                     if (resolved.get() || destroyed.get() || !continuation.isActive) return
                     val now = SystemClock.uptimeMillis()
-                    if (!force && now - lastTouchTapAt.get() < 1_500L) return
+                    if (!force && now - lastTouchTapAt.get() < 650L) return
                     lastTouchTapAt.set(now)
 
                     runCatching {
+                        val triggerDomPlayJs = """
+                            (function() {
+                              try {
+                                var btns = document.querySelectorAll('.play_ready, [class*="play_ready" i], [id*="play_ready" i], .btn-play, #btn-play, [class*="play-btn" i], [class*="play_btn" i], button.play, #play, .vjs-big-play-button, .plyr__control--overlaid, .jw-display-icon-container, [aria-label*="play" i], button, video');
+                                for (var b = 0; b < btns.length; b++) {
+                                  var el = btns[b];
+                                  try {
+                                    if (el.tagName === 'VIDEO') {
+                                      el.muted = true;
+                                      el.play().catch(function(){});
+                                    } else {
+                                      el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+                                      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+                                      el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                                      el.click();
+                                    }
+                                  } catch (e) {}
+                                }
+                              } catch (e) {}
+                            })();
+                        """.trimIndent()
+                        webView.evaluateJavascript(triggerDomPlayJs, null)
                         webView.evaluateJavascript(stealthAndHookJs, null)
                         webView.evaluateJavascript(findPlayTargetJs) { raw ->
                             if (resolved.get() || destroyed.get() || !continuation.isActive) return@evaluateJavascript
@@ -1660,15 +1748,15 @@ class WebViewStreamExtractor(private val context: Context) {
                         if (!url.isNullOrBlank()) currentPageUrl = url
                         runCatching { view?.evaluateJavascript(stealthAndHookJs, null) }
 
-                        // Tentatives de sondage + clics tactiles réels espacés de ~2.2s si aucun flux capturé
-                        listOf(400L, 1_100L).forEach { delayMs ->
+                        // Tentatives de sondage + clics tactiles réels espacés
+                        listOf(300L, 800L, 1_400L).forEach { delayMs ->
                             HandlerCompat.postDelayed(mainHandler, {
                                 if (!resolved.get() && !destroyed.get() && continuation.isActive) {
                                     runCatching { view?.evaluateJavascript(stealthAndHookJs, null) }
                                 }
                             }, handlerToken, delayMs)
                         }
-                        listOf(1_600L, 3_900L, 6_200L).forEach { tapDelayMs ->
+                        listOf(500L, 1_200L, 2_600L, 5_000L).forEach { tapDelayMs ->
                             HandlerCompat.postDelayed(mainHandler, {
                                 dispatchRealTouchTap()
                             }, handlerToken, tapDelayMs)
@@ -1684,8 +1772,8 @@ class WebViewStreamExtractor(private val context: Context) {
                         if (resolved.get() || destroyed.get()) return
                         runCatching { view?.evaluateJavascript(stealthAndHookJs, null) }
                         HandlerCompat.postDelayed(mainHandler, {
-                            dispatchRealTouchTap()
-                        }, handlerToken, 450L)
+                            dispatchRealTouchTap(force = true)
+                        }, handlerToken, 200L)
                     }
 
                     override fun shouldInterceptRequest(

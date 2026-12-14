@@ -8,6 +8,7 @@ import {
   fetchMonetizationConfig,
   MonetizationConfig
 } from '../services/communityService';
+import { hasDonateInfo } from '../utils/appConfigHelpers';
 
 interface AboutModalProps {
   isOpen: boolean;
@@ -53,13 +54,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
 
   if (!isOpen) return null;
 
-  const hasDonateInfo =
-    monetization.enabled &&
-    Boolean(
-      monetization.binancePayId ||
-        monetization.usdtAddress ||
-        monetization.donateLinkUrl.startsWith('https://')
-    );
+  const showDonateSection = hasDonateInfo(monetization);
 
   return (
     <div
@@ -145,7 +140,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                 </div>
               )}
 
-              {hasDonateInfo && (
+              {showDonateSection && (
                 <div className="bg-[#3A2338] border border-[#EAB84B]/30 rounded-2xl p-4 space-y-2.5">
                   <div className="flex items-center gap-2 text-[#EAB84B] font-display text-sm font-bold">
                     <HeartHandshake className="w-4 h-4" />

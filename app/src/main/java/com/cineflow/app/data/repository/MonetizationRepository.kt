@@ -4,6 +4,7 @@ import android.content.Context
 import com.cineflow.app.data.FirebaseCommunityClient
 import com.google.android.gms.tasks.Task
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -21,11 +22,7 @@ data class MonetizationConfig(
     val updatedAt: Long = 0L
 ) {
     val hasDonateInfo: Boolean
-        get() = enabled && (
-            binancePayId.isNotBlank() ||
-                usdtAddress.isNotBlank() ||
-                donateLinkUrl.startsWith("https://")
-            )
+        get() = enabled
 }
 
 private suspend fun <T> Task<T>.awaitDonationResult(): T = suspendCancellableCoroutine { cont ->
@@ -52,10 +49,9 @@ object MonetizationRepository {
     suspend fun fetchConfig(context: Context): MonetizationConfig = withContext(Dispatchers.IO) {
         val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext MonetizationConfig()
         runCatching {
-            val doc = db.collection(COLLECTION_APP_CONFIG)
-                .document(DOC_MONETIZATION)
-                .get()
-                .awaitDonationResult()
+            val docRef = db.collection(COLLECTION_APP_CONFIG).document(DOC_MONETIZATION)
+            val doc = runCatching { docRef.get(Source.SERVER).awaitDonationResult() }
+                .getOrElse { docRef.get().awaitDonationResult() }
             if (!doc.exists()) {
                 MonetizationConfig()
             } else {

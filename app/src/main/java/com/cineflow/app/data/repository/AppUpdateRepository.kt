@@ -10,6 +10,7 @@ import androidx.core.content.FileProvider
 import com.cineflow.app.data.FirebaseCommunityClient
 import com.google.android.gms.tasks.Task
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -31,7 +32,8 @@ data class AppUpdateConfig(
     val updatedAt: Long = 0L
 ) {
     fun isObsolete(currentVersionCode: Int): Boolean =
-        minSupportedVersionCode > currentVersionCode || (forceUpdate && isUpdateAvailable(currentVersionCode))
+        minSupportedVersionCode > currentVersionCode ||
+            (forceUpdate && latestVersionCode > currentVersionCode)
 
     fun isUpdateAvailable(currentVersionCode: Int): Boolean =
         latestVersionCode > currentVersionCode && apkUrl.trim().startsWith("https://")
@@ -61,10 +63,9 @@ object AppUpdateRepository {
     suspend fun fetchUpdateConfig(context: Context): AppUpdateConfig = withContext(Dispatchers.IO) {
         val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext AppUpdateConfig()
         runCatching {
-            val doc = db.collection(COLLECTION_APP_CONFIG)
-                .document(DOC_APP_UPDATE)
-                .get()
-                .awaitUpdateResult()
+            val docRef = db.collection(COLLECTION_APP_CONFIG).document(DOC_APP_UPDATE)
+            val doc = runCatching { docRef.get(Source.SERVER).awaitUpdateResult() }
+                .getOrElse { docRef.get().awaitUpdateResult() }
             if (!doc.exists()) {
                 AppUpdateConfig()
             } else {
@@ -103,8 +104,8 @@ object AppUpdateRepository {
 
         val safeName = cleanText(config.latestVersionName, 30).ifBlank { "1.0.0" }
         val safeChangelog = cleanText(config.changelog, 1000)
-        val safeLatestCode = config.latestVersionCode.coerceIn(1, 1_000_000)
-        val safeMinCode = config.minSupportedVersionCode.coerceIn(1, safeLatestCode)
+        val safeMinCode = config.minSupportedVersionCode.coerceIn(1, 1_000_000)
+        val safeLatestCode = maxOf(config.latestVersionCode, safeMinCode).coerceIn(1, 1_000_000)
 
         val payload = hashMapOf<String, Any>(
             "latestVersionCode" to safeLatestCode,
