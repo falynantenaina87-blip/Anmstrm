@@ -81,6 +81,13 @@ class SupabaseCatalogRepository {
                 f.contains("voe") || f.contains("voembed") ||
                 u.contains("voe.") || u.contains("voe-") || u.contains("voembed") || u.contains("/embed-")
         }
+
+        private const val FILM_SELECT_FIELDS = "id,media_type,titre,titre_serie,saison,episode,code_episode,annee,cle_tri,tmdb_id,slug"
+        private const val LECTEUR_SELECT_FIELDS = "id,film_id,nom_serveur,fournisseur,url_iframe,langue,statut,qualite"
+        private const val DISCOVERY_PREFS = "animstream_discovery_cache"
+        private const val DISCOVERY_TTL_MS = 6L * 60L * 60L * 1000L
+        private const val LECTEURS_TTL_MS = 30L * 60L * 1000L
+        private const val WORK_SESSION_CACHE_TTL_MS = 10L * 60L * 1000L
     }
 
     private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
@@ -184,15 +191,6 @@ class SupabaseCatalogRepository {
                 tmdb = tmdbDeferred.await()
             )
         }
-    }
-
-    companion object {
-        private const val FILM_SELECT_FIELDS = "id,media_type,titre,titre_serie,saison,episode,code_episode,annee,cle_tri,tmdb_id,slug"
-        private const val LECTEUR_SELECT_FIELDS = "id,film_id,nom_serveur,fournisseur,url_iframe,langue,statut,qualite"
-        private const val DISCOVERY_PREFS = "animstream_discovery_cache"
-        private const val DISCOVERY_TTL_MS = 6L * 60L * 60L * 1000L
-        private const val LECTEURS_TTL_MS = 30L * 60L * 1000L
-        private const val WORK_SESSION_CACHE_TTL_MS = 10L * 60L * 1000L
     }
 
     private val lecteurMemoryCache = ConcurrentHashMap<String, Pair<Long, List<LecteurRowDto>>>()
