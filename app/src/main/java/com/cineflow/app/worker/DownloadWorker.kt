@@ -66,6 +66,16 @@ class DownloadWorker(
         }
     }
 
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        val episodeKey = inputData.getString("EPISODE_KEY")
+        val title = if (!episodeKey.isNullOrBlank()) {
+            runCatching {
+                AppDatabase.getDatabase(applicationContext).downloadDao().getDownloadById(episodeKey)?.title
+            }.getOrNull()
+        } else null
+        return createForegroundInfo(title ?: "Animstream", "Téléchargement en arrière-plan…")
+    }
+
     private suspend fun safeSetForeground(title: String, detailText: String) {
         if (isStopped) return
         try {
@@ -260,6 +270,7 @@ class DownloadWorker(
         // Passer honnêtement à l'état DETECTING sans jamais inventer 2% ou 5%
         dao.updateProgress(episodeKey, DownloadStatus.DETECTING.name, preservedProgress)
 
+        DownloadPowerLocks.acquire(applicationContext)
         return try {
             val targetQuality = DownloadQuality.fromLabel(entity.targetQuality)
             val extractor = WebViewStreamExtractor(applicationContext)
@@ -601,6 +612,7 @@ class DownloadWorker(
                             ),
                             targetQuality = targetQuality,
                             isSuperSpeed = isSuperSpeed,
+                            lecteurId = extracted.usedLecteur.id,
                             onPhaseMerging = {
                                 DownloadQueueManager.schedulePendingWork(applicationContext)
                             }
@@ -956,6 +968,8 @@ class DownloadWorker(
                 }
                 Result.failure()
             }
+        } finally {
+            DownloadPowerLocks.release()
         }
     }
 }
@@ -977,7 +991,10 @@ class StreamPreDetectWorker(
         val dao = AppDatabase.getDatabase(applicationContext).downloadDao()
         val entity = dao.getDownloadById(episodeKey) ?: return Result.success()
 
-        if (entity.status != DownloadStatus.QUEUED.name || entity.preDetectStatus == "READY") {
+        if (entity.status != DownloadStatus.QUEUED.name ||
+            entity.preDetectStatus == "READY" ||
+            !DownloadPreferences.isDownloadAllowed(applicationContext)
+        ) {
             return Result.success()
         }
 

@@ -292,6 +292,79 @@ object StreamFreshnessStore {
     }
 }
 
+object DownloadPowerLocks {
+    private val lockGuard = Any()
+    private var refCount = 0
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    fun acquire(context: Context) {
+        val appContext = context.applicationContext
+        synchronized(lockGuard) {
+            refCount++
+            ensureLocksLocked(appContext)
+        }
+    }
+
+    fun refresh(context: Context) {
+        val appContext = context.applicationContext
+        synchronized(lockGuard) {
+            if (refCount > 0) {
+                ensureLocksLocked(appContext)
+            }
+        }
+    }
+
+    fun release() {
+        synchronized(lockGuard) {
+            if (refCount > 0) refCount--
+            if (refCount <= 0) {
+                refCount = 0
+                runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+                wifiLock = null
+                runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+                wakeLock = null
+            }
+        }
+    }
+
+    private fun ensureLocksLocked(appContext: Context) {
+        runCatching {
+            val wm = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (wm != null) {
+                if (wifiLock == null) {
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        @Suppress("DEPRECATION")
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    wifiLock = wm.createWifiLock(mode, "Animstream:DownloadWifiLock").apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                if (wifiLock?.isHeld != true) {
+                    wifiLock?.acquire()
+                }
+            }
+        }
+        runCatching {
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null) {
+                if (wakeLock == null) {
+                    wakeLock = pm.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "Animstream:DownloadWakeLock"
+                    ).apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                wakeLock?.acquire(2 * 60 * 60 * 1000L)
+            }
+        }
+    }
+}
+
 @OptIn(UnstableApi::class)
 class CineFlowDownloadService : DownloadService(
     FOREGROUND_NOTIFICATION_ID,
@@ -304,55 +377,19 @@ class CineFlowDownloadService : DownloadService(
         DownloadNotificationHelper(this, CHANNEL_ID)
     }
 
-    private var wifiLock: WifiManager.WifiLock? = null
-    private var wakeLock: PowerManager.WakeLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate() {
         ensureNotificationChannel(this)
         super.onCreate()
-        acquireWifiAndWakeLocks()
+        DownloadPowerLocks.acquire(applicationContext)
         registerWifiRecoveryCallback()
     }
 
     override fun onDestroy() {
         unregisterWifiRecoveryCallback()
-        releaseWifiAndWakeLocks()
+        DownloadPowerLocks.release()
         super.onDestroy()
-    }
-
-    private fun acquireWifiAndWakeLocks() {
-        runCatching {
-            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            if (wm != null && wifiLock == null) {
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                }
-                wifiLock = wm.createWifiLock(mode, "Animstream:DownloadWifiLock").apply {
-                    setReferenceCounted(false)
-                    acquire()
-                }
-            }
-        }
-        runCatching {
-            val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            if (pm != null && wakeLock == null) {
-                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Animstream:DownloadWakeLock").apply {
-                    setReferenceCounted(false)
-                    acquire(45 * 60 * 1000L)
-                }
-            }
-        }
-    }
-
-    private fun releaseWifiAndWakeLocks() {
-        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
-        wifiLock = null
-        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
-        wakeLock = null
     }
 
     private fun registerWifiRecoveryCallback() {

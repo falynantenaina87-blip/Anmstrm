@@ -13,6 +13,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -67,11 +68,11 @@ object DirectDownloader {
     private const val BLOCK: Long = 3L * 1024L * 1024L
     private const val WORKERS = 8
     private const val BUF = 128 * 1024
-    private const val STALL_IDLE_MS = 15_000L
-    private const val STALL_SLOW_WINDOW_MS = 8_000L
-    private const val MIN_GLOBAL_SPEED_FOR_SLOW_CHECK = 300_000L // 300 Ko/s
-    private const val SLOW_WORKER_THRESHOLD_BPS = 20_000L // 20 Ko/s
-    private const val CHECKPOINT_INTERVAL_MS = 5_000L
+    private const val STALL_IDLE_MS = 25_000L
+    private const val STALL_SLOW_WINDOW_MS = 16_000L
+    private const val MIN_GLOBAL_SPEED_FOR_SLOW_CHECK = 800_000L // 800 Ko/s
+    private const val SLOW_WORKER_THRESHOLD_BPS = 8_000L // 8 Ko/s
+    private const val CHECKPOINT_INTERVAL_MS = 1_500L
 
     fun isAdaptiveStream(url: String): Boolean {
         val lower = url.lowercase()
@@ -100,6 +101,9 @@ object DirectDownloader {
 
     private fun getDoneFile(context: Context, episodeKey: String): File =
         File(downloadsDir(context), "${safeKey(episodeKey)}.done")
+
+    private fun getSingleMetaFile(context: Context, episodeKey: String): File =
+        File(downloadsDir(context), "${safeKey(episodeKey)}.single.meta")
 
     fun getCompleteMarker(context: Context, episodeKey: String): File =
         File(downloadsDir(context), "${safeKey(episodeKey)}.complete")
@@ -141,6 +145,7 @@ object DirectDownloader {
         runCatching { File(dir, "$safe.ts.tmp").delete() }
         runCatching { getDoneFile(context, episodeKey).delete() }
         runCatching { File(dir, "$safe.done.tmp").delete() }
+        runCatching { getSingleMetaFile(context, episodeKey).delete() }
         runCatching { getCompleteMarker(context, episodeKey).delete() }
         runCatching { File(dir, "hls_$safe").deleteRecursively() }
     }
@@ -283,6 +288,7 @@ object DirectDownloader {
         val scope = this
         val out = getTargetFile(context, taskId)
         val doneFile = getDoneFile(context, taskId)
+        val singleMetaFile = getSingleMetaFile(context, taskId)
         val completeMarker = getCompleteMarker(context, taskId)
 
         getCompletedFileIfExists(context, taskId)?.let { existing ->
@@ -290,6 +296,20 @@ object DirectDownloader {
         }
 
         completeMarker.delete()
+
+        if (singleMetaFile.exists() && !doneFile.exists() && out.exists() && out.length() > 0L) {
+            return@coroutineScope downloadSingleStreamFallback(
+                context = context,
+                taskId = taskId,
+                video = video,
+                out = out,
+                singleMetaFile = singleMetaFile,
+                completeMarker = completeMarker,
+                isSuperSpeed = isSuperSpeed,
+                onProgress = onProgress,
+                isActive = { scope.isActive }
+            )
+        }
 
         val probe = probeSource(context, taskId, video)
         val total = probe.total
@@ -300,6 +320,7 @@ object DirectDownloader {
                 taskId = taskId,
                 video = video,
                 out = out,
+                singleMetaFile = singleMetaFile,
                 completeMarker = completeMarker,
                 isSuperSpeed = isSuperSpeed,
                 onProgress = onProgress,
@@ -347,10 +368,15 @@ object DirectDownloader {
                     var lastReportAt = System.currentTimeMillis()
                     var lastReportBytes = downloaded.get()
                     var lastCheckpointAt = lastReportAt
+                    var lastLockRefreshAt = lastReportAt
 
                     while (isActive) {
                         delay(500L)
                         val now = System.currentTimeMillis()
+                        if (now - lastLockRefreshAt >= 60_000L) {
+                            lastLockRefreshAt = now
+                            DownloadPowerLocks.refresh(context)
+                        }
                         val currentBytes = downloaded.get()
                         val elapsed = (now - lastReportAt).coerceAtLeast(1L)
                         val delta = (currentBytes - lastReportBytes).coerceAtLeast(0L)
@@ -373,13 +399,14 @@ object DirectDownloader {
                         }
 
                         // Watchdog : uniquement couper le socket figé (call.cancel()), sans réduire workerLimit
+                        val liveSuperSpeed = com.cineflow.app.data.local.DownloadPreferences.isSuperSpeed(context)
                         for (ws in workers) {
                             if (ws.activeBlockIdx < 0 || ws.stalledByWatchdog) continue
                             val idleTooLong = now - ws.lastProgressAt >= STALL_IDLE_MS
-                            val slowWorker =
+                            val slowWorker = liveSuperSpeed &&
                                 bps >= MIN_GLOBAL_SPEED_FOR_SLOW_CHECK &&
-                                    (now - ws.windowStartMs >= STALL_SLOW_WINDOW_MS) &&
-                                    ws.currentSpeedBps < SLOW_WORKER_THRESHOLD_BPS
+                                (now - ws.windowStartMs >= STALL_SLOW_WINDOW_MS) &&
+                                ws.currentSpeedBps < SLOW_WORKER_THRESHOLD_BPS
                             if (idleTooLong || slowWorker) {
                                 ws.stalledByWatchdog = true
                                 runCatching { ws.activeCall?.cancel() }
@@ -458,13 +485,36 @@ object DirectDownloader {
         }
 
         if (fallbackTriggered) {
+            var contiguousPrefixBytes = 0L
+            for (i in 0 until blocks) {
+                if (i in done) {
+                    contiguousPrefixBytes += blockLength(i, total)
+                } else {
+                    contiguousPrefixBytes += blockWritten.get(i).coerceIn(0L, blockLength(i, total))
+                    break
+                }
+            }
             doneFile.delete()
+            if (contiguousPrefixBytes > 0L && out.exists()) {
+                runCatching {
+                    RandomAccessFile(out, "rw").use { it.setLength(contiguousPrefixBytes) }
+                    singleMetaFile.writeText("total=$total")
+                }.onFailure {
+                    out.delete()
+                    singleMetaFile.delete()
+                }
+            } else {
+                out.delete()
+                singleMetaFile.delete()
+            }
             return@coroutineScope downloadSingleStreamFallback(
                 context = context,
                 taskId = taskId,
                 video = video,
                 out = out,
+                singleMetaFile = singleMetaFile,
                 completeMarker = completeMarker,
+                isSuperSpeed = isSuperSpeed,
                 onProgress = onProgress,
                 isActive = { scope.isActive }
             )
@@ -472,6 +522,7 @@ object DirectDownloader {
 
         completeMarker.writeText("file=${out.name}\ntotal=$total")
         doneFile.delete()
+        singleMetaFile.delete()
         onProgress(100, total, total, 0L)
         DirectDownloadResult(out, total)
     }
@@ -631,8 +682,8 @@ object DirectDownloader {
 
                         if (!com.cineflow.app.data.local.DownloadPreferences.isSuperSpeed(context)) {
                             val activeMs = (System.nanoTime() - paceWindowStartNs) / 1_000_000L
-                            if (activeMs >= 100L) {
-                                val pauseMs = (activeMs * 0.8).toLong().coerceIn(20L, 400L)
+                            if (activeMs >= 55L) {
+                                val pauseMs = (activeMs * 0.45).toLong().coerceIn(8L, 45L)
                                 delay(pauseMs)
                                 paceWindowStartNs = System.nanoTime()
                             }
@@ -684,18 +735,39 @@ object DirectDownloader {
         taskId: String,
         video: DirectVideoSource,
         out: File,
+        singleMetaFile: File,
         completeMarker: File,
         isSuperSpeed: Boolean = false,
         onProgress: suspend (percent: Int, downloadedBytes: Long, totalBytes: Long, speedBps: Long) -> Unit,
         isActive: () -> Boolean
     ): DirectDownloadResult {
+        val existingLen = if (singleMetaFile.exists() && out.exists() && out.length() > 0L) out.length() else 0L
+        val metaTotal = if (singleMetaFile.exists()) {
+            runCatching {
+                singleMetaFile.readLines()
+                    .firstOrNull { it.startsWith("total=") }
+                    ?.removePrefix("total=")
+                    ?.trim()
+                    ?.toLongOrNull() ?: 0L
+            }.getOrDefault(0L)
+        } else 0L
+
+        if (existingLen > 0L && metaTotal > 0L && existingLen >= metaTotal) {
+            completeMarker.writeText("file=${out.name}\ntotal=$existingLen")
+            singleMetaFile.delete()
+            onProgress(100, existingLen, existingLen, 0L)
+            return DirectDownloadResult(out, existingLen)
+        }
+
         var received = 0L
-        var totalExpected = 0L
+        var totalExpected = metaTotal
+        val requestRange = if (existingLen > 0L) "bytes=$existingLen-" else null
         val call = Http.newTrackedCall(
             context = context,
             episodeKey = taskId,
             url = video.streamUrl,
-            headers = video.toHeaders()
+            headers = video.toHeaders(),
+            rangeHeader = requestRange
         )
         try {
             call.execute().use { response ->
@@ -704,52 +776,95 @@ object DirectDownloader {
                 if (code in listOf(401, 403, 404, 410) || ct.contains("text/html")) {
                     throw HttpStatusException(code, "Lien expiré ou bloqué (HTTP $code)")
                 }
+                if (code == 416 && existingLen > 0L) {
+                    if (metaTotal in 1L..existingLen) {
+                        completeMarker.writeText("file=${out.name}\ntotal=$existingLen")
+                        singleMetaFile.delete()
+                        onProgress(100, existingLen, existingLen, 0L)
+                        return DirectDownloadResult(out, existingLen)
+                    }
+                    singleMetaFile.delete()
+                    out.delete()
+                    throw IOException("Plage HTTP 416 invalide, reprise nécessaire")
+                }
                 if (code !in 200..299 && code != 206) {
                     throw IOException("HTTP $code")
                 }
 
-                totalExpected = (response.header("Content-Length")?.toLongOrNull()
+                val respContentLen = (response.header("Content-Length")?.toLongOrNull()
                     ?: response.body?.contentLength()
                     ?: 0L).coerceAtLeast(0L)
+
+                var appendMode = false
+                if (code == 206 && existingLen > 0L) {
+                    val cr = response.header("Content-Range").orEmpty()
+                    val match = Regex("bytes\\s+(\\d+)-(\\d+|\\*)/(\\d+|\\*)", RegexOption.IGNORE_CASE).find(cr)
+                    val crStart = match?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    val crTotal = match?.groupValues?.getOrNull(3)?.toLongOrNull()
+                    val totalMatches = metaTotal <= 0L || crTotal == null || crTotal == metaTotal
+                    if (crStart == existingLen && totalMatches) {
+                        appendMode = true
+                        received = existingLen
+                        totalExpected = crTotal ?: (if (respContentLen > 0L) existingLen + respContentLen else metaTotal)
+                    }
+                }
+
+                if (!appendMode) {
+                    received = 0L
+                    totalExpected = respContentLen
+                }
+
+                runCatching { singleMetaFile.writeText("total=$totalExpected") }
+
                 val body = response.body ?: throw IOException("Corps de réponse vide")
                 val buf = ByteArray(BUF)
                 var lastReportAt = System.currentTimeMillis()
-                var lastReportBytes = 0L
+                var lastReportBytes = received
+                var lastLockRefreshAt = lastReportAt
 
-                out.outputStream().buffered(BUF).use { output ->
-                    body.byteStream().use { input ->
-                        var paceWindowStartNs = System.nanoTime()
-                        while (true) {
-                            if (!isActive()) throw CancellationException("Download cancelled")
-                            val read = input.read(buf)
-                            if (read == -1) break
-                            if (read == 0) continue
-                            output.write(buf, 0, read)
-                            received += read
+                val rawOut = FileOutputStream(out, appendMode)
+                rawOut.buffered(BUF).use { output ->
+                    try {
+                        body.byteStream().use { input ->
+                            var paceWindowStartNs = System.nanoTime()
+                            while (true) {
+                                if (!isActive()) throw CancellationException("Download cancelled")
+                                val read = input.read(buf)
+                                if (read == -1) break
+                                if (read == 0) continue
+                                output.write(buf, 0, read)
+                                received += read
 
-                            if (!com.cineflow.app.data.local.DownloadPreferences.isSuperSpeed(context)) {
-                                val activeMs = (System.nanoTime() - paceWindowStartNs) / 1_000_000L
-                                if (activeMs >= 100L) {
-                                    val pauseMs = (activeMs * 0.8).toLong().coerceIn(20L, 400L)
-                                    delay(pauseMs)
+                                if (!com.cineflow.app.data.local.DownloadPreferences.isSuperSpeed(context)) {
+                                    val activeMs = (System.nanoTime() - paceWindowStartNs) / 1_000_000L
+                                    if (activeMs >= 55L) {
+                                        val pauseMs = (activeMs * 0.45).toLong().coerceIn(8L, 45L)
+                                        delay(pauseMs)
+                                        paceWindowStartNs = System.nanoTime()
+                                    }
+                                } else {
                                     paceWindowStartNs = System.nanoTime()
                                 }
-                            } else {
-                                paceWindowStartNs = System.nanoTime()
-                            }
 
-                            val now = System.currentTimeMillis()
-                            val elapsed = now - lastReportAt
-                            if (elapsed >= 450L) {
-                                val bps = ((received - lastReportBytes) * 1000L) / elapsed.coerceAtLeast(1L)
-                                val pct = if (totalExpected > 0L) {
-                                    ((received * 100L) / totalExpected).toInt().coerceIn(0, 99)
-                                } else 0
-                                lastReportAt = now
-                                lastReportBytes = received
-                                onProgress(pct, received, totalExpected.coerceAtLeast(received), bps)
+                                val now = System.currentTimeMillis()
+                                if (now - lastLockRefreshAt >= 60_000L) {
+                                    lastLockRefreshAt = now
+                                    DownloadPowerLocks.refresh(context)
+                                }
+                                val elapsed = now - lastReportAt
+                                if (elapsed >= 450L) {
+                                    val bps = ((received - lastReportBytes) * 1000L) / elapsed.coerceAtLeast(1L)
+                                    val pct = if (totalExpected > 0L) {
+                                        ((received * 100L) / totalExpected).toInt().coerceIn(0, 99)
+                                    } else 0
+                                    lastReportAt = now
+                                    lastReportBytes = received
+                                    onProgress(pct, received, totalExpected.coerceAtLeast(received), bps)
+                                }
                             }
                         }
+                    } finally {
+                        runCatching { output.flush() }
                     }
                 }
             }
@@ -759,6 +874,7 @@ object DirectDownloader {
 
         val finalSize = if (received > 0L) received else totalExpected
         completeMarker.writeText("file=${out.name}\ntotal=$finalSize")
+        singleMetaFile.delete()
         onProgress(100, finalSize, finalSize, 0L)
         return DirectDownloadResult(out, finalSize)
     }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
@@ -41,10 +42,10 @@ object HlsDownloader {
     private const val WORKERS = 8
     private const val BUF = 128 * 1024
     private const val MERGE_BUF = 256 * 1024
-    private const val STALL_IDLE_MS = 15_000L
-    private const val STALL_SLOW_WINDOW_MS = 8_000L
-    private const val MIN_GLOBAL_SPEED_FOR_SLOW_CHECK = 300_000L // 300 Ko/s
-    private const val SLOW_WORKER_THRESHOLD_BPS = 20_000L // 20 Ko/s
+    private const val STALL_IDLE_MS = 25_000L
+    private const val STALL_SLOW_WINDOW_MS = 16_000L
+    private const val MIN_GLOBAL_SPEED_FOR_SLOW_CHECK = 800_000L // 800 Ko/s
+    private const val SLOW_WORKER_THRESHOLD_BPS = 8_000L // 8 Ko/s
 
     private val mergingEpisodes = ConcurrentHashMap.newKeySet<String>()
 
@@ -226,6 +227,7 @@ object HlsDownloader {
         headers: VideoHttpHeaders,
         targetQuality: DownloadQuality,
         isSuperSpeed: Boolean = false,
+        lecteurId: String = "",
         onPhaseMerging: suspend () -> Unit,
         onProgress: suspend (percent: Int, downloadedBytes: Long, estimatedTotalBytes: Long, speedBps: Long) -> Unit
     ): HlsDownloadResult = coroutineScope {
@@ -242,6 +244,18 @@ object HlsDownloader {
         }
 
         val tempDir = tempDirFor(context, episodeKey)
+        val sourceMetaFile = File(tempDir, "source.meta")
+        val sourceSig = "${lecteurId.trim()}|${targetQuality.label}|$totalSegments|${playlist.isFmp4}"
+        val prevSig = if (sourceMetaFile.exists()) runCatching { sourceMetaFile.readText().trim() }.getOrDefault("") else ""
+        if (prevSig.isNotBlank() && prevSig != sourceSig) {
+            runCatching {
+                tempDir.listFiles()?.forEach { f ->
+                    if (f.name != "source.meta") f.deleteRecursively()
+                }
+            }
+        }
+        runCatching { sourceMetaFile.writeText(sourceSig) }
+
         val initFile = File(tempDir, "init.seg")
         var initBytes = 0L
         if (playlist.initMap != null) {
@@ -260,6 +274,11 @@ object HlsDownloader {
             if (f.exists() && f.length() > 0L) {
                 done.add(i)
                 initialBytes += f.length()
+            } else {
+                val part = File(tempDir, "${f.name}.part")
+                if (part.exists() && part.length() > 0L) {
+                    initialBytes += part.length()
+                }
             }
         }
 
@@ -277,9 +296,14 @@ object HlsDownloader {
             val monitorJob = launch(Dispatchers.IO) {
                 var lastReportAt = System.currentTimeMillis()
                 var lastReportBytes = downloaded.get()
+                var lastLockRefreshAt = lastReportAt
                 while (isActive) {
                     delay(500L)
                     val now = System.currentTimeMillis()
+                    if (now - lastLockRefreshAt >= 60_000L) {
+                        lastLockRefreshAt = now
+                        DownloadPowerLocks.refresh(context)
+                    }
                     val currentBytes = downloaded.get()
                     val elapsed = (now - lastReportAt).coerceAtLeast(1L)
                     val delta = (currentBytes - lastReportBytes).coerceAtLeast(0L)
@@ -304,13 +328,14 @@ object HlsDownloader {
                     }
 
                     // Watchdog : uniquement couper le socket figé (call.cancel()), sans réduire workerLimit
+                    val liveSuperSpeed = com.cineflow.app.data.local.DownloadPreferences.isSuperSpeed(context)
                     for (ws in workers) {
                         if (ws.activeBlockIdx < 0 || ws.stalledByWatchdog) continue
                         val idleTooLong = now - ws.lastProgressAt >= STALL_IDLE_MS
-                        val slowWorker =
+                        val slowWorker = liveSuperSpeed &&
                             bps >= MIN_GLOBAL_SPEED_FOR_SLOW_CHECK &&
-                                (now - ws.windowStartMs >= STALL_SLOW_WINDOW_MS) &&
-                                ws.currentSpeedBps < SLOW_WORKER_THRESHOLD_BPS
+                            (now - ws.windowStartMs >= STALL_SLOW_WINDOW_MS) &&
+                            ws.currentSpeedBps < SLOW_WORKER_THRESHOLD_BPS
                         if (idleTooLong || slowWorker) {
                             ws.stalledByWatchdog = true
                             runCatching { ws.activeCall?.cancel() }
@@ -496,6 +521,23 @@ object HlsDownloader {
             fetchKeyBytes(context, episodeKey, spec.keyUrl, headers, keyCache)
         }
 
+        val partFile = File(destFile.parentFile, "${destFile.name}.part")
+        var existingPartBytes = if (partFile.exists() && partFile.length() > 0L) partFile.length() else 0L
+
+        if (keyBytes != null && existingPartBytes > 0L) {
+            downloaded.addAndGet(-existingPartBytes)
+            runCatching { partFile.delete() }
+            existingPartBytes = 0L
+        }
+
+        if (keyBytes == null && seg.byteRange != null && existingPartBytes >= seg.byteRange.length) {
+            if (!partFile.renameTo(destFile)) {
+                partFile.copyTo(destFile, overwrite = true)
+                partFile.delete()
+            }
+            return
+        }
+
         val now0 = System.currentTimeMillis()
         ws.activeBlockIdx = seg.index
         ws.stalledByWatchdog = false
@@ -504,7 +546,16 @@ object HlsDownloader {
         ws.windowBytes = 0L
         ws.currentSpeedBps = 0L
 
-        val rangeHeader = seg.byteRange?.let { "bytes=${it.offset}-${it.offset + it.length - 1L}" }
+        val rangeHeader = when {
+            seg.byteRange != null -> {
+                val startOffset = seg.byteRange.offset + existingPartBytes
+                val endOffset = seg.byteRange.offset + seg.byteRange.length - 1L
+                "bytes=$startOffset-$endOffset"
+            }
+            keyBytes == null && existingPartBytes > 0L -> "bytes=$existingPartBytes-"
+            else -> null
+        }
+
         val call = Http.newTrackedCall(
             context = context,
             episodeKey = episodeKey,
@@ -514,7 +565,6 @@ object HlsDownloader {
         )
         ws.activeCall = call
 
-        val partFile = File(destFile.parentFile, "${destFile.name}.part")
         var segBytesWritten = 0L
 
         try {
@@ -524,6 +574,20 @@ object HlsDownloader {
                 if (code in listOf(401, 403, 404, 410) || ct.contains("text/html")) {
                     throw HttpStatusException(code, "Segment HLS expiré ou bloqué (HTTP $code)")
                 }
+                if (code == 416 && keyBytes == null && existingPartBytes > 0L) {
+                    val cr = response.header("Content-Range").orEmpty()
+                    val crTotal = Regex("/(\\d+)\\s*$").find(cr)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    if (crTotal != null && crTotal > 0L && existingPartBytes >= crTotal) {
+                        if (!partFile.renameTo(destFile)) {
+                            partFile.copyTo(destFile, overwrite = true)
+                            partFile.delete()
+                        }
+                        return
+                    }
+                    downloaded.addAndGet(-existingPartBytes)
+                    runCatching { partFile.delete() }
+                    throw RequeueBlockException("Plage HTTP 416 invalide sur segment ${seg.index}")
+                }
                 if (code == 429 || code == 503) {
                     successStreak.set(0)
                     workerLimit.updateAndGet { cur -> maxOf(1, cur / 2) }
@@ -531,6 +595,22 @@ object HlsDownloader {
                 }
                 if (code !in 200..299 && code != 206) {
                     throw RequeueBlockException("Unexpected HTTP $code on segment ${seg.index}")
+                }
+
+                var appendMode = false
+                if (keyBytes == null && existingPartBytes > 0L && code == 206) {
+                    val cr = response.header("Content-Range").orEmpty()
+                    val match = Regex("bytes\\s+(\\d+)-(\\d+|\\*)/(\\d+|\\*)", RegexOption.IGNORE_CASE).find(cr)
+                    val crStart = match?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    val expectedStart = (seg.byteRange?.offset ?: 0L) + existingPartBytes
+                    if (crStart == expectedStart) {
+                        appendMode = true
+                    }
+                }
+
+                if (existingPartBytes > 0L && !appendMode) {
+                    downloaded.addAndGet(-existingPartBytes)
+                    existingPartBytes = 0L
                 }
 
                 val body = response.body ?: throw RequeueBlockException("Empty segment ${seg.index}")
@@ -547,43 +627,47 @@ object HlsDownloader {
 
                 val buf = ByteArray(BUF)
                 readStream.use { input ->
-                    partFile.outputStream().buffered(BUF).use { output ->
-                        var paceWindowStartNs = System.nanoTime()
-                        while (true) {
-                            if (!isActive()) throw CancellationException("Download cancelled")
-                            if (ws.stalledByWatchdog) {
-                                throw RequeueBlockException("Watchdog stalled/slow on segment ${seg.index}")
-                            }
-                            val read = input.read(buf)
-                            if (read == -1) break
-                            if (read == 0) continue
+                    FileOutputStream(partFile, appendMode).buffered(BUF).use { output ->
+                        try {
+                            var paceWindowStartNs = System.nanoTime()
+                            while (true) {
+                                if (!isActive()) throw CancellationException("Download cancelled")
+                                if (ws.stalledByWatchdog) {
+                                    throw RequeueBlockException("Watchdog stalled/slow on segment ${seg.index}")
+                                }
+                                val read = input.read(buf)
+                                if (read == -1) break
+                                if (read == 0) continue
 
-                            output.write(buf, 0, read)
-                            segBytesWritten += read
-                            downloaded.addAndGet(read.toLong())
+                                output.write(buf, 0, read)
+                                segBytesWritten += read
+                                downloaded.addAndGet(read.toLong())
 
-                            if (!com.cineflow.app.data.local.DownloadPreferences.isSuperSpeed(context)) {
-                                val activeMs = (System.nanoTime() - paceWindowStartNs) / 1_000_000L
-                                if (activeMs >= 100L) {
-                                    val pauseMs = (activeMs * 0.8).toLong().coerceIn(20L, 400L)
-                                    delay(pauseMs)
+                                if (!com.cineflow.app.data.local.DownloadPreferences.isSuperSpeed(context)) {
+                                    val activeMs = (System.nanoTime() - paceWindowStartNs) / 1_000_000L
+                                    if (activeMs >= 55L) {
+                                        val pauseMs = (activeMs * 0.45).toLong().coerceIn(8L, 45L)
+                                        delay(pauseMs)
+                                        paceWindowStartNs = System.nanoTime()
+                                    }
+                                } else {
                                     paceWindowStartNs = System.nanoTime()
                                 }
-                            } else {
-                                paceWindowStartNs = System.nanoTime()
-                            }
 
-                            val now = System.currentTimeMillis()
-                            ws.lastProgressAt = now
-                            ws.windowBytes += read.toLong()
-                            val winElapsed = now - ws.windowStartMs
-                            if (winElapsed >= 1_000L) {
-                                ws.currentSpeedBps = (ws.windowBytes * 1000L) / winElapsed.coerceAtLeast(1L)
-                                if (winElapsed >= 4_000L) {
-                                    ws.windowStartMs = now
-                                    ws.windowBytes = 0L
+                                val now = System.currentTimeMillis()
+                                ws.lastProgressAt = now
+                                ws.windowBytes += read.toLong()
+                                val winElapsed = now - ws.windowStartMs
+                                if (winElapsed >= 1_000L) {
+                                    ws.currentSpeedBps = (ws.windowBytes * 1000L) / winElapsed.coerceAtLeast(1L)
+                                    if (winElapsed >= 4_000L) {
+                                        ws.windowStartMs = now
+                                        ws.windowBytes = 0L
+                                    }
                                 }
                             }
+                        } finally {
+                            runCatching { output.flush() }
                         }
                     }
                 }
@@ -598,24 +682,34 @@ object HlsDownloader {
                 partFile.delete()
             }
         } catch (ce: CancellationException) {
-            if (segBytesWritten > 0L) downloaded.addAndGet(-segBytesWritten)
-            runCatching { partFile.delete() }
+            if (keyBytes != null) {
+                if (segBytesWritten > 0L) downloaded.addAndGet(-segBytesWritten)
+                runCatching { partFile.delete() }
+            }
             throw ce
         } catch (hse: HttpStatusException) {
-            if (segBytesWritten > 0L) downloaded.addAndGet(-segBytesWritten)
-            runCatching { partFile.delete() }
+            if (keyBytes != null) {
+                if (segBytesWritten > 0L) downloaded.addAndGet(-segBytesWritten)
+                runCatching { partFile.delete() }
+            }
             throw hse
         } catch (te: ThrottledBlockException) {
-            if (segBytesWritten > 0L) downloaded.addAndGet(-segBytesWritten)
-            runCatching { partFile.delete() }
+            if (keyBytes != null) {
+                if (segBytesWritten > 0L) downloaded.addAndGet(-segBytesWritten)
+                runCatching { partFile.delete() }
+            }
             throw te
         } catch (re: RequeueBlockException) {
-            if (segBytesWritten > 0L) downloaded.addAndGet(-segBytesWritten)
-            runCatching { partFile.delete() }
+            if (keyBytes != null) {
+                if (segBytesWritten > 0L) downloaded.addAndGet(-segBytesWritten)
+                runCatching { partFile.delete() }
+            }
             throw re
         } catch (io: IOException) {
-            if (segBytesWritten > 0L) downloaded.addAndGet(-segBytesWritten)
-            runCatching { partFile.delete() }
+            if (keyBytes != null) {
+                if (segBytesWritten > 0L) downloaded.addAndGet(-segBytesWritten)
+                runCatching { partFile.delete() }
+            }
             if (!isActive()) throw CancellationException("Download cancelled", io)
             throw RequeueBlockException("IO stall on segment ${seg.index}: ${io.message}")
         } finally {

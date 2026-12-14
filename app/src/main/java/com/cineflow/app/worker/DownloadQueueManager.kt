@@ -379,7 +379,6 @@ class DownloadQueueManager(private val context: Context) {
 
                 val queuedList = pending.filter { it.status == DownloadStatus.QUEUED.name }
                 val promoted = queuedList.take(slotsAvailable)
-                val promotedIds = promoted.map { it.id }.toSet()
 
                 val isWifiOnly = com.cineflow.app.data.local.DownloadPreferences.isWifiOnly(appContext)
                 val requiredNetworkType = if (isWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
@@ -387,6 +386,7 @@ class DownloadQueueManager(private val context: Context) {
                 promoted.forEach { entity ->
                     val request = OneTimeWorkRequestBuilder<DownloadWorker>()
                         .setInputData(workDataOf("EPISODE_KEY" to entity.id))
+                        .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
                         .setConstraints(
                             Constraints.Builder()
@@ -403,30 +403,6 @@ class DownloadQueueManager(private val context: Context) {
                         )
                     }
                 }
-
-                // Pré-détection simultanée des 2 prochains épisodes en liste d'attente
-                queuedList
-                    .filter { !promotedIds.contains(it.id) }
-                    .take(2)
-                    .filter { it.preDetectStatus == "IDLE" || it.preDetectStatus.isBlank() }
-                    .forEach { queuedEntity ->
-                        val preDetectReq = OneTimeWorkRequestBuilder<StreamPreDetectWorker>()
-                            .setInputData(workDataOf("EPISODE_KEY" to queuedEntity.id))
-                            .setConstraints(
-                                Constraints.Builder()
-                                    .setRequiredNetworkType(requiredNetworkType)
-                                    .build()
-                            )
-                            .build()
-
-                        runCatching {
-                            wm.enqueueUniqueWork(
-                                "predetect_${queuedEntity.id}",
-                                ExistingWorkPolicy.KEEP,
-                                preDetectReq
-                            )
-                        }
-                    }
             }
         }
     }
