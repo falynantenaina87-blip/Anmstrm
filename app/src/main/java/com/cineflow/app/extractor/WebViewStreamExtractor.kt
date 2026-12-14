@@ -29,6 +29,7 @@ import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.LangueCode
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
+import com.cineflow.app.data.repository.SupabaseCatalogRepository
 import com.cineflow.app.worker.CachedStreamEntry
 import com.cineflow.app.worker.CloudflareSessionStore
 import com.cineflow.app.worker.DetectedQualityInfo
@@ -369,7 +370,7 @@ class WebViewStreamExtractor(private val context: Context) {
                 .filter { it.second != null }
                 .maxByOrNull { it.second ?: 0 }
                 ?.first
-            return adaptive ?: highestDirect ?: candidates.first()
+            return masterAdaptive ?: highestDirect ?: candidates.first()
         }
 
         val targetH = targetQuality.maxHeight
@@ -383,7 +384,7 @@ class WebViewStreamExtractor(private val context: Context) {
             .filter { (_, h) -> h != null }
             .minByOrNull { it.second ?: Int.MAX_VALUE }
             ?.first
-        return lowestKnown ?: adaptive ?: candidates.first()
+        return lowestKnown ?: masterAdaptive ?: candidates.first()
     }
 
     private fun readJsQuotedString(text: String, openQuoteIdx: Int): Pair<String, Int>? {
