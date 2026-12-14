@@ -13,12 +13,14 @@ import {
   getEpisodeAvailableDownloadLanguages,
   probeEpisodesQualitiesPool
 } from '../utils/streamExtractor';
-import { X, Play, Download, CheckCircle2, Layers, Loader2, Flag } from 'lucide-react';
+import { X, Play, Download, CheckCircle2, Layers, Loader2, Flag, Heart } from 'lucide-react';
 import { ReportModal } from './ReportModal';
 import { WorkCommentsSection } from './WorkCommentsSection';
 
 interface DetailModalProps {
   work: GroupedWork;
+  isFavorite?: boolean;
+  onToggleFavorite?: (work: GroupedWork) => void;
   onClose: () => void;
   onSelectEpisode: (episode: GroupedEpisode, seasonEpisodes: GroupedEpisode[]) => void;
   onLoadSeasonLecteurs?: (work: GroupedWork, season: number, seasonEpisodes: GroupedEpisode[]) => void;
@@ -39,6 +41,8 @@ const EPISODES_PER_PAGE = 50;
 
 export const DetailModal: React.FC<DetailModalProps> = ({
   work,
+  isFavorite = false,
+  onToggleFavorite,
   onClose,
   onSelectEpisode,
   onLoadSeasonLecteurs,
@@ -65,6 +69,21 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   useEffect(() => {
     setEpisodePage(0);
   }, [selectedSeason]);
+
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Escape' &&
+        !showSelectionModal &&
+        !quickDownloadEpisode &&
+        !showReportModal
+      ) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [onClose, quickDownloadEpisode, showReportModal, showSelectionModal]);
 
   const seasonEpisodes = work.episodes.filter(ep => ep.saison === selectedSeason);
   const totalEpisodePages = Math.max(1, Math.ceil(seasonEpisodes.length / EPISODES_PER_PAGE));
@@ -125,30 +144,50 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       aria-label={`Détails de ${work.titre_serie}`}
       className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 bg-black/80 backdrop-blur-md overflow-y-auto"
     >
-      <div className="relative w-full max-w-4xl bg-[#11131B] border border-white/[0.08] rounded-3xl overflow-hidden shadow-2xl my-auto flex flex-col max-h-[90vh]">
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Fermer les détails"
-          className="absolute top-4 right-4 z-30 w-11 h-11 rounded-full bg-black/75 border border-white/10 text-white flex items-center justify-center hover:bg-zinc-800 transition-colors cursor-pointer"
-        >
-          <X className="w-5 h-5" />
-        </button>
+      <div className="relative w-full max-w-4xl bg-[#2B192A] border border-white/15 rounded-3xl overflow-hidden shadow-2xl my-auto flex flex-col max-h-[90vh]">
+        <div className="absolute top-4 right-4 z-30 flex items-center gap-2">
+          {onToggleFavorite && (
+            <button
+              type="button"
+              onClick={() => onToggleFavorite(work)}
+              aria-label={
+                isFavorite
+                  ? `Retirer ${work.titre_serie} des favoris`
+                  : `Ajouter ${work.titre_serie} aux favoris`
+              }
+              className="w-11 h-11 rounded-full bg-black/60 border border-white/15 text-white flex items-center justify-center hover:bg-black/80 transition-colors cursor-pointer"
+            >
+              <Heart
+                className={`w-5 h-5 ${
+                  isFavorite ? 'fill-[#DC2626] text-[#DC2626]' : 'text-white'
+                }`}
+              />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fermer les détails"
+            className="w-11 h-11 rounded-full bg-black/60 border border-white/15 text-white flex items-center justify-center hover:bg-black/80 transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
 
         {/* Header Backdrop */}
-        <div className="relative h-64 md:h-72 w-full overflow-hidden bg-[#0A0B10] shrink-0">
+        <div className="relative h-64 md:h-72 w-full overflow-hidden bg-[#1F1220] shrink-0">
           {work.backdrop_url ? (
             <img
               src={work.backdrop_url}
               alt={work.titre_serie}
               referrerPolicy="no-referrer"
-              className="w-full h-full object-cover object-center opacity-70"
+              className="w-full h-full object-cover object-center opacity-75"
             />
           ) : (
-            <div className="w-full h-full bg-gradient-to-br from-[#171A26] via-[#0E1017] to-rose-950/35" />
+            <div className="w-full h-full bg-gradient-to-br from-[#585776] via-[#3A2338] to-[#5F222A]/50" />
           )}
-          <div className="absolute inset-0 bg-gradient-to-t from-[#11131B] via-[#11131B]/50 to-transparent" />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#11131B]/90 via-transparent to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#2B192A] via-[#2B192A]/50 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#2B192A]/90 via-transparent to-transparent" />
 
           <div className="absolute bottom-6 left-6 right-6 flex items-end gap-5">
             {work.poster_url ? (
@@ -159,13 +198,13 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 className="w-24 md:w-28 aspect-[2/3] object-cover rounded-2xl border border-white/15 shadow-2xl hidden sm:block shrink-0"
               />
             ) : (
-              <div className="w-24 md:w-28 aspect-[2/3] rounded-2xl border border-white/10 bg-[#171A24] hidden sm:flex items-center justify-center shrink-0">
-                <span className="font-display text-2xl font-black text-zinc-600">{monogram}</span>
+              <div className="w-24 md:w-28 aspect-[2/3] rounded-2xl border border-white/15 bg-[#3A2338] hidden sm:flex items-center justify-center shrink-0">
+                <span className="font-display text-2xl font-black text-white/50">{monogram}</span>
               </div>
             )}
 
             <div className="space-y-1.5 min-w-0">
-              <p className="text-xs font-semibold text-rose-400 tracking-wide">
+              <p className="text-xs font-semibold text-[#EAB84B] tracking-wide">
                 Animé
               </p>
               <h2 className="font-display text-2xl md:text-3xl font-extrabold text-white tracking-tight text-balance">
@@ -192,8 +231,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           {/* Season Selector & Episode Range Download */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h3 className="font-display text-sm font-semibold text-zinc-300 flex items-center gap-2">
-                <Layers className="w-4 h-4 text-rose-500" />
+              <h3 className="font-display text-sm font-semibold text-white/90 flex items-center gap-2">
+                <Layers className="w-4 h-4 text-[#EAB84B]" />
                 <span className="tabular-nums">
                   Saison {selectedSeason} · {seasonEpisodes.length}{' '}
                   {seasonEpisodes.length > 1 ? 'épisodes' : 'épisode'}
@@ -204,9 +243,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowReportModal(true)}
-                  className="px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 bg-[#1A1D29] hover:bg-zinc-800 text-zinc-300 hover:text-white border border-white/[0.08] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 bg-[#3A2338] hover:bg-[#4B2D47] text-white/90 hover:text-white border border-white/15 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Flag className="w-3.5 h-3.5 text-rose-400" />
+                  <Flag className="w-3.5 h-3.5 text-[#EAB84B]" />
                   <span>Signaler</span>
                 </button>
 
@@ -215,10 +254,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     type="button"
                     onClick={() => setShowSelectionModal(true)}
                     disabled={allSeasonDownloaded}
-                    className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       allSeasonDownloaded
-                        ? 'bg-emerald-950/60 border border-emerald-800/70 text-emerald-400 cursor-default'
-                        : 'bg-[#1A1D29] hover:bg-zinc-800 text-white border border-white/[0.08]'
+                        ? 'bg-emerald-950/60 border border-emerald-700/70 text-emerald-300 cursor-default'
+                        : 'bg-[#3A2338] hover:bg-[#4B2D47] text-white border border-white/15'
                     }`}
                   >
                     {allSeasonDownloaded ? (
@@ -228,7 +267,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       </>
                     ) : (
                       <>
-                        <Download className="w-4 h-4 text-rose-400" />
+                        <Download className="w-4 h-4 text-[#EAB84B]" />
                         <span>
                           {seasonEpisodes.length > 1
                             ? `Télécharger des épisodes (${seasonEpisodes.length})`
@@ -248,10 +287,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     type="button"
                     key={seasonNum}
                     onClick={() => setSelectedSeason(seasonNum)}
-                    className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`px-4 py-2 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       selectedSeason === seasonNum
-                        ? 'bg-rose-600 text-white'
-                        : 'bg-[#171A24] text-zinc-300 hover:text-white border border-white/[0.06]'
+                        ? 'bg-[#5F222A] text-white'
+                        : 'bg-[#3A2338] text-white/80 hover:text-white border border-white/10'
                     }`}
                   >
                     Saison {seasonNum}
@@ -271,10 +310,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     key={pageIdx}
                     type="button"
                     onClick={() => setEpisodePage(pageIdx)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-full text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
                       safePage === pageIdx
-                        ? 'bg-rose-600 text-white'
-                        : 'bg-[#0C0E14] border border-white/[0.07] text-zinc-400 hover:text-white'
+                        ? 'bg-[#5F222A] text-white'
+                        : 'bg-[#3A2338] border border-white/10 text-white/80 hover:text-white'
                     }`}
                   >
                     Ép. {startEp}–{endEp}
@@ -285,7 +324,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           )}
 
           {/* Episodes List with Live Quality Badges / Detecting Spinner */}
-          <div className="divide-y divide-white/[0.06] bg-[#0C0E14] border border-white/[0.07] rounded-2xl overflow-hidden">
+          <div className="divide-y divide-white/10 bg-[#3A2338] border border-white/10 rounded-2xl overflow-hidden">
             {visibleEpisodes.map(ep => {
               const isDownloaded = downloadedKeys.includes(ep.key);
               const activeCount = ep.lecteurs.filter(l => l.statut === 'actif').length;
@@ -311,7 +350,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 >
                   <div className="space-y-1 min-w-0 flex-1">
                     <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
-                      <span className="font-mono text-xs font-semibold text-rose-400 shrink-0 tabular-nums">
+                      <span className="font-mono text-xs font-semibold text-[#EAB84B] shrink-0 tabular-nums">
                         {ep.code_episode || `Ép. ${ep.episode}`}
                       </span>
                       <h4 className="font-display font-semibold text-white text-sm md:text-base truncate max-w-full sm:max-w-[260px] md:max-w-[340px]">
@@ -333,7 +372,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                             {detectedQualities.map(q => (
                               <span
                                 key={`${ep.key}-q-${q}`}
-                                className="px-1.5 py-0.5 rounded bg-[#181B26] border border-white/10 text-[10px] font-bold text-zinc-200 tabular-nums"
+                                className="px-1.5 py-0.5 rounded bg-[#2B192A] border border-white/15 text-[10px] font-bold text-white tabular-nums"
                               >
                                 {q}
                               </span>
@@ -347,7 +386,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       )}
                     </div>
                     {epMeta && (
-                      <p className="text-xs text-zinc-400 tabular-nums truncate">{epMeta}</p>
+                      <p className="text-xs text-white/70 tabular-nums truncate">{epMeta}</p>
                     )}
                   </div>
 
@@ -358,7 +397,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                         onClick={() => setQuickDownloadEpisode(ep)}
                         aria-label={`Télécharger ${ep.episode_title}`}
                         title={`Télécharger ${ep.code_episode || `Ép. ${ep.episode}`}`}
-                        className="p-2.5 rounded-xl bg-[#181B26] hover:bg-zinc-800 border border-white/[0.08] text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                        className="p-2.5 rounded-full bg-[#2B192A] hover:bg-white/10 border border-white/15 text-white/85 hover:text-white transition-colors cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" />
                       </button>
@@ -367,7 +406,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     <button
                       type="button"
                       onClick={() => onSelectEpisode(ep, seasonEpisodes)}
-                      className="sm:w-auto flex-1 bg-rose-600 hover:bg-rose-500 text-white px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="sm:w-auto flex-1 bg-[#5F222A] hover:bg-[#7A2B36] text-white px-4 py-2.5 rounded-full text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
                       <span>Regarder</span>

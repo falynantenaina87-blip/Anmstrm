@@ -214,12 +214,12 @@ fun DownloadsScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF08090C))
+            .background(Color(0xFF585776))
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0x24E11D48), Color.Transparent),
+                    colors = listOf(Color(0x285F222A), Color.Transparent),
                     center = Offset(size.width * 0.85f, 36.dp.toPx()),
                     radius = size.width * 0.65f
                 ),
@@ -228,7 +228,7 @@ fun DownloadsScreen(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0x1838BDF8), Color.Transparent),
+                    colors = listOf(Color(0x18EAB84B), Color.Transparent),
                     center = Offset(size.width * 0.14f, 110.dp.toPx()),
                     radius = size.width * 0.55f
                 ),
@@ -240,6 +240,7 @@ fun DownloadsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             if (activePlaylist == null) {
@@ -251,8 +252,8 @@ fun DownloadsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         NeonTagBadge(
                             text = "COFFRE HORS-LIGNE",
-                            accentColor = Color(0xFFF43F5E),
-                            containerColor = Color(0xFF1A0E16)
+                            accentColor = Color(0xFFEAB84B),
+                            containerColor = Color(0xFF3A2338)
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
@@ -264,7 +265,7 @@ fun DownloadsScreen(
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
                             text = "${playlists.size} playlist(s) • $totalCompletedCount épisode(s) prêt(s)",
-                            color = Color(0xFFA1A1AA),
+                            color = Color(0xFFDCD9EA),
                             fontSize = 13.sp
                         )
                     }
@@ -281,7 +282,7 @@ fun DownloadsScreen(
                             Icon(
                                 Icons.Default.PlayArrow,
                                 contentDescription = null,
-                                tint = Color(0xFFF43F5E),
+                                tint = Color(0xFFEAB84B),
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(4.dp))
@@ -319,20 +320,20 @@ fun DownloadsScreen(
                         Icon(
                             imageVector = CineFlowIcons.DownloadDone,
                             contentDescription = null,
-                            tint = Color(0xFF52525B),
+                            tint = Color(0xFFB4B0C8),
                             modifier = Modifier.size(48.dp)
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = "Aucune playlist hors-ligne pour le moment",
-                            color = Color(0xFFA1A1AA),
+                            color = Color(0xFFDCD9EA),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "Chaque animé téléchargé crée automatiquement sa propre playlist.",
-                            color = Color(0xFF71717A),
+                            color = Color(0xFFB4B0C8),
                             fontSize = 12.sp
                         )
                     }
@@ -375,8 +376,8 @@ fun DownloadsScreen(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF11131B))
-                        .border(1.dp, Color(0xFF242938), RoundedCornerShape(10.dp))
+                        .background(Color(0xFF3A2338))
+                        .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(10.dp))
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -389,7 +390,7 @@ fun DownloadsScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Playlist Hors-ligne",
-                        color = Color(0xFFF43F5E),
+                        color = Color(0xFFEAB84B),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -411,7 +412,7 @@ fun DownloadsScreen(
                     }
                     Text(
                         text = subtitleText,
-                        color = Color(0xFFA1A1AA),
+                        color = Color(0xFFDCD9EA),
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -435,7 +436,7 @@ fun DownloadsScreen(
                         }
                         Button(
                             onClick = { onPlayOffline(smartTarget) },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5F222A)),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Icon(
@@ -455,7 +456,7 @@ fun DownloadsScreen(
                             Icon(
                                 Icons.Default.PlayArrow,
                                 contentDescription = null,
-                                tint = Color(0xFFF43F5E),
+                                tint = Color(0xFFEAB84B),
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(4.dp))
@@ -517,21 +518,21 @@ private fun DownloadModesCard(
     val borderBrush = when {
         superSpeedEnabled -> Brush.horizontalGradient(
             colors = listOf(
-                Color(0xFFE11D48).copy(alpha = radarPulse),
+                Color(0xFF5F222A).copy(alpha = radarPulse),
                 Color(0xFFFBBF24).copy(alpha = radarPulse),
                 Color(0xFFA855F7).copy(alpha = radarPulse)
             )
         )
         wifiOnlyEnabled -> Brush.horizontalGradient(
-            colors = listOf(Color(0x7738BDF8), Color(0xFF242938))
+            colors = listOf(Color(0x7738BDF8), Color(0x26FFFFFF))
         )
         else -> Brush.horizontalGradient(
-            colors = listOf(Color(0xFF242938), Color(0xFF242938))
+            colors = listOf(Color(0x26FFFFFF), Color(0x26FFFFFF))
         )
     }
 
     Surface(
-        color = Color(0xFF10131C),
+        color = Color(0xFF3A2338),
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -544,7 +545,7 @@ private fun DownloadModesCard(
                         Modifier.background(
                             Brush.horizontalGradient(
                                 colors = listOf(
-                                    Color(0x1CE11D48),
+                                    Color(0x245F222A),
                                     Color(0x10FBBF24),
                                     Color.Transparent
                                 )
@@ -572,11 +573,11 @@ private fun DownloadModesCard(
                         .size(38.dp)
                         .clip(RoundedCornerShape(11.dp))
                         .background(
-                            if (wifiOnlyEnabled) Color(0x2838BDF8) else Color(0xFF171A24)
+                            if (wifiOnlyEnabled) Color(0x2838BDF8) else Color(0xFF2B192A)
                         )
                         .border(
                             0.8.dp,
-                            if (wifiOnlyEnabled) Color(0x6638BDF8) else Color(0xFF242938),
+                            if (wifiOnlyEnabled) Color(0x6638BDF8) else Color(0x26FFFFFF),
                             RoundedCornerShape(11.dp)
                         ),
                     contentAlignment = Alignment.Center
@@ -584,7 +585,7 @@ private fun DownloadModesCard(
                     Icon(
                         imageVector = CineFlowIcons.Wifi,
                         contentDescription = null,
-                        tint = if (wifiOnlyEnabled) Color(0xFF38BDF8) else Color(0xFFA1A1AA),
+                        tint = if (wifiOnlyEnabled) Color(0xFF38BDF8) else Color(0xFFDCD9EA),
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -606,7 +607,7 @@ private fun DownloadModesCard(
                     }
                     Text(
                         text = wifiSubtitle,
-                        color = if (wifiOnlyEnabled && !isWifiConnected) Color(0xFFFBBF24) else Color(0xFFA1A1AA),
+                        color = if (wifiOnlyEnabled && !isWifiConnected) Color(0xFFFBBF24) else Color(0xFFDCD9EA),
                         fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -622,14 +623,14 @@ private fun DownloadModesCard(
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Color.White,
                         checkedTrackColor = Color(0xFF0284C7),
-                        uncheckedThumbColor = Color(0xFFA1A1AA),
-                        uncheckedTrackColor = Color(0xFF1F2433)
+                        uncheckedThumbColor = Color(0xFFDCD9EA),
+                        uncheckedTrackColor = Color(0x26FFFFFF)
                     )
                 )
             }
 
             HorizontalDivider(
-                color = Color(0xFF1F2433),
+                color = Color(0x26FFFFFF),
                 modifier = Modifier.padding(vertical = 6.dp)
             )
 
@@ -651,17 +652,17 @@ private fun DownloadModesCard(
                         .background(
                             if (superSpeedEnabled) {
                                 Brush.linearGradient(
-                                    colors = listOf(Color(0x44E11D48), Color(0x33FBBF24))
+                                    colors = listOf(Color(0x445F222A), Color(0x33FBBF24))
                                 )
                             } else {
                                 Brush.linearGradient(
-                                    colors = listOf(Color(0xFF171A24), Color(0xFF171A24))
+                                    colors = listOf(Color(0xFF2B192A), Color(0xFF2B192A))
                                 )
                             }
                         )
                         .border(
                             0.9.dp,
-                            if (superSpeedEnabled) Color(0xFFFBBF24).copy(alpha = radarPulse) else Color(0xFF242938),
+                            if (superSpeedEnabled) Color(0xFFFBBF24).copy(alpha = radarPulse) else Color(0x26FFFFFF),
                             RoundedCornerShape(11.dp)
                         ),
                     contentAlignment = Alignment.Center
@@ -669,7 +670,7 @@ private fun DownloadModesCard(
                     Icon(
                         imageVector = CineFlowIcons.Bolt,
                         contentDescription = null,
-                        tint = if (superSpeedEnabled) Color(0xFFFBBF24) else Color(0xFFA1A1AA),
+                        tint = if (superSpeedEnabled) Color(0xFFFBBF24) else Color(0xFFDCD9EA),
                         modifier = Modifier.size(19.dp)
                     )
                 }
@@ -689,7 +690,7 @@ private fun DownloadModesCard(
                             NeonTagBadge(
                                 text = "TURBO",
                                 accentColor = Color(0xFFFBBF24),
-                                containerColor = Color(0xFF23131A)
+                                containerColor = Color(0xFF4B283A)
                             )
                         }
                     }
@@ -699,7 +700,7 @@ private fun DownloadModesCard(
                         } else {
                             "Mode normal · Vitesse réduite 1,8×"
                         },
-                        color = if (superSpeedEnabled) Color(0xFFFDA4AF) else Color(0xFFA1A1AA),
+                        color = if (superSpeedEnabled) Color(0xFFFDA4AF) else Color(0xFFDCD9EA),
                         fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -714,9 +715,9 @@ private fun DownloadModesCard(
                     },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Color.White,
-                        checkedTrackColor = Color(0xFFE11D48),
-                        uncheckedThumbColor = Color(0xFFA1A1AA),
-                        uncheckedTrackColor = Color(0xFF1F2433)
+                        checkedTrackColor = Color(0xFF5F222A),
+                        uncheckedThumbColor = Color(0xFFDCD9EA),
+                        uncheckedTrackColor = Color(0x26FFFFFF)
                     )
                 )
             }
@@ -764,7 +765,7 @@ private fun AnimePlaylistCard(
     Surface(
         onClick = onOpen,
         interactionSource = interactionSource,
-        color = Color(0xFF11131B),
+        color = Color(0xFF3A2338),
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -772,7 +773,7 @@ private fun AnimePlaylistCard(
             .border(
                 1.dp,
                 Brush.horizontalGradient(
-                    colors = listOf(aura.primary.copy(alpha = 0.50f), Color(0xFF242938))
+                    colors = listOf(aura.primary.copy(alpha = 0.50f), Color(0x26FFFFFF))
                 ),
                 RoundedCornerShape(18.dp)
             )
@@ -800,7 +801,7 @@ private fun AnimePlaylistCard(
                             .width(92.dp)
                             .height(56.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF191D2B))
+                            .background(Color(0xFF2B192A))
                             .border(0.8.dp, aura.primary.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
                     )
                     Box(
@@ -810,7 +811,7 @@ private fun AnimePlaylistCard(
                             .width(94.dp)
                             .height(58.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF161926))
+                            .background(Color(0xFF2B192A))
                             .border(0.8.dp, aura.primary.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
                     )
                     Box(
@@ -860,7 +861,7 @@ private fun AnimePlaylistCard(
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = "${playlist.items.size} ép.",
-                                    color = Color(0xFFA1A1AA),
+                                    color = Color(0xFFDCD9EA),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -993,7 +994,7 @@ private fun AnimePlaylistCard(
                 if (playlist.completedCount > 0) {
                     Button(
                         onClick = onPlayPlaylist,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5F222A)),
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
@@ -1078,15 +1079,15 @@ private fun DownloadItemCard(
     }
 
     val itemBorderBrush = when {
-        isCompleted -> Brush.horizontalGradient(listOf(Color(0x7710B981), Color(0xFF242938)))
-        isDownloading || isDetecting -> Brush.horizontalGradient(listOf(Color(0x99F43F5E), Color(0x66FBBF24)))
-        isWaitingWifi -> Brush.horizontalGradient(listOf(Color(0x77FBBF24), Color(0xFF242938)))
-        isError -> Brush.horizontalGradient(listOf(Color(0x77F87171), Color(0xFF242938)))
-        else -> Brush.horizontalGradient(listOf(Color(0xFF242938), Color(0xFF242938)))
+        isCompleted -> Brush.horizontalGradient(listOf(Color(0x7710B981), Color(0x26FFFFFF)))
+        isDownloading || isDetecting -> Brush.horizontalGradient(listOf(Color(0x99EAB84B), Color(0x66FBBF24)))
+        isWaitingWifi -> Brush.horizontalGradient(listOf(Color(0x77FBBF24), Color(0x26FFFFFF)))
+        isError -> Brush.horizontalGradient(listOf(Color(0x77F87171), Color(0x26FFFFFF)))
+        else -> Brush.horizontalGradient(listOf(Color(0x26FFFFFF), Color(0x26FFFFFF)))
     }
 
     Surface(
-        color = Color(0xFF11131B),
+        color = Color(0xFF3A2338),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -1099,8 +1100,8 @@ private fun DownloadItemCard(
                         .width(106.dp)
                         .height(64.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF171A24))
-                        .border(1.dp, Color(0xFF242938), RoundedCornerShape(10.dp)),
+                        .background(Color(0xFF2B192A))
+                        .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     val bmp = thumbnail
@@ -1137,7 +1138,7 @@ private fun DownloadItemCard(
                     } else {
                         Text(
                             text = "S${item.seasonNumber}·E${item.episodeNumber}",
-                            color = Color(0xFFF43F5E),
+                            color = Color(0xFFEAB84B),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Black
                         )
@@ -1157,7 +1158,7 @@ private fun DownloadItemCard(
                                     .fillMaxHeight()
                                     .background(
                                         if (watchState == WatchState.COMPLETED) Color(0xFF10B981)
-                                        else Color(0xFFE11D48)
+                                        else Color(0xFF5F222A)
                                     )
                             )
                         }
@@ -1177,7 +1178,7 @@ private fun DownloadItemCard(
                     )
                     Text(
                         text = item.episodeTitle.ifBlank { item.title },
-                        color = Color(0xFFA1A1AA),
+                        color = Color(0xFFDCD9EA),
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1246,7 +1247,7 @@ private fun DownloadItemCard(
                                 "Dernière lecture : $posStr$suffix" to Color(0xFF38BDF8)
                             }
                             WatchState.UNWATCHED -> {
-                                "Dernière lecture : Non lu" to Color(0xFF71717A)
+                                "Dernière lecture : Non lu" to Color(0xFFB4B0C8)
                             }
                         }
                         Text(
@@ -1264,7 +1265,7 @@ private fun DownloadItemCard(
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             detectedList.forEach { q ->
                                 Surface(
-                                    color = Color(0xFF181B26),
+                                    color = Color(0xFF2B192A),
                                     shape = RoundedCornerShape(4.dp)
                                 ) {
                                     Text(
@@ -1288,10 +1289,10 @@ private fun DownloadItemCard(
                     accentColor = when {
                         isError -> Color(0xFFF87171)
                         isWaitingWifi || isPaused -> Color(0xFFFBBF24)
-                        else -> Color(0xFFE11D48)
+                        else -> Color(0xFF5F222A)
                     },
                     secondaryColor = when {
-                        isError -> Color(0xFFF43F5E)
+                        isError -> Color(0xFFEAB84B)
                         isWaitingWifi || isPaused -> Color(0xFFFDE047)
                         else -> Color(0xFFFBBF24)
                     },
@@ -1314,7 +1315,7 @@ private fun DownloadItemCard(
                     }
                     Button(
                         onClick = onPlayOffline,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5F222A)),
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1347,7 +1348,7 @@ private fun DownloadItemCard(
                     Icon(
                         imageVector = Icons.Default.Delete,
                         contentDescription = "Supprimer",
-                        tint = Color(0xFF71717A)
+                        tint = Color(0xFFB4B0C8)
                     )
                 }
             }

@@ -89,20 +89,20 @@ class DownloadBurstState {
             DownloadBurstStyle.SUPER_SPEED -> Color(0xFFFBBF24)
             DownloadBurstStyle.COMPLETED -> Color(0xFF10B981)
             DownloadBurstStyle.BATCH_SEASON -> Color(0xFFA855F7)
-            DownloadBurstStyle.STANDARD -> Color(0xFFF43F5E)
+            DownloadBurstStyle.STANDARD -> Color(0xFFEAB84B)
         }
         activeRipples.add(ShockwaveRipple(id = ++counter, color = rippleColor))
 
         val tintChoices = when (style) {
             DownloadBurstStyle.SUPER_SPEED -> listOf(
-                Color(0xFFF43F5E),
+                Color(0xFFEAB84B),
                 Color(0xFFFBBF24),
                 Color(0xFF38BDF8),
                 Color(0xFFA855F7),
                 Color(0xFFFB7185)
             )
             DownloadBurstStyle.BATCH_SEASON -> listOf(
-                Color(0xFFF43F5E),
+                Color(0xFFEAB84B),
                 Color(0xFFA855F7),
                 Color(0xFFFBBF24),
                 Color(0xFFFB7185),
@@ -115,8 +115,8 @@ class DownloadBurstState {
                 Color(0xFF38BDF8)
             )
             DownloadBurstStyle.STANDARD -> listOf(
-                Color(0xFFF43F5E),
-                Color(0xFFE11D48),
+                Color(0xFFEAB84B),
+                Color(0xFF5F222A),
                 Color(0xFFFB7185),
                 Color(0xFFFDA4AF),
                 Color(0xFFFBBF24)
@@ -333,7 +333,7 @@ private fun SingleBubbleParticle(
                 modifier = Modifier
                     .size(35.dp)
                     .clip(CircleShape)
-                    .background(Color(0xEE121623))
+                    .background(Color(0xEE3A2338))
                     .border(1.2.dp, particle.tint.copy(alpha = 0.72f), CircleShape)
                     .padding(6.dp),
                 contentAlignment = Alignment.Center

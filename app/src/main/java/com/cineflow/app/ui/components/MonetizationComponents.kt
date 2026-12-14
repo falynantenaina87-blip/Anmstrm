@@ -24,12 +24,12 @@ import androidx.compose.ui.window.Dialog
 import com.cineflow.app.data.repository.MonetizationConfig
 import com.cineflow.app.ui.icons.CineFlowIcons
 
-private val DonSurface = Color(0xFF11131B)
-private val DonBg = Color(0xFF08090C)
-private val DonBorder = Color(0xFF242938)
-private val DonCrimson = Color(0xFFE11D48)
-private val DonCrimsonBright = Color(0xFFF43F5E)
-private val DonMuted = Color(0xFF94A3B8)
+private val DonSurface = Color(0xFF3A2338)
+private val DonBg = Color(0xFF2B192A)
+private val DonBorder = Color(0x26FFFFFF)
+private val DonCrimson = Color(0xFF5F222A)
+private val DonCrimsonBright = Color(0xFFEAB84B)
+private val DonMuted = Color(0xFFDCD9EA)
 
 private fun copyTextToClipboard(context: Context, label: String, value: String) {
     runCatching {
@@ -74,7 +74,7 @@ fun SupportCreatorDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Surface(
-                        color = Color(0x28E11D48),
+                        color = Color(0x445F222A),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Box(modifier = Modifier.padding(10.dp)) {

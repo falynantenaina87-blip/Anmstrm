@@ -19,12 +19,12 @@ import com.cineflow.app.data.repository.MonetizationRepository
 import com.cineflow.app.ui.icons.CineFlowIcons
 import kotlinx.coroutines.launch
 
-private val DonAdminSurface = Color(0xFF11131B)
-private val DonAdminBorder = Color(0xFF242938)
-private val DonAdminCrimson = Color(0xFFE11D48)
-private val DonAdminCrimsonBright = Color(0xFFF43F5E)
-private val DonAdminMuted = Color(0xFF94A3B8)
-private val DonAdminSubtle = Color(0xFF64748B)
+private val DonAdminSurface = Color(0xFF3A2338)
+private val DonAdminBorder = Color(0x26FFFFFF)
+private val DonAdminCrimson = Color(0xFF5F222A)
+private val DonAdminCrimsonBright = Color(0xFFEAB84B)
+private val DonAdminMuted = Color(0xFFDCD9EA)
+private val DonAdminSubtle = Color(0xFFB4B0C8)
 
 @Composable
 fun AdminMonetizationPanel(

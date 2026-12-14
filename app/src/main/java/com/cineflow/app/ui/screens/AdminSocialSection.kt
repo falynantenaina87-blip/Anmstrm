@@ -40,13 +40,13 @@ import com.cineflow.app.ui.components.formatCommunityDate
 import com.cineflow.app.ui.icons.CineFlowIcons
 import kotlinx.coroutines.launch
 
-private val PanelBg = Color(0xFF08090C)
-private val PanelSurface = Color(0xFF11131B)
-private val PanelBorder = Color(0xFF242938)
-private val PanelCrimson = Color(0xFFE11D48)
-private val PanelCrimsonBright = Color(0xFFF43F5E)
-private val PanelMuted = Color(0xFF94A3B8)
-private val PanelSubtle = Color(0xFF64748B)
+private val PanelBg = Color(0xFF2B192A)
+private val PanelSurface = Color(0xFF3A2338)
+private val PanelBorder = Color(0x26FFFFFF)
+private val PanelCrimson = Color(0xFF5F222A)
+private val PanelCrimsonBright = Color(0xFFEAB84B)
+private val PanelMuted = Color(0xFFDCD9EA)
+private val PanelSubtle = Color(0xFFB4B0C8)
 
 @Composable
 fun AdminSocialPanel(

@@ -308,8 +308,8 @@ fun SocialFeedVideoPlayer(
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF06070A))
-            .border(1.dp, Color(0xFF242938), RoundedCornerShape(14.dp))
+            .background(Color(0xFF2B192A))
+            .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(14.dp))
     ) {
         if (!isActiveOnScreen || playbackError) {
             if (thumbnailUrl.isNotBlank()) {
@@ -328,7 +328,7 @@ fun SocialFeedVideoPlayer(
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
-                    color = Color(0xCC11131B),
+                    color = Color(0xCC3A2338),
                     shape = CircleShape,
                     modifier = Modifier.size(48.dp)
                 ) {
@@ -440,7 +440,7 @@ fun SocialFeedVideoPlayer(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
-                color = Color(0xBA08090C),
+                color = Color(0xBA2B192A),
                 shape = RoundedCornerShape(8.dp)
             ) {
                 Row(
@@ -451,7 +451,7 @@ fun SocialFeedVideoPlayer(
                     Icon(
                         imageVector = CineFlowIcons.Videocam,
                         contentDescription = null,
-                        tint = Color(0xFFF43F5E),
+                        tint = Color(0xFFEAB84B),
                         modifier = Modifier.size(12.dp)
                     )
                     Text(
@@ -466,7 +466,7 @@ fun SocialFeedVideoPlayer(
                 CircularProgressIndicator(
                     modifier = Modifier.size(14.dp),
                     strokeWidth = 2.dp,
-                    color = Color(0xFFF43F5E)
+                    color = Color(0xFFEAB84B)
                 )
             }
         }

@@ -44,13 +44,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val SurfaceBg = Color(0xFF11131B)
-private val SurfaceMuted = Color(0xFF171A24)
-private val BorderCol = Color(0xFF242938)
-private val Crimson = Color(0xFFE11D48)
-private val CrimsonLight = Color(0xFFF43F5E)
-private val TextSec = Color(0xFF94A3B8)
-private val TextDim = Color(0xFF64748B)
+private val SurfaceBg = Color(0xFF3A2338)
+private val SurfaceMuted = Color(0xFF2B192A)
+private val BorderCol = Color(0x26FFFFFF)
+private val Crimson = Color(0xFF5F222A)
+private val CrimsonLight = Color(0xFFEAB84B)
+private val TextSec = Color(0xFFDCD9EA)
+private val TextDim = Color(0xFFB4B0C8)
 
 fun formatCommunityDate(timestampMs: Long): String {
     if (timestampMs <= 0L) return ""
@@ -114,7 +114,7 @@ fun AdminAccessDialog(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(Color(0x26E11D48)),
+                    .background(Color(0x555F222A)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -285,13 +285,13 @@ fun ReportDialog(
                     ReportReason.entries.forEach { reason ->
                         val active = selectedReason == reason
                         Surface(
-                            color = if (active) Color(0xFF1F1420) else Color(0xFF08090C),
+                            color = if (active) Color(0xFF4B283A) else SurfaceMuted,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
                                     1.dp,
-                                    if (active) Crimson else BorderCol,
+                                    if (active) CrimsonLight else BorderCol,
                                     RoundedCornerShape(10.dp)
                                 )
                                 .clickable(enabled = !isSubmitting) { selectedReason = reason }
@@ -516,13 +516,13 @@ fun NotificationsDialog(
                     ) {
                         items(notifications, key = { it.id }) { notif ->
                             Surface(
-                                color = if (!notif.read) Color(0xFF1F1420) else Color(0xFF0B0D13),
+                                color = if (!notif.read) Color(0xFF4B283A) else SurfaceMuted,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .border(
                                         1.dp,
-                                        if (!notif.read) Color(0x66E11D48) else BorderCol,
+                                        if (!notif.read) Color(0x88EAB84B) else BorderCol,
                                         RoundedCornerShape(12.dp)
                                     )
                                     .clickable {
@@ -827,11 +827,11 @@ fun LazyListScope.workCommentsSectionItems(
                         if (comment.adminReply.isNotBlank()) {
                             Spacer(Modifier.height(10.dp))
                             Surface(
-                                color = Color(0xFF1A1220),
+                                color = Color(0xFF2B192A),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, Color(0x55E11D48), RoundedCornerShape(10.dp))
+                                    .border(1.dp, Color(0x66EAB84B), RoundedCornerShape(10.dp))
                             ) {
                                 Column(modifier = Modifier.padding(10.dp)) {
                                     Row(

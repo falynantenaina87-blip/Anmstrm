@@ -29,13 +29,13 @@ import com.cineflow.app.data.repository.AboutContactConfig
 import com.cineflow.app.data.repository.AboutContactRepository
 import com.cineflow.app.ui.icons.CineFlowIcons
 
-private val AboutSurface = Color(0xFF11131B)
-private val AboutBg = Color(0xFF08090C)
-private val AboutBorder = Color(0xFF242938)
-private val AboutCrimson = Color(0xFFE11D48)
-private val AboutCrimsonBright = Color(0xFFF43F5E)
-private val AboutMuted = Color(0xFF94A3B8)
-private val AboutSubtle = Color(0xFF64748B)
+private val AboutSurface = Color(0xFF3A2338)
+private val AboutBg = Color(0xFF2B192A)
+private val AboutBorder = Color(0x26FFFFFF)
+private val AboutCrimson = Color(0xFF5F222A)
+private val AboutCrimsonBright = Color(0xFFEAB84B)
+private val AboutMuted = Color(0xFFDCD9EA)
+private val AboutSubtle = Color(0xFFB4B0C8)
 
 private fun copyEmailToClipboard(context: Context, value: String) {
     runCatching {
@@ -78,6 +78,8 @@ private fun openSafeMailto(context: Context, email: String, appTitle: String) {
 @Composable
 fun AboutContactDialog(
     config: AboutContactConfig,
+    showDonateButton: Boolean = false,
+    onOpenDonate: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -89,10 +91,10 @@ fun AboutContactDialog(
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             color = AboutSurface,
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(24.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, AboutBorder, RoundedCornerShape(20.dp))
+                .border(1.dp, AboutBorder, RoundedCornerShape(24.dp))
         ) {
             Column(
                 modifier = Modifier
@@ -107,9 +109,9 @@ fun AboutContactDialog(
                     Box(
                         modifier = Modifier
                             .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0x26E11D48))
-                            .border(1.dp, Color(0x55F43F5E), RoundedCornerShape(10.dp)),
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AboutCrimson)
+                            .border(1.dp, Color(0x55EAB84B), RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -256,12 +258,36 @@ fun AboutContactDialog(
                     )
                 }
 
+                if (showDonateButton) {
+                    Button(
+                        onClick = onOpenDonate,
+                        colors = ButtonDefaults.buttonColors(containerColor = AboutCrimson),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, Color(0x66EAB84B), RoundedCornerShape(14.dp))
+                    ) {
+                        Icon(
+                            imageVector = CineFlowIcons.Favorite,
+                            contentDescription = null,
+                            tint = AboutCrimsonBright,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Soutenir Animstream",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
                 Surface(
-                    color = Color(0xFF0E141F),
-                    shape = RoundedCornerShape(10.dp),
+                    color = AboutBg,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(10.dp))
+                        .border(1.dp, AboutBorder, RoundedCornerShape(12.dp))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),

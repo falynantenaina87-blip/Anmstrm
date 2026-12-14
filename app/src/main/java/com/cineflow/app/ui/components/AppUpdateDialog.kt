@@ -24,11 +24,11 @@ import com.cineflow.app.ui.icons.CineFlowIcons
 import kotlinx.coroutines.launch
 import java.io.File
 
-private val UpSurface = Color(0xFF11131B)
-private val UpBorder = Color(0xFF242938)
-private val UpCrimson = Color(0xFFE11D48)
-private val UpCrimsonBright = Color(0xFFF43F5E)
-private val UpMuted = Color(0xFF94A3B8)
+private val UpSurface = Color(0xFF3A2338)
+private val UpBorder = Color(0x26FFFFFF)
+private val UpCrimson = Color(0xFF5F222A)
+private val UpCrimsonBright = Color(0xFFEAB84B)
+private val UpMuted = Color(0xFFDCD9EA)
 
 @Composable
 fun AppUpdateDialog(
@@ -83,7 +83,7 @@ fun AppUpdateDialog(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Surface(
-                        color = if (isObsolete) Color(0x33E11D48) else Color(0x2238BDF8),
+                        color = if (isObsolete) Color(0x555F222A) else Color(0x2238BDF8),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Box(modifier = Modifier.padding(10.dp)) {
@@ -132,7 +132,7 @@ fun AppUpdateDialog(
 
                 if (config.changelog.isNotBlank()) {
                     Surface(
-                        color = Color(0xFF08090C),
+                        color = Color(0xFF2B192A),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -221,7 +221,7 @@ fun AppUpdateDialog(
 
                     if (isObsolete && !hasDownloadUrl) {
                         Surface(
-                            color = Color(0xFF1E293B),
+                            color = Color(0xFF2B192A),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Row(

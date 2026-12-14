@@ -24,12 +24,12 @@ import com.cineflow.app.ui.components.formatCommunityDate
 import com.cineflow.app.ui.icons.CineFlowIcons
 import kotlinx.coroutines.launch
 
-private val UpdAdminSurface = Color(0xFF11131B)
-private val UpdAdminBorder = Color(0xFF242938)
-private val UpdAdminCrimson = Color(0xFFE11D48)
-private val UpdAdminCrimsonBright = Color(0xFFF43F5E)
-private val UpdAdminMuted = Color(0xFF94A3B8)
-private val UpdAdminSubtle = Color(0xFF64748B)
+private val UpdAdminSurface = Color(0xFF3A2338)
+private val UpdAdminBorder = Color(0x26FFFFFF)
+private val UpdAdminCrimson = Color(0xFF5F222A)
+private val UpdAdminCrimsonBright = Color(0xFFEAB84B)
+private val UpdAdminMuted = Color(0xFFDCD9EA)
+private val UpdAdminSubtle = Color(0xFFB4B0C8)
 private val UpdAdminSuccess = Color(0xFF10B981)
 private val UpdAdminAmber = Color(0xFFF59E0B)
 
@@ -103,7 +103,7 @@ fun AdminUpdatePanel(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Surface(
-                            color = Color(0xFF08090C),
+                            color = Color(0xFF2B192A),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -115,7 +115,7 @@ fun AdminUpdatePanel(
                             }
                         }
                         Surface(
-                            color = Color(0xFF08090C),
+                            color = Color(0xFF2B192A),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)

@@ -206,7 +206,7 @@ fun SeriesDetailScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF08090C))
+            .background(Color(0xFF585776))
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -239,7 +239,7 @@ fun SeriesDetailScreen(
                                 .fillMaxSize()
                                 .background(
                                     Brush.linearGradient(
-                                        colors = listOf(aura.surfaceTint, Color(0xFF0A0C12))
+                                        colors = listOf(aura.surfaceTint, Color(0xFF2B192A))
                                     )
                                 )
                         )
@@ -264,9 +264,9 @@ fun SeriesDetailScreen(
                             .background(
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        Color(0x5508090C),
-                                        Color(0xCC08090C),
-                                        Color(0xFF08090C)
+                                        Color(0x55585776),
+                                        Color(0xCC585776),
+                                        Color(0xFF585776)
                                     )
                                 )
                             )
@@ -278,7 +278,7 @@ fun SeriesDetailScreen(
                             .statusBarsPadding()
                             .padding(16.dp)
                             .clip(CircleShape)
-                            .background(Color(0xBA0B0D14))
+                            .background(Color(0xCC3A2338))
                             .border(1.dp, Color(0x33FFFFFF), CircleShape)
                     ) {
                         Icon(
@@ -300,24 +300,24 @@ fun SeriesDetailScreen(
                             onClick = onToggleFavorite,
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (isFavorite) Color(0x33E11D48) else Color(0xBA0B0D14))
+                                .background(if (isFavorite) Color(0x555F222A) else Color(0xCC3A2338))
                                 .border(
                                     1.dp,
-                                    if (isFavorite) Color(0xAAF43F5E) else Color(0x33FFFFFF),
+                                    if (isFavorite) Color(0xFFDC2626) else Color(0x33FFFFFF),
                                     CircleShape
                                 )
                         ) {
                             Icon(
                                 imageVector = if (isFavorite) CineFlowIcons.Favorite else CineFlowIcons.FavoriteBorder,
                                 contentDescription = if (isFavorite) "Retirer des favoris" else "Ajouter aux favoris",
-                                tint = if (isFavorite) Color(0xFFF43F5E) else Color.White
+                                tint = if (isFavorite) Color(0xFFEAB84B) else Color.White
                             )
                         }
                         IconButton(
                             onClick = { showReportDialog = true },
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(Color(0xBA0B0D14))
+                                .background(Color(0xCC3A2338))
                                 .border(1.dp, Color(0x44FBBF24), CircleShape)
                         ) {
                             Icon(
@@ -395,12 +395,12 @@ fun SeriesDetailScreen(
                                 NeonTagBadge(
                                     text = "ANIMÉ",
                                     accentColor = aura.primary,
-                                    containerColor = Color(0xCC160C14)
+                                    containerColor = Color(0xDD3A2338)
                                 )
 
                                 if (work.rating > 0.0) {
                                     Surface(
-                                        color = Color(0xBB11131B),
+                                        color = Color(0xDD3A2338),
                                         shape = RoundedCornerShape(7.dp),
                                         modifier = Modifier.border(0.8.dp, Color(0x55FBBF24), RoundedCornerShape(7.dp))
                                     ) {
@@ -449,9 +449,9 @@ fun SeriesDetailScreen(
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     items(work.genres.take(4)) { g ->
                                         Surface(
-                                            color = Color(0xAA161A26),
+                                            color = Color(0xCC2B192A),
                                             shape = RoundedCornerShape(6.dp),
-                                            modifier = Modifier.border(0.6.dp, Color(0xFF2D3347), RoundedCornerShape(6.dp))
+                                            modifier = Modifier.border(0.6.dp, Color(0x26FFFFFF), RoundedCornerShape(6.dp))
                                         ) {
                                             Text(
                                                 text = g,
@@ -489,7 +489,7 @@ fun SeriesDetailScreen(
                     ) {
                         Button(
                             onClick = { onSelectEpisode(resumeTargetEpisode) },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5F222A)),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f).height(46.dp)
                         ) {
@@ -514,17 +514,17 @@ fun SeriesDetailScreen(
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(
                                 1.dp,
-                                if (isFavorite) Color(0x88F43F5E) else Color(0xFF242938)
+                                if (isFavorite) Color(0x99EAB84B) else Color(0x26FFFFFF)
                             ),
                             colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (isFavorite) Color(0x22E11D48) else Color(0xFF11131B)
+                                containerColor = if (isFavorite) Color(0x445F222A) else Color(0xFF3A2338)
                             ),
                             modifier = Modifier.height(46.dp)
                         ) {
                             Icon(
                                 imageVector = if (isFavorite) CineFlowIcons.Favorite else CineFlowIcons.FavoriteBorder,
                                 contentDescription = null,
-                                tint = if (isFavorite) Color(0xFFF43F5E) else Color(0xFFE4E4E7),
+                                tint = if (isFavorite) Color(0xFFEAB84B) else Color(0xFFE4E4E7),
                                 modifier = Modifier.size(17.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
@@ -542,12 +542,12 @@ fun SeriesDetailScreen(
             if (work.synopsis.isNotBlank()) {
                 item {
                     Surface(
-                        color = Color(0xFF0E1119),
+                        color = Color(0xFF2B192A),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 6.dp)
-                            .border(1.dp, Color(0xFF1F2434), RoundedCornerShape(16.dp))
+                            .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(16.dp))
                     ) {
                         Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                             Box(
@@ -647,14 +647,14 @@ fun SeriesDetailScreen(
                                 onClick = { showBatchSelectionDialog = true },
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = Color(0x22E11D48)
+                                    containerColor = Color(0x445F222A)
                                 ),
-                                border = BorderStroke(1.dp, Color(0x77F43F5E))
+                                border = BorderStroke(1.dp, Color(0x88EAB84B))
                             ) {
                                 Icon(
                                     imageVector = CineFlowIcons.Download,
                                     contentDescription = null,
-                                    tint = Color(0xFFF43F5E),
+                                    tint = Color(0xFFEAB84B),
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -678,7 +678,7 @@ fun SeriesDetailScreen(
                                         selectedSeason = season
                                         onSeasonSelected(season)
                                     },
-                                    color = if (isSelected) Color.Transparent else Color(0xFF11131B),
+                                    color = if (isSelected) Color.Transparent else Color(0xFF3A2338),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(12.dp))
@@ -686,17 +686,17 @@ fun SeriesDetailScreen(
                                             if (isSelected) {
                                                 Modifier.background(
                                                     Brush.horizontalGradient(
-                                                        colors = listOf(Color(0xFFE11D48), aura.primary)
+                                                        colors = listOf(Color(0xFF5F222A), aura.primary)
                                                     )
                                                 )
                                             } else {
-                                                Modifier.border(1.dp, Color(0xFF242938), RoundedCornerShape(12.dp))
+                                                Modifier.border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(12.dp))
                                             }
                                         )
                                 ) {
                                     Text(
                                         text = "Saison $season",
-                                        color = if (isSelected) Color.White else Color(0xFF94A3B8),
+                                        color = if (isSelected) Color.White else Color(0xFFDCD9EA),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
@@ -722,10 +722,10 @@ fun SeriesDetailScreen(
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = Color(0xFFE11D48),
+                                        selectedContainerColor = Color(0xFF5F222A),
                                         selectedLabelColor = Color.White,
-                                        containerColor = Color(0xFF11131B),
-                                        labelColor = Color(0xFF94A3B8)
+                                        containerColor = Color(0xFF3A2338),
+                                        labelColor = Color(0xFFDCD9EA)
                                     )
                                 )
                             }
@@ -737,12 +737,12 @@ fun SeriesDetailScreen(
             if (isLoadingEpisodes || isLoadingSeasonQualities) {
                 item {
                     Surface(
-                        color = Color(0xFF11131B),
+                        color = Color(0xFF3A2338),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 8.dp)
-                            .border(1.dp, Color(0xFF242938), RoundedCornerShape(16.dp))
+                            .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(16.dp))
                     ) {
                         Row(
                             modifier = Modifier
@@ -773,16 +773,16 @@ fun SeriesDetailScreen(
             } else if (seasonEpisodes.isEmpty()) {
                 item {
                     Surface(
-                        color = Color(0xFF11131B),
+                        color = Color(0xFF3A2338),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 8.dp)
-                            .border(1.dp, Color(0xFF242938), RoundedCornerShape(16.dp))
+                            .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(16.dp))
                     ) {
                         Text(
                             text = "Aucun épisode disponible pour le moment.",
-                            color = Color(0xFF94A3B8),
+                            color = Color(0xFFDCD9EA),
                             fontSize = 13.sp,
                             modifier = Modifier.padding(18.dp)
                         )
@@ -881,17 +881,17 @@ private fun EpisodeRowCard(
     }
 
     val borderBrush = if (isDownloaded) {
-        Brush.horizontalGradient(colors = listOf(Color(0x8810B981), Color(0xFF242938)))
+        Brush.horizontalGradient(colors = listOf(Color(0x8810B981), Color(0x26FFFFFF)))
     } else if (isWatched) {
-        Brush.horizontalGradient(colors = listOf(Color(0x5534D399), Color(0xFF242938)))
+        Brush.horizontalGradient(colors = listOf(Color(0x5534D399), Color(0x26FFFFFF)))
     } else {
-        Brush.horizontalGradient(colors = listOf(aura.primary.copy(alpha = 0.42f), Color(0xFF242938)))
+        Brush.horizontalGradient(colors = listOf(aura.primary.copy(alpha = 0.42f), Color(0x26FFFFFF)))
     }
 
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
-        color = Color(0xFF11131B),
+        color = Color(0xFF3A2338),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -992,9 +992,9 @@ private fun EpisodeRowCard(
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             qualityBadges.forEach { q ->
                                 Surface(
-                                    color = Color(0xFF181B26),
+                                    color = Color(0xFF2B192A),
                                     shape = RoundedCornerShape(5.dp),
-                                    modifier = Modifier.border(0.5.dp, Color(0xFF2E3448), RoundedCornerShape(5.dp))
+                                    modifier = Modifier.border(0.5.dp, Color(0x26FFFFFF), RoundedCornerShape(5.dp))
                                 ) {
                                     Text(
                                         text = q,
@@ -1016,7 +1016,7 @@ private fun EpisodeRowCard(
                     ) {
                         episode.availableLanguages.forEach { lang ->
                             Surface(
-                                color = Color(0xFF171A24),
+                                color = Color(0xFF2B192A),
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Text(
@@ -1031,7 +1031,7 @@ private fun EpisodeRowCard(
 
                         Text(
                             text = "· ${episode.duration}",
-                            color = Color(0xFF64748B),
+                            color = Color(0xFFB4B0C8),
                             fontSize = 11.sp
                         )
                     }
@@ -1061,7 +1061,7 @@ private fun EpisodeRowCard(
                             .clip(CircleShape)
                             .background(
                                 Brush.linearGradient(
-                                    colors = listOf(Color(0xFFE11D48), aura.primary)
+                                    colors = listOf(Color(0xFF5F222A), aura.primary)
                                 )
                             ),
                         contentAlignment = Alignment.Center
@@ -1082,8 +1082,8 @@ private fun EpisodeRowCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(3.dp),
-                    color = Color(0xFFE11D48),
-                    trackColor = Color(0xFF1B1E2B)
+                    color = Color(0xFF5F222A),
+                    trackColor = Color(0xFF2B192A)
                 )
             }
         }

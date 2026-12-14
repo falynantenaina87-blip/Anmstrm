@@ -60,17 +60,17 @@ import com.cineflow.app.ui.components.rememberHapticTrigger
 import com.cineflow.app.ui.icons.CineFlowIcons
 import kotlinx.coroutines.launch
 
-private val SocialBg = Color(0xFF08090C)
-private val SocialSurface = Color(0xFF11131B)
-private val SocialSurfaceAlt = Color(0xFF161925)
-private val SocialBorder = Color(0xFF242938)
-private val SocialCrimson = Color(0xFFE11D48)
-private val SocialCrimsonBright = Color(0xFFF43F5E)
-private val SocialTextMuted = Color(0xFF94A3B8)
-private val SocialTextSubtle = Color(0xFF64748B)
+private val SocialBg = Color(0xFF585776)
+private val SocialSurface = Color(0xFF3A2338)
+private val SocialSurfaceAlt = Color(0xFF2B192A)
+private val SocialBorder = Color(0x26FFFFFF)
+private val SocialCrimson = Color(0xFF5F222A)
+private val SocialCrimsonBright = Color(0xFFEAB84B)
+private val SocialTextMuted = Color(0xFFDCD9EA)
+private val SocialTextSubtle = Color(0xFFB4B0C8)
 
 private fun postTypeAccent(type: SocialPostType): Color = when (type) {
-    SocialPostType.ANNOUNCEMENT -> Color(0xFFF43F5E)
+    SocialPostType.ANNOUNCEMENT -> Color(0xFFEAB84B)
     SocialPostType.ANIME_RELEASE -> Color(0xFF38BDF8)
     SocialPostType.POLL -> Color(0xFFA855F7)
     SocialPostType.QUIZ -> Color(0xFFF59E0B)
@@ -204,6 +204,7 @@ fun SocialScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(SocialBg)
+            .statusBarsPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
         // En-tête Social
@@ -234,9 +235,9 @@ fun SocialScreen(
                 if (monetizationConfig.hasDonateInfo) {
                     Surface(
                         onClick = { showSupportDialog = true },
-                        color = Color(0x26E11D48),
+                        color = SocialCrimson,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.border(1.dp, Color(0x66F43F5E), RoundedCornerShape(12.dp))
+                        modifier = Modifier.border(1.dp, Color(0x66EAB84B), RoundedCornerShape(12.dp))
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
@@ -668,7 +669,7 @@ fun SocialScreen(
                                             }
                                         }
                                     },
-                                    color = if (isUpvoted) Color(0x33E11D48) else SocialBg,
+                                    color = if (isUpvoted) Color(0x445F222A) else SocialBg,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.border(
                                         1.dp,
@@ -748,11 +749,11 @@ fun SocialScreen(
 
                                     if (req.adminNote.isNotBlank()) {
                                         Surface(
-                                            color = Color(0xFF1A1220),
+                                            color = Color(0xFF2B192A),
                                             shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .border(1.dp, Color(0x44E11D48), RoundedCornerShape(8.dp))
+                                                .border(1.dp, Color(0x555F222A), RoundedCornerShape(8.dp))
                                         ) {
                                             Text(
                                                 text = "Admin : ${req.adminNote}",
@@ -1124,7 +1125,7 @@ private fun SocialPostCard(
 
                     if (hasVoted && isQuiz && post.quizExplanation.isNotBlank()) {
                         Surface(
-                            color = Color(0xFF141824),
+                            color = Color(0xFF2B192A),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1282,7 +1283,7 @@ private fun SocialPostCard(
             ) {
                 Surface(
                     onClick = onToggleLike,
-                    color = if (isLiked) Color(0x2EE11D48) else SocialBg,
+                    color = if (isLiked) Color(0x3D5F222A) else SocialBg,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -1460,7 +1461,7 @@ private fun SocialDebateDialog(
 
                 if (replyToLabel.isNotBlank()) {
                     Surface(
-                        color = Color(0xFF1A1220),
+                        color = Color(0xFF2B192A),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1640,12 +1641,12 @@ private fun SocialDebateDialog(
 
                                     if (comment.adminReply.isNotBlank()) {
                                         Surface(
-                                            color = Color(0xFF1A1220),
+                                            color = Color(0xFF2B192A),
                                             shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(top = 4.dp)
-                                                .border(1.dp, Color(0x55E11D48), RoundedCornerShape(8.dp))
+                                                .border(1.dp, Color(0x66EAB84B), RoundedCornerShape(8.dp))
                                         ) {
                                             Column(modifier = Modifier.padding(8.dp)) {
                                                 Text(

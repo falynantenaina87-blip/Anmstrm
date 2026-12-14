@@ -1,26 +1,38 @@
 import React, { useMemo, useState } from 'react';
 import { GroupedWork } from '../types';
 import { smartSearchWorks } from '../utils/catalogLogic';
-import { NavSection } from './Navbar';
+import { ResumeWorkItem } from '../utils/resumeHelper';
+import { AnimeFilterSection } from './Navbar';
 import {
-  Play,
-  Loader2,
   AlertCircle,
-  RefreshCw,
+  ChevronRight,
+  Flame,
+  Heart,
   LayoutGrid,
   List,
-  ChevronRight,
-  Tv
+  Loader2,
+  Play,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Tv,
+  X
 } from 'lucide-react';
 
 interface HomeCatalogProps {
   works: GroupedWork[];
   popularWorks: GroupedWork[];
   newestWorks: GroupedWork[];
-  activeSection: Exclude<NavSection, 'downloads'>;
-  onNavigateSection: (section: NavSection) => void;
+  favoriteWorks: GroupedWork[];
+  favoriteIds: Set<string>;
+  resumeItems: ResumeWorkItem[];
+  activeFilter: AnimeFilterSection;
+  onChangeFilter: (filter: AnimeFilterSection) => void;
   searchQuery: string;
+  onSearchQueryChange: (q: string) => void;
   onSelectWork: (work: GroupedWork) => void;
+  onResumeItem: (item: ResumeWorkItem) => void;
+  onToggleFavorite: (work: GroupedWork) => void;
   isLoading: boolean;
   syncStatusText?: string | null;
   error: string | null;
@@ -32,66 +44,105 @@ interface HomeCatalogProps {
 const INITIAL_RENDER_LIMIT = 80;
 const ALPHABET = ['Tous', '#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')];
 
-const PosterCard: React.FC<{
+interface OverlaidAnimeCardProps {
   work: GroupedWork;
-  rank?: number;
+  isFavorite: boolean;
+  onToggleFavorite: (work: GroupedWork) => void;
   onClick: () => void;
-}> = ({ work, rank, onClick }) => {
+  subtitle?: string;
+  progressPercent?: number;
+  className?: string;
+}
+
+const OverlaidAnimeCard: React.FC<OverlaidAnimeCardProps> = ({
+  work,
+  isFavorite,
+  onToggleFavorite,
+  onClick,
+  subtitle,
+  progressPercent,
+  className = 'h-[126px] sm:h-[146px] w-full'
+}) => {
   const [imgError, setImgError] = useState(false);
-  const showImage = Boolean(work.poster_url) && !imgError;
+  const imgUrl = !imgError ? work.backdrop_url || work.poster_url : '';
   const monogram = work.titre_serie.trim().slice(0, 2).toUpperCase() || 'AN';
-  const metaParts = [
-    work.release_year > 1900 ? String(work.release_year) : null,
-    work.seasons.length > 0
-      ? `${work.seasons.length} ${work.seasons.length > 1 ? 'saisons' : 'saison'}`
-      : null
-  ].filter(Boolean);
 
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="group text-left shrink-0 w-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-2xl"
+    <div
+      className={`group relative rounded-[30px] overflow-hidden bg-gradient-to-br from-[#8988A3] via-[#514E6E] to-[#1D1623] border border-white/10 shadow-md transition-transform duration-200 hover:scale-[1.02] ${className}`}
     >
-      <div className="relative aspect-[2/3] w-full rounded-2xl overflow-hidden bg-[#12141E] border border-white/[0.06] transition-transform duration-200 group-hover:scale-[1.02]">
-        {showImage ? (
+      <button
+        type="button"
+        onClick={onClick}
+        className="w-full h-full text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EAB84B] block relative"
+        aria-label={`Ouvrir ${work.titre_serie}`}
+      >
+        {imgUrl ? (
           <img
-            src={work.poster_url}
+            src={imgUrl}
             alt={work.titre_serie}
             loading="lazy"
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
-            className="w-full h-full object-cover"
+            className="absolute inset-0 w-full h-full object-cover object-center transition-transform duration-300 group-hover:scale-105"
           />
         ) : (
-          <div className="w-full h-full bg-gradient-to-br from-[#171A26] via-[#10121A] to-rose-950/35 flex flex-col items-center justify-center p-3 text-center">
-            <span className="font-display text-3xl font-black tracking-tight text-zinc-600 group-hover:text-rose-400 transition-colors">
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 flex items-start justify-center pt-4 opacity-25"
+          >
+            <span className="font-display text-3xl font-black text-white tracking-wider">
               {monogram}
             </span>
           </div>
         )}
+
         <div
           aria-hidden="true"
-          className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/75 via-black/25 to-transparent"
+          className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/45 to-black/10"
         />
-        {typeof rank === 'number' && (
-          <span className="absolute bottom-2 left-2.5 font-mono text-xs font-semibold text-white/95 tabular-nums">
-            #{rank}
-          </span>
-        )}
-      </div>
 
-      <div className="mt-2.5 space-y-0.5 px-0.5">
-        <h4 className="font-display font-bold text-sm text-zinc-100 group-hover:text-rose-400 transition-colors line-clamp-2 leading-snug">
-          {work.titre_serie}
-        </h4>
-        {metaParts.length > 0 && (
-          <p className="text-xs text-zinc-400 truncate tabular-nums">
-            {metaParts.join(' · ')}
-          </p>
+        <div className="relative z-10 h-full flex flex-col justify-end items-center text-center px-3.5 pb-3.5 pt-8">
+          <h4 className="font-display font-extrabold text-sm sm:text-base text-white leading-tight line-clamp-2 drop-shadow">
+            {work.titre_serie}
+          </h4>
+          {subtitle && (
+            <p className="mt-0.5 text-[11px] font-semibold text-white/80 tabular-nums truncate max-w-full">
+              {subtitle}
+            </p>
+          )}
+        </div>
+
+        {typeof progressPercent === 'number' && (
+          <div className="absolute inset-x-4 bottom-1.5 h-1 rounded-full bg-white/25 overflow-hidden z-20">
+            <div
+              className="h-full bg-[#EAB84B] rounded-full"
+              style={{ width: `${Math.max(4, Math.min(100, progressPercent))}%` }}
+            />
+          </div>
         )}
-      </div>
-    </button>
+      </button>
+
+      <button
+        type="button"
+        onClick={e => {
+          e.stopPropagation();
+          onToggleFavorite(work);
+        }}
+        aria-label={
+          isFavorite
+            ? `Retirer ${work.titre_serie} des favoris`
+            : `Ajouter ${work.titre_serie} aux favoris`
+        }
+        className="absolute top-2 right-2 z-20 w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 flex items-center justify-center transition-colors cursor-pointer"
+      >
+        <Heart
+          className={`w-4 h-4 ${
+            isFavorite ? 'fill-[#DC2626] text-[#DC2626]' : 'text-white/85'
+          }`}
+        />
+      </button>
+    </div>
   );
 };
 
@@ -99,10 +150,16 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
   works,
   popularWorks,
   newestWorks,
-  activeSection,
-  onNavigateSection,
+  favoriteWorks,
+  favoriteIds,
+  resumeItems,
+  activeFilter,
+  onChangeFilter,
   searchQuery,
+  onSearchQueryChange,
   onSelectWork,
+  onResumeItem,
+  onToggleFavorite,
   isLoading,
   syncStatusText,
   error,
@@ -131,41 +188,114 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
 
   const featuredAnime = popularWorks[0] || newestWorks[0] || works[0] || null;
 
+  const filterPills: Array<{ id: AnimeFilterSection; label: string; count?: number }> = [
+    { id: 'discover', label: 'Découvrir' },
+    { id: 'popular', label: 'Populaire' },
+    { id: 'newest', label: 'Nouveautés' },
+    {
+      id: 'favorites',
+      label: favoriteWorks.length > 0 ? `Favoris (${favoriteWorks.length})` : 'Favoris'
+    },
+    { id: 'catalog', label: 'Catalogue A–Z' }
+  ];
+
+  const renderTopControls = () => (
+    <div className="space-y-3.5">
+      {/* Right-aligned rounded Search Pill matching mockup */}
+      <div className="flex justify-end">
+        <div className="relative w-[64%] sm:w-80">
+          <Search
+            className="absolute left-3.5 top-1/2 -translate-y-1/2 w-5 h-5 text-[#1E1420] pointer-events-none"
+            strokeWidth={2.2}
+          />
+          <input
+            type="search"
+            aria-label="Rechercher un animé"
+            placeholder="Rechercher…"
+            value={searchQuery}
+            onChange={e => onSearchQueryChange(e.target.value)}
+            className="w-full h-11 bg-[#6C6B8A]/55 border-2 border-[#362034] rounded-full pl-11 pr-9 text-sm font-medium text-white placeholder-white/60 focus:outline-none focus:border-[#EAB84B] transition-colors"
+          />
+          {searchQuery.trim() && (
+            <button
+              type="button"
+              onClick={() => onSearchQueryChange('')}
+              aria-label="Effacer la recherche"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-black/30 text-white hover:bg-black/50 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Filter Pills Bar */}
+      <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto pb-1 no-scrollbar max-w-full">
+        {filterPills.map(pill => {
+          const isActive = !searchQuery.trim() && activeFilter === pill.id;
+          return (
+            <button
+              key={pill.id}
+              type="button"
+              onClick={() => {
+                if (searchQuery.trim()) onSearchQueryChange('');
+                onChangeFilter(pill.id);
+              }}
+              className={`min-h-[40px] px-3 sm:px-5 py-2 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                isActive
+                  ? 'bg-[#5F222A] text-white font-semibold shadow-sm'
+                  : 'bg-[#3D243A] text-white/95 hover:bg-[#4B2D47]'
+              }`}
+            >
+              {pill.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+
   if (isLoading && works.length === 0) {
     return (
-      <div className="py-24 flex flex-col items-center justify-center gap-3 text-center">
-        <Loader2 className="w-10 h-10 text-rose-500 animate-spin" />
-        <p className="font-display text-zinc-100 font-semibold text-base">
-          {syncStatusText || 'Chargement du catalogue animés…'}
-        </p>
-        <p className="text-zinc-500 text-xs max-w-sm">
-          Préparation des titres pour un accès rapide et fluide.
-        </p>
+      <div className="space-y-6 pb-24">
+        {renderTopControls()}
+        <div className="py-24 flex flex-col items-center justify-center gap-3 text-center">
+          <Loader2 className="w-10 h-10 text-[#EAB84B] animate-spin" />
+          <p className="font-display text-white font-semibold text-base">
+            {syncStatusText || 'Chargement du catalogue animés…'}
+          </p>
+          <p className="text-white/75 text-xs max-w-sm">
+            Préparation des titres pour un accès rapide et fluide.
+          </p>
+        </div>
       </div>
     );
   }
 
   if (error && works.length === 0) {
     return (
-      <div className="py-16 flex items-center justify-center">
-        <div className="max-w-md w-full bg-[#11131B] border border-white/[0.07] rounded-3xl p-8 text-center space-y-5">
-          <div className="w-12 h-12 rounded-2xl bg-rose-950/60 text-rose-400 flex items-center justify-center mx-auto">
-            <AlertCircle className="w-6 h-6" />
+      <div className="space-y-6 pb-24">
+        {renderTopControls()}
+        <div className="py-12 flex items-center justify-center">
+          <div className="max-w-md w-full bg-[#3A2338] border border-white/15 rounded-[28px] p-8 text-center space-y-5 shadow-xl">
+            <div className="w-12 h-12 rounded-2xl bg-[#5F222A] text-[#EAB84B] flex items-center justify-center mx-auto">
+              <AlertCircle className="w-6 h-6" />
+            </div>
+            <div className="space-y-2">
+              <h2 className="font-display text-xl font-bold text-white">
+                Catalogue momentanément indisponible
+              </h2>
+              <p className="text-sm text-white/80">{error}</p>
+            </div>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="px-5 py-2.5 rounded-full bg-[#5F222A] hover:bg-[#7A2B36] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Réessayer</span>
+            </button>
           </div>
-          <div className="space-y-2">
-            <h2 className="font-display text-xl font-bold text-white">
-              Catalogue momentanément indisponible
-            </h2>
-            <p className="text-sm text-zinc-400">{error}</p>
-          </div>
-          <button
-            type="button"
-            onClick={onRetry}
-            className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
-          >
-            <RefreshCw className="w-4 h-4" />
-            <span>Réessayer</span>
-          </button>
         </div>
       </div>
     );
@@ -173,42 +303,44 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
 
   if (works.length === 0) {
     return (
-      <div className="py-20 flex items-center justify-center">
-        <div className="max-w-md w-full bg-[#11131B] border border-white/[0.07] rounded-3xl p-8 text-center space-y-4">
-          <div className="w-12 h-12 rounded-2xl bg-zinc-900 text-zinc-400 flex items-center justify-center mx-auto">
-            <Tv className="w-6 h-6" />
+      <div className="space-y-6 pb-24">
+        {renderTopControls()}
+        <div className="py-16 flex items-center justify-center">
+          <div className="max-w-md w-full bg-[#3A2338] border border-white/15 rounded-[28px] p-8 text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-[#2B192A] text-[#EAB84B] flex items-center justify-center mx-auto">
+              <Tv className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="font-display text-xl font-bold text-white">Aucun animé disponible</h2>
+              <p className="text-sm text-white/80">
+                Vérifiez votre connexion internet et actualisez le catalogue.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="px-5 py-2.5 rounded-full bg-[#5F222A] hover:bg-[#7A2B36] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Actualiser</span>
+            </button>
           </div>
-          <div className="space-y-1.5">
-            <h2 className="font-display text-xl font-bold text-white">
-              Aucun animé disponible
-            </h2>
-            <p className="text-sm text-zinc-400">
-              Vérifiez votre connexion internet et actualisez le catalogue.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onRetry}
-            className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
-          >
-            <RefreshCw className="w-4 h-4" />
-            <span>Actualiser</span>
-          </button>
         </div>
       </div>
     );
   }
 
-  // Recherche active prioritaire depuis n'importe quel onglet catalogue
+  // Active Search view
   if (searchQuery.trim()) {
     return (
-      <section className="space-y-5 pb-16">
+      <section className="space-y-5 pb-24">
+        {renderTopControls()}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-xl font-bold text-white">
               Résultats pour « {searchQuery.trim()} »
             </h2>
-            <p className="text-xs text-zinc-400 tabular-nums mt-0.5">
+            <p className="text-xs text-white/80 tabular-nums mt-0.5">
               {filteredAtoZ.length} {filteredAtoZ.length > 1 ? 'animés trouvés' : 'animé trouvé'}
             </p>
           </div>
@@ -217,6 +349,8 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
           works={visibleAtoZ}
           totalCount={filteredAtoZ.length}
           viewMode={viewMode}
+          favoriteIds={favoriteIds}
+          onToggleFavorite={onToggleFavorite}
           onSelectWork={onSelectWork}
           onLoadMore={() => setRenderLimit(prev => prev + 80)}
         />
@@ -224,26 +358,26 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
     );
   }
 
-  if (activeSection === 'popular') {
+  // Populaire Tab
+  if (activeFilter === 'popular') {
     return (
-      <section className="space-y-6 pb-16">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <h2 className="font-display text-2xl font-extrabold text-white tracking-tight">
-              Animés populaires
-            </h2>
-            <p className="text-sm text-zinc-400 mt-1">
-              Les séries les plus suivies du moment.
-            </p>
-          </div>
+      <section className="space-y-6 pb-24">
+        {renderTopControls()}
+        <div className="flex items-center gap-2">
+          <Flame className="w-5 h-5 fill-white text-white" />
+          <h2 className="font-display text-xl sm:text-2xl font-extrabold text-white">
+            Populaire
+          </h2>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
-          {popularWorks.map((work, index) => (
-            <PosterCard
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+          {popularWorks.map(work => (
+            <OverlaidAnimeCard
               key={work.id}
               work={work}
-              rank={index + 1}
+              isFavorite={favoriteIds.has(work.id)}
+              onToggleFavorite={onToggleFavorite}
               onClick={() => onSelectWork(work)}
+              className="h-[145px] sm:h-[170px] w-full"
             />
           ))}
         </div>
@@ -251,25 +385,26 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
     );
   }
 
-  if (activeSection === 'newest') {
+  // Nouveautés Tab
+  if (activeFilter === 'newest') {
     return (
-      <section className="space-y-6 pb-16">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <h2 className="font-display text-2xl font-extrabold text-white tracking-tight">
-              Nouveautés animés
-            </h2>
-            <p className="text-sm text-zinc-400 mt-1">
-              Diffusions en cours et sorties récentes.
-            </p>
-          </div>
+      <section className="space-y-6 pb-24">
+        {renderTopControls()}
+        <div className="flex items-center gap-2">
+          <Sparkles className="w-5 h-5 text-[#EAB84B]" />
+          <h2 className="font-display text-xl sm:text-2xl font-extrabold text-white">
+            Nouveautés
+          </h2>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
           {newestWorks.map(work => (
-            <PosterCard
+            <OverlaidAnimeCard
               key={work.id}
               work={work}
+              isFavorite={favoriteIds.has(work.id)}
+              onToggleFavorite={onToggleFavorite}
               onClick={() => onSelectWork(work)}
+              className="h-[145px] sm:h-[170px] w-full"
             />
           ))}
         </div>
@@ -277,57 +412,94 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
     );
   }
 
-  if (activeSection === 'catalog') {
+  // Favoris Tab
+  if (activeFilter === 'favorites') {
     return (
-      <section className="space-y-6 pb-16">
+      <section className="space-y-6 pb-24">
+        {renderTopControls()}
+        <div className="flex items-center gap-2">
+          <Heart className="w-5 h-5 fill-[#DC2626] text-[#DC2626]" />
+          <h2 className="font-display text-xl sm:text-2xl font-extrabold text-white">
+            Mes Favoris
+          </h2>
+        </div>
+
+        {favoriteWorks.length === 0 ? (
+          <div className="bg-[#3A2338] border border-white/10 rounded-[28px] p-12 text-center space-y-3 shadow-lg">
+            <Heart className="w-10 h-10 text-[#DC2626] mx-auto" />
+            <p className="font-display font-bold text-lg text-white">
+              Aucun favori enregistré
+            </p>
+            <p className="text-sm text-white/80 max-w-md mx-auto">
+              Appuyez sur le cœur d’un animé pour le retrouver instantanément ici.
+            </p>
+            <button
+              type="button"
+              onClick={() => onChangeFilter('discover')}
+              className="mt-2 px-5 py-2.5 rounded-full bg-[#5F222A] hover:bg-[#7A2B36] text-white text-xs font-semibold cursor-pointer"
+            >
+              Découvrir le catalogue
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+            {favoriteWorks.map(work => (
+              <OverlaidAnimeCard
+                key={work.id}
+                work={work}
+                isFavorite={true}
+                onToggleFavorite={onToggleFavorite}
+                onClick={() => onSelectWork(work)}
+                className="h-[145px] sm:h-[170px] w-full"
+              />
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  // Catalogue A–Z Tab
+  if (activeFilter === 'catalog') {
+    return (
+      <section className="space-y-5 pb-24">
+        {renderTopControls()}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="font-display text-2xl font-extrabold text-white tracking-tight">
+            <h2 className="font-display text-xl sm:text-2xl font-extrabold text-white">
               Catalogue A–Z
             </h2>
-            <p className="text-xs text-zinc-400 tabular-nums mt-0.5">
+            <p className="text-xs text-white/80 tabular-nums mt-0.5">
               {filteredAtoZ.length.toLocaleString('fr-FR')} animés disponibles
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="inline-flex items-center bg-[#11131B] border border-white/[0.07] rounded-xl p-1">
-              <button
-                type="button"
-                onClick={() => onViewModeChange('list')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  viewMode === 'list' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                <List className="w-3.5 h-3.5" />
-                <span>Liste</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onViewModeChange('grid')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  viewMode === 'grid' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-                <span>Grille</span>
-              </button>
-            </div>
-
+          <div className="inline-flex items-center bg-[#3A2338] border border-white/10 rounded-full p-1">
             <button
               type="button"
-              onClick={onRetry}
-              aria-label="Actualiser le catalogue"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#11131B] border border-white/[0.07] text-xs font-semibold text-zinc-300 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => onViewModeChange('list')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                viewMode === 'list' ? 'bg-[#5F222A] text-white' : 'text-white/80 hover:text-white'
+              }`}
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Actualiser</span>
+              <List className="w-3.5 h-3.5" />
+              <span>Liste</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onViewModeChange('grid')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                viewMode === 'grid' ? 'bg-[#5F222A] text-white' : 'text-white/80 hover:text-white'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span>Grille</span>
             </button>
           </div>
         </div>
 
-        {/* Barre alphabétique A–Z */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        {/* Alphabet bar */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
           {ALPHABET.map(letter => (
             <button
               key={letter}
@@ -336,10 +508,10 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
                 setSelectedLetter(letter);
                 setRenderLimit(INITIAL_RENDER_LIMIT);
               }}
-              className={`min-w-[36px] h-9 px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-w-[36px] h-9 px-2.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 selectedLetter === letter
-                  ? 'bg-rose-600 text-white'
-                  : 'bg-[#11131B] border border-white/[0.06] text-zinc-400 hover:text-white'
+                  ? 'bg-[#5F222A] text-white'
+                  : 'bg-[#3D243A] text-white/85 hover:bg-[#4B2D47]'
               }`}
             >
               {letter}
@@ -351,6 +523,8 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
           works={visibleAtoZ}
           totalCount={filteredAtoZ.length}
           viewMode={viewMode}
+          favoriteIds={favoriteIds}
+          onToggleFavorite={onToggleFavorite}
           onSelectWork={onSelectWork}
           onLoadMore={() => setRenderLimit(prev => prev + 80)}
         />
@@ -358,152 +532,199 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
     );
   }
 
-  // Vue par défaut : Découvrir (Hero Spotlight + Populaires + Nouveautés + Accès A–Z)
+  // Default View: Découvrir (exact layout matching user's mockup!)
+  const heroIsFav = featuredAnime ? favoriteIds.has(featuredAnime.id) : false;
+
   return (
-    <div className="space-y-12 pb-16">
+    <div className="space-y-6 pb-24">
+      {renderTopControls()}
+
+      {/* Main Hero Spotlight Card */}
       {featuredAnime && (
-        <section className="relative rounded-3xl overflow-hidden bg-[#11131B] border border-white/[0.07] min-h-[270px] md:min-h-[340px] flex items-end">
-          {(featuredAnime.backdrop_url || featuredAnime.poster_url) && !heroImgError ? (
-            <img
-              src={featuredAnime.backdrop_url || featuredAnime.poster_url}
-              alt={featuredAnime.titre_serie}
-              referrerPolicy="no-referrer"
-              onError={() => setHeroImgError(true)}
-              className="absolute inset-0 w-full h-full object-cover object-center opacity-55"
-            />
-          ) : (
+        <div className="relative rounded-[30px] overflow-hidden bg-gradient-to-br from-[#B5B4C7] via-[#676484] to-[#1A1420] border border-white/10 h-[250px] sm:h-[310px] md:h-[360px] shadow-xl">
+          <button
+            type="button"
+            onClick={() => onSelectWork(featuredAnime)}
+            className="w-full h-full text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EAB84B] block relative"
+            aria-label={`Ouvrir ${featuredAnime.titre_serie}`}
+          >
+            {(featuredAnime.backdrop_url || featuredAnime.poster_url) && !heroImgError && (
+              <img
+                src={featuredAnime.backdrop_url || featuredAnime.poster_url}
+                alt={featuredAnime.titre_serie}
+                referrerPolicy="no-referrer"
+                onError={() => setHeroImgError(true)}
+                className="absolute inset-0 w-full h-full object-cover object-center"
+              />
+            )}
+
             <div
               aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-br from-[#161925] via-[#0E1018] to-rose-950/35"
+              className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/45 to-transparent"
             />
-          )}
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-[#08090C] via-[#08090C]/70 to-transparent"
-          />
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-r from-[#08090C]/90 via-[#08090C]/45 to-transparent"
-          />
 
-          <div className="relative z-10 p-6 md:p-10 max-w-2xl space-y-3">
-            <p className="text-xs font-semibold text-rose-400 tracking-wide">
-              Tendance du moment · Animé
-            </p>
-            <h2 className="font-display text-2xl sm:text-4xl font-extrabold text-white tracking-tight text-balance">
-              {featuredAnime.titre_serie}
-            </h2>
-            <p className="text-sm text-zinc-300 tabular-nums">
-              {[
-                featuredAnime.release_year > 1900 ? String(featuredAnime.release_year) : null,
-                `${featuredAnime.seasons.length} ${featuredAnime.seasons.length > 1 ? 'saisons' : 'saison'}`,
-                featuredAnime.availableLanguages.length > 0
-                  ? featuredAnime.availableLanguages.slice(0, 3).join(' · ')
-                  : null
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </p>
-            <div className="pt-2">
+            <div className="relative z-10 h-full flex flex-col justify-end p-6 sm:p-8 md:p-10 max-w-2xl">
+              <h2 className="font-display text-3xl sm:text-4xl md:text-5xl font-extrabold text-white tracking-tight leading-tight text-balance drop-shadow-md">
+                {featuredAnime.titre_serie}
+              </h2>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={e => {
+              e.stopPropagation();
+              onToggleFavorite(featuredAnime);
+            }}
+            aria-label={
+              heroIsFav
+                ? `Retirer ${featuredAnime.titre_serie} des favoris`
+                : `Ajouter ${featuredAnime.titre_serie} aux favoris`
+            }
+            className="absolute top-4 right-4 z-20 w-11 h-11 rounded-full bg-black/45 hover:bg-black/70 flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <Heart
+              className={`w-5 h-5 ${
+                heroIsFav ? 'fill-[#DC2626] text-[#DC2626]' : 'text-white'
+              }`}
+            />
+          </button>
+        </div>
+      )}
+
+      {/* ▶ Reprendre la lecture */}
+      <section className="space-y-3">
+        <div className="flex items-center gap-2.5">
+          <Play className="w-5 h-5 fill-white text-white shrink-0" />
+          <h3 className="font-display text-lg sm:text-xl font-extrabold text-white">
+            Reprendre la lecture
+          </h3>
+        </div>
+
+        {resumeItems.length > 0 ? (
+          <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar">
+            {resumeItems.map(item => (
+              <div key={item.work.id} className="w-[172px] sm:w-[215px] shrink-0">
+                <OverlaidAnimeCard
+                  work={item.work}
+                  isFavorite={favoriteIds.has(item.work.id)}
+                  onToggleFavorite={onToggleFavorite}
+                  onClick={() => onResumeItem(item)}
+                  subtitle={`S${item.seasonNumber} · Ép. ${item.episodeNumber}`}
+                  progressPercent={item.percent}
+                  className="h-[112px] sm:h-[136px] w-full"
+                />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="bg-[#3A2338]/75 border border-white/10 rounded-[26px] px-5 py-4 text-xs sm:text-sm text-white/85 flex items-center justify-between gap-3">
+            <span>
+              Votre historique de lecture apparaîtra ici dès votre premier épisode lancé.
+            </span>
+            {featuredAnime && (
               <button
                 type="button"
                 onClick={() => onSelectWork(featuredAnime)}
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                className="px-4 py-2 rounded-full bg-[#5F222A] hover:bg-[#7A2B36] text-white text-xs font-semibold shrink-0 cursor-pointer"
               >
-                <Play className="w-4 h-4 fill-current" />
-                <span>Regarder maintenant</span>
+                Commencer
               </button>
-            </div>
+            )}
           </div>
-        </section>
-      )}
-
-      {popularWorks.length > 0 && (
-        <section className="space-y-4">
-          <div className="flex items-center justify-between gap-4">
-            <h3 className="font-display text-xl font-bold text-white tracking-tight">
-              Populaires du moment
-            </h3>
-            <button
-              type="button"
-              onClick={() => onNavigateSection('popular')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-400 hover:text-rose-400 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <span>Tout voir</span>
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="flex gap-4 overflow-x-auto pb-2">
-            {popularWorks.map((work, idx) => (
-              <div key={work.id} className="w-36 sm:w-44 shrink-0">
-                <PosterCard
-                  work={work}
-                  rank={idx + 1}
-                  onClick={() => onSelectWork(work)}
-                />
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {newestWorks.length > 0 && (
-        <section className="space-y-4">
-          <div className="flex items-center justify-between gap-4">
-            <h3 className="font-display text-xl font-bold text-white tracking-tight">
-              Nouveautés
-            </h3>
-            <button
-              type="button"
-              onClick={() => onNavigateSection('newest')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-400 hover:text-rose-400 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <span>Tout voir</span>
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="flex gap-4 overflow-x-auto pb-2">
-            {newestWorks.map(work => (
-              <div key={work.id} className="w-36 sm:w-44 shrink-0">
-                <PosterCard
-                  work={work}
-                  onClick={() => onSelectWork(work)}
-                />
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      <section className="space-y-4">
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <h3 className="font-display text-xl font-bold text-white tracking-tight">
-              Catalogue complet A–Z
-            </h3>
-            <p className="text-xs text-zinc-400 tabular-nums mt-0.5">
-              {works.length.toLocaleString('fr-FR')} animés classés par ordre alphabétique
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigateSection('catalog')}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-400 hover:text-rose-400 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <span>Explorer tout</span>
-            <ChevronRight className="w-4 h-4" />
-          </button>
-        </div>
-
-        <AtoZCatalogList
-          works={works.slice(0, 24)}
-          totalCount={works.length}
-          viewMode="list"
-          onSelectWork={onSelectWork}
-          onLoadMore={() => onNavigateSection('catalog')}
-          loadMoreLabel="Ouvrir tout le catalogue A–Z"
-        />
+        )}
       </section>
+
+      {/* 🔥 Populaire (2 rows horizontal scroll on mobile just like mockup, full grid on desktop) */}
+      {popularWorks.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Flame className="w-5 h-5 fill-white text-white shrink-0" />
+              <h3 className="font-display text-lg sm:text-xl font-extrabold text-white">
+                Populaire
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => onChangeFilter('popular')}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-white/80 hover:text-[#EAB84B] cursor-pointer"
+            >
+              <span>Tout voir</span>
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-flow-col grid-rows-2 auto-cols-[164px] sm:auto-cols-[192px] md:grid-flow-row md:grid-rows-none md:grid-cols-4 lg:grid-cols-5 gap-3.5 overflow-x-auto md:overflow-visible pb-2 no-scrollbar">
+            {popularWorks.slice(0, 10).map(work => (
+              <OverlaidAnimeCard
+                key={work.id}
+                work={work}
+                isFavorite={favoriteIds.has(work.id)}
+                onToggleFavorite={onToggleFavorite}
+                onClick={() => onSelectWork(work)}
+                className="h-[124px] sm:h-[146px] w-full"
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Nouveautés */}
+      {newestWorks.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-[#EAB84B] shrink-0" />
+              <h3 className="font-display text-lg sm:text-xl font-extrabold text-white">
+                Nouveautés
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => onChangeFilter('newest')}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-white/80 hover:text-[#EAB84B] cursor-pointer"
+            >
+              <span>Tout voir</span>
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex gap-3.5 overflow-x-auto md:grid md:grid-cols-4 lg:grid-cols-5 md:overflow-visible pb-2 no-scrollbar">
+            {newestWorks.slice(0, 10).map(work => (
+              <div key={work.id} className="w-[164px] sm:w-[192px] md:w-auto shrink-0">
+                <OverlaidAnimeCard
+                  work={work}
+                  isFavorite={favoriteIds.has(work.id)}
+                  onToggleFavorite={onToggleFavorite}
+                  onClick={() => onSelectWork(work)}
+                  className="h-[124px] sm:h-[146px] w-full"
+                />
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Quick jump to full Catalogue A–Z */}
+      <div className="bg-[#3A2338] border border-white/10 rounded-[28px] p-5 flex flex-wrap items-center justify-between gap-4 shadow-md">
+        <div>
+          <h3 className="font-display text-base sm:text-lg font-extrabold text-white">
+            Catalogue complet A–Z
+          </h3>
+          <p className="text-xs text-white/80 tabular-nums mt-0.5">
+            {works.length.toLocaleString('fr-FR')} animés classés par ordre alphabétique
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onChangeFilter('catalog')}
+          className="min-h-[42px] px-5 rounded-full bg-[#5F222A] hover:bg-[#7A2B36] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <span>Explorer tout</span>
+          <ChevronRight className="w-4 h-4" />
+        </button>
+      </div>
     </div>
   );
 };
@@ -512,15 +733,26 @@ const AtoZCatalogList: React.FC<{
   works: GroupedWork[];
   totalCount: number;
   viewMode: 'grid' | 'list';
+  favoriteIds: Set<string>;
+  onToggleFavorite: (work: GroupedWork) => void;
   onSelectWork: (work: GroupedWork) => void;
   onLoadMore: () => void;
   loadMoreLabel?: string;
-}> = ({ works, totalCount, viewMode, onSelectWork, onLoadMore, loadMoreLabel }) => {
+}> = ({
+  works,
+  totalCount,
+  viewMode,
+  favoriteIds,
+  onToggleFavorite,
+  onSelectWork,
+  onLoadMore,
+  loadMoreLabel
+}) => {
   if (works.length === 0) {
     return (
-      <div className="text-center py-16 bg-[#11131B] rounded-2xl border border-white/[0.06]">
-        <p className="font-display text-zinc-200 font-semibold">Aucun animé trouvé</p>
-        <p className="text-zinc-500 text-xs mt-1">Essayez un autre mot-clé ou une autre lettre.</p>
+      <div className="text-center py-14 bg-[#3A2338] rounded-[28px] border border-white/10">
+        <p className="font-display text-white font-semibold">Aucun animé trouvé</p>
+        <p className="text-white/75 text-xs mt-1">Essayez un autre mot-clé ou une autre lettre.</p>
       </div>
     );
   }
@@ -528,10 +760,14 @@ const AtoZCatalogList: React.FC<{
   return (
     <div>
       {viewMode === 'list' ? (
-        <div data-testid="catalog-list" className="divide-y divide-white/[0.06] bg-[#11131B] border border-white/[0.07] rounded-2xl overflow-hidden">
+        <div
+          data-testid="catalog-list"
+          className="divide-y divide-white/10 bg-[#3A2338] border border-white/10 rounded-[28px] overflow-hidden shadow-lg"
+        >
           {works.map(work => {
             const initial = work.titre_serie.trim().charAt(0).toUpperCase() || 'A';
             const cachedEpCount = work.episodesCached ? work.episodes.length : 0;
+            const isFav = favoriteIds.has(work.id);
             const meta = [
               work.release_year > 1900 ? String(work.release_year) : null,
               work.seasons.length > 0
@@ -546,30 +782,56 @@ const AtoZCatalogList: React.FC<{
               .join(' · ');
 
             return (
-              <button
+              <div
                 key={work.id}
-                type="button"
-                onClick={() => onSelectWork(work)}
-                aria-label={`Ouvrir ${work.titre_serie}`}
-                className="w-full min-h-[60px] px-4 py-3 flex items-center justify-between gap-4 text-left hover:bg-white/[0.03] transition-colors cursor-pointer"
+                className="min-h-[64px] px-4 py-3 flex items-center justify-between gap-3 hover:bg-white/[0.04] transition-colors"
               >
-                <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                  <span className="w-10 h-10 rounded-xl bg-[#181B26] border border-white/[0.07] font-display font-bold text-sm text-rose-400 flex items-center justify-center shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onSelectWork(work)}
+                  aria-label={`Ouvrir ${work.titre_serie}`}
+                  className="flex items-center gap-3.5 min-w-0 flex-1 text-left cursor-pointer"
+                >
+                  <span className="w-10 h-10 rounded-full bg-[#2B192A] border border-white/10 font-display font-bold text-sm text-[#EAB84B] flex items-center justify-center shrink-0">
                     {initial}
                   </span>
                   <div className="min-w-0 flex-1">
-                    <h4 className="font-display font-semibold text-sm md:text-base text-zinc-100 truncate">
+                    <h4 className="font-display font-semibold text-sm md:text-base text-white truncate">
                       {work.titre_serie}
                     </h4>
                     {meta && (
-                      <p className="text-xs text-zinc-400 truncate tabular-nums mt-0.5">
-                        {meta}
-                      </p>
+                      <p className="text-xs text-white/70 truncate tabular-nums mt-0.5">{meta}</p>
                     )}
                   </div>
+                </button>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onToggleFavorite(work)}
+                    aria-label={
+                      isFav
+                        ? `Retirer ${work.titre_serie} des favoris`
+                        : `Ajouter ${work.titre_serie} aux favoris`
+                    }
+                    className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"
+                  >
+                    <Heart
+                      className={`w-4 h-4 ${
+                        isFav ? 'fill-[#DC2626] text-[#DC2626]' : 'text-white/65'
+                      }`}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectWork(work)}
+                    aria-label={`Voir ${work.titre_serie}`}
+                    className="w-9 h-9 rounded-full flex items-center justify-center text-white/65 hover:text-white cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
                 </div>
-                <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
-              </button>
+              </div>
             );
           })}
         </div>
@@ -578,43 +840,16 @@ const AtoZCatalogList: React.FC<{
           data-testid="catalog-grid"
           className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5"
         >
-          {works.map(work => {
-            const initial = work.titre_serie.trim().charAt(0).toUpperCase() || 'A';
-            const cachedEpCount = work.episodesCached ? work.episodes.length : 0;
-            const meta = [
-              work.release_year > 1900 ? String(work.release_year) : null,
-              cachedEpCount > 0
-                ? `${cachedEpCount} ép.`
-                : `${work.seasons.length} ${work.seasons.length > 1 ? 'saisons' : 'saison'}`
-            ]
-              .filter(Boolean)
-              .join(' · ');
-
-            return (
-              <button
-                key={work.id}
-                type="button"
-                onClick={() => onSelectWork(work)}
-                aria-label={`Ouvrir ${work.titre_serie}`}
-                className="group text-left bg-[#11131B] hover:bg-[#161925] border border-white/[0.07] hover:border-rose-500/40 rounded-2xl p-4 min-h-[124px] flex flex-col justify-between transition-colors cursor-pointer"
-              >
-                <div className="flex items-center justify-between w-full">
-                  <span className="font-display text-xs font-bold text-rose-400">
-                    {initial}
-                  </span>
-                  <Play className="w-3.5 h-3.5 text-zinc-600 group-hover:text-rose-400 transition-colors" />
-                </div>
-                <div className="mt-3 space-y-1">
-                  <h4 className="font-display font-bold text-sm text-zinc-100 group-hover:text-rose-400 line-clamp-2 transition-colors">
-                    {work.titre_serie}
-                  </h4>
-                  <p className="text-xs text-zinc-400 tabular-nums truncate">
-                    {meta}
-                  </p>
-                </div>
-              </button>
-            );
-          })}
+          {works.map(work => (
+            <OverlaidAnimeCard
+              key={work.id}
+              work={work}
+              isFavorite={favoriteIds.has(work.id)}
+              onToggleFavorite={onToggleFavorite}
+              onClick={() => onSelectWork(work)}
+              className="h-[138px] sm:h-[160px] w-full"
+            />
+          ))}
         </div>
       )}
 
@@ -623,9 +858,10 @@ const AtoZCatalogList: React.FC<{
           <button
             type="button"
             onClick={onLoadMore}
-            className="px-5 py-2.5 rounded-xl bg-[#11131B] hover:bg-[#181B26] border border-white/[0.08] text-xs font-semibold text-zinc-200 cursor-pointer transition-colors"
+            className="px-6 py-2.5 rounded-full bg-[#3A2338] hover:bg-[#4B2D47] border border-white/15 text-xs font-semibold text-white cursor-pointer transition-colors"
           >
-            {loadMoreLabel || `Afficher plus (${(totalCount - works.length).toLocaleString('fr-FR')} restants)`}
+            {loadMoreLabel ||
+              `Afficher plus (${(totalCount - works.length).toLocaleString('fr-FR')} restants)`}
           </button>
         </div>
       )}

@@ -57,13 +57,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val AdminBg = Color(0xFF08090C)
-private val AdminSurface = Color(0xFF11131B)
-private val AdminBorder = Color(0xFF242938)
-private val AdminCrimson = Color(0xFFE11D48)
-private val AdminCrimsonBright = Color(0xFFF43F5E)
-private val AdminMuted = Color(0xFF94A3B8)
-private val AdminSubtle = Color(0xFF64748B)
+private val AdminBg = Color(0xFF2B192A)
+private val AdminSurface = Color(0xFF3A2338)
+private val AdminBorder = Color(0x26FFFFFF)
+private val AdminCrimson = Color(0xFF5F222A)
+private val AdminCrimsonBright = Color(0xFFEAB84B)
+private val AdminMuted = Color(0xFFDCD9EA)
+private val AdminSubtle = Color(0xFFB4B0C8)
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this

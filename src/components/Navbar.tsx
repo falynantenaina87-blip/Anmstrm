@@ -1,16 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, Check, Search, Trash2, X } from 'lucide-react';
-import { AnimstreamMark } from './IntroSplash';
+import { Bell, Check, Heart, Info, RefreshCw, Trash2, X } from 'lucide-react';
+import { AnimstreamScriptWordmark, PopcornBucketIcon } from './IntroSplash';
 import { VisitorNotification } from '../services/communityService';
 
-export type NavSection = 'discover' | 'popular' | 'newest' | 'catalog' | 'downloads';
+export type AppPrimaryTab = 'anime' | 'social' | 'offline';
+export type AnimeFilterSection = 'discover' | 'popular' | 'newest' | 'favorites' | 'catalog';
 
 interface NavbarProps {
-  activeSection: NavSection;
-  setActiveSection: (section: NavSection) => void;
-  searchQuery: string;
-  setSearchQuery: (q: string) => void;
-  downloadsCount: number;
+  onBrandClick: () => void;
+  onOpenFavorites: () => void;
+  isFavoritesActive: boolean;
+  favoritesCount: number;
+  onOpenInfo: () => void;
+  onRefresh: () => void;
+  isRefreshing: boolean;
   visitorLabel: string;
   notifications: VisitorNotification[];
   onMarkNotificationRead: (id: string) => void;
@@ -31,11 +34,13 @@ function formatNotifDate(ms: number): string {
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
-  activeSection,
-  setActiveSection,
-  searchQuery,
-  setSearchQuery,
-  downloadsCount,
+  onBrandClick,
+  onOpenFavorites,
+  isFavoritesActive,
+  favoritesCount,
+  onOpenInfo,
+  onRefresh,
+  isRefreshing,
   visitorLabel,
   notifications,
   onMarkNotificationRead,
@@ -53,136 +58,82 @@ export const Navbar: React.FC<NavbarProps> = ({
         setNotifOpen(false);
       }
     };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNotifOpen(false);
+    };
     window.addEventListener('pointerdown', handleOutside);
-    return () => window.removeEventListener('pointerdown', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
   }, [notifOpen]);
 
-  const navItems: { id: NavSection; label: string }[] = [
-    { id: 'discover', label: 'Découvrir' },
-    { id: 'popular', label: 'Populaires' },
-    { id: 'newest', label: 'Nouveautés' },
-    { id: 'catalog', label: 'Catalogue A–Z' },
-    {
-      id: 'downloads',
-      label: downloadsCount > 0 ? `Hors-ligne (${downloadsCount})` : 'Hors-ligne'
-    }
-  ];
-
   return (
-    <header className="sticky top-0 z-40 bg-[#08090C]/90 backdrop-blur-md border-b border-white/[0.06] px-4 lg:px-8">
-      <div className="max-w-7xl mx-auto h-16 flex items-center justify-between gap-4 lg:gap-8">
-        {/* Zone 1: Brand Mark + Single-line Wordmark */}
+    <header className="sticky top-0 z-40 bg-[#3A2338] border-b border-black/25 shadow-lg px-2.5 sm:px-6 lg:px-8">
+      <div className="max-w-7xl mx-auto h-16 flex items-center justify-between gap-1.5 sm:gap-2">
+        {/* Left: Popcorn emblem + golden ANIMESTREAM wordmark */}
         <button
           type="button"
-          onClick={() => setActiveSection('discover')}
-          className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-lg"
+          onClick={onBrandClick}
+          className="flex items-center gap-1.5 sm:gap-2 text-left whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EAB84B] rounded-xl py-1 pr-1 sm:pr-2"
+          aria-label="Accueil Animstream"
         >
-          <AnimstreamMark className="w-8 h-8 shrink-0" />
-          <span className="font-display text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
-            Anim<span className="text-rose-500">stream</span>
-          </span>
+          <PopcornBucketIcon className="w-9 h-9 sm:w-10 sm:h-10 shrink-0" />
+          <AnimstreamScriptWordmark className="h-5 sm:h-7 w-auto shrink-0" />
         </button>
 
-        {/* Zone 2: Clean Single-Line Typography Nav Links */}
-        <nav
-          className="hidden md:flex items-center gap-6 text-sm font-medium"
-          aria-label="Navigation principale"
-        >
-          {navItems.map(item => {
-            const isActive = activeSection === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveSection(item.id)}
-                className={`relative py-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  isActive ? 'text-white font-semibold' : 'text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                <span>{item.label}</span>
-                {isActive && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute left-0 right-0 -bottom-[1px] h-0.5 bg-rose-500 rounded-full"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Zone 3: Search Action + Notifications */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          <div className="relative w-36 sm:w-56 lg:w-64 shrink-0">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 pointer-events-none" />
-            <input
-              type="search"
-              aria-label="Rechercher un animé"
-              placeholder="Rechercher un animé…"
-              value={searchQuery}
-              onChange={e => {
-                setSearchQuery(e.target.value);
-                if (e.target.value.trim() && activeSection === 'downloads') {
-                  setActiveSection('discover');
-                }
-              }}
-              className="w-full h-10 bg-[#11131B] border border-white/[0.08] rounded-xl pl-9 pr-3 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-rose-500 transition-colors"
-            />
-          </div>
-
+        {/* Right: 4 functional icons matching mockup (Bell, Info, Refresh, Red Heart) */}
+        <div className="flex items-center gap-0 sm:gap-1.5 shrink-0">
+          {/* 1. Notifications Bell */}
           <div className="relative" ref={notifBoxRef}>
             <button
               type="button"
               onClick={() => setNotifOpen(prev => !prev)}
               aria-label="Notifications"
-              className="relative w-10 h-10 rounded-xl bg-[#11131B] border border-white/[0.08] text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+              title="Notifications"
+              className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-full hover:bg-white/10 text-[#EAB84B] flex items-center justify-center transition-colors cursor-pointer"
             >
-              <Bell className="w-4 h-4" />
+              <Bell className="w-5 h-5 sm:w-6 sm:h-6" strokeWidth={2} />
               {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                <span className="absolute top-1.5 right-1.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow">
                   {unreadCount}
                 </span>
               )}
             </button>
 
             {notifOpen && (
-              <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-[#11131B] border border-white/[0.08] rounded-2xl shadow-2xl overflow-hidden z-50">
-                <div className="px-4 py-3 border-b border-white/[0.06] flex items-center justify-between gap-2">
+              <div className="fixed sm:absolute right-3 sm:right-0 top-16 sm:top-full mt-1 sm:mt-2 w-[calc(100vw-24px)] max-w-sm sm:w-96 bg-[#2B192A] border border-white/15 rounded-2xl shadow-2xl overflow-hidden z-50">
+                <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2 bg-[#3A2338]">
                   <div>
-                    <h3 className="font-display text-sm font-bold text-white">
-                      Notifications
-                    </h3>
-                    <p className="text-[11px] text-zinc-400">
-                      Identifiant : <span className="text-zinc-200 font-semibold">{visitorLabel}</span>
+                    <h3 className="font-display text-sm font-bold text-white">Notifications</h3>
+                    <p className="text-[11px] text-white/70">
+                      Identifiant : <span className="text-[#EAB84B] font-semibold">{visitorLabel}</span>
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setNotifOpen(false)}
                     aria-label="Fermer les notifications"
-                    className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.06] cursor-pointer"
+                    className="w-9 h-9 rounded-full flex items-center justify-center text-white/75 hover:text-white hover:bg-white/10 cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
 
-                <div className="max-h-80 overflow-y-auto divide-y divide-white/[0.06]">
+                <div className="max-h-80 overflow-y-auto divide-y divide-white/10">
                   {notifications.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-zinc-400">
+                    <div className="p-6 text-center text-xs text-white/75">
                       Aucune notification pour le moment. Vous serez prévenu ici dès qu’un de vos signalements est réglé.
                     </div>
                   ) : (
                     notifications.map(notif => (
                       <div
                         key={notif.id}
-                        className={`p-4 space-y-2 ${
-                          notif.read ? 'bg-transparent' : 'bg-rose-950/20'
-                        }`}
+                        className={`p-4 space-y-2 ${notif.read ? 'bg-transparent' : 'bg-[#5F222A]/40'}`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <p className="text-xs text-zinc-200 leading-relaxed">
-                            {notif.message}
-                          </p>
+                          <p className="text-xs text-white/95 leading-relaxed">{notif.message}</p>
                           <div className="flex items-center gap-1 shrink-0">
                             {!notif.read && (
                               <button
@@ -190,7 +141,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                                 onClick={() => onMarkNotificationRead(notif.id)}
                                 title="Marquer comme lu"
                                 aria-label="Marquer comme lu"
-                                className="p-1 rounded-lg text-emerald-400 hover:bg-emerald-500/10 cursor-pointer"
+                                className="p-1.5 rounded-lg text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
                               >
                                 <Check className="w-3.5 h-3.5" />
                               </button>
@@ -200,13 +151,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                               onClick={() => onDeleteNotification(notif.id)}
                               title="Supprimer"
                               aria-label="Supprimer la notification"
-                              className="p-1 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-white/[0.06] cursor-pointer"
+                              className="p-1.5 rounded-lg text-white/60 hover:text-rose-300 hover:bg-white/10 cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </div>
-                        <p className="text-[10px] text-zinc-500 tabular-nums">
+                        <p className="text-[10px] text-white/60 tabular-nums">
                           {formatNotifDate(notif.createdAt)}
                         </p>
                       </div>
@@ -216,32 +167,102 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
             )}
           </div>
+
+          {/* 2. Info / À propos */}
+          <button
+            type="button"
+            onClick={onOpenInfo}
+            aria-label="À propos et support"
+            title="À propos et contact"
+            className="w-10 h-10 sm:w-11 sm:h-11 rounded-full hover:bg-white/10 text-[#EAB84B] flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <Info className="w-5 h-5 sm:w-6 sm:h-6" strokeWidth={2.2} />
+          </button>
+
+          {/* 3. Refresh Catalog */}
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={isRefreshing}
+            aria-label="Actualiser le catalogue"
+            title="Actualiser"
+            className="w-10 h-10 sm:w-11 sm:h-11 rounded-full hover:bg-white/10 text-[#EAB84B] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`w-5 h-5 sm:w-6 sm:h-6 ${isRefreshing ? 'animate-spin' : ''}`}
+              strokeWidth={2.3}
+            />
+          </button>
+
+          {/* 4. Red Heart Favorites shortcut */}
+          <button
+            type="button"
+            onClick={onOpenFavorites}
+            aria-label="Mes animés favoris"
+            title="Favoris"
+            className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+              isFavoritesActive ? 'bg-white/15' : 'hover:bg-white/10'
+            }`}
+          >
+            <Heart className="w-5 h-5 sm:w-6 sm:h-6 fill-[#DC2626] text-[#DC2626]" />
+            {favoritesCount > 0 && (
+              <span className="absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[#EAB84B] text-[#2B192A] text-[10px] font-extrabold flex items-center justify-center tabular-nums">
+                {favoritesCount > 99 ? '99+' : favoritesCount}
+              </span>
+            )}
+          </button>
         </div>
       </div>
+    </header>
+  );
+};
 
-      {/* Mobile compact navigation row */}
+interface BottomCapsuleDockProps {
+  activeTab: AppPrimaryTab;
+  onSelectTab: (tab: AppPrimaryTab) => void;
+  downloadsCount: number;
+}
+
+export const BottomCapsuleDock: React.FC<BottomCapsuleDockProps> = ({
+  activeTab,
+  onSelectTab,
+  downloadsCount
+}) => {
+  const items: Array<{ id: AppPrimaryTab; label: string; badge?: number }> = [
+    { id: 'anime', label: 'Anime' },
+    { id: 'social', label: 'Social' },
+    { id: 'offline', label: 'Offline', badge: downloadsCount > 0 ? downloadsCount : undefined }
+  ];
+
+  return (
+    <div className="fixed bottom-4 inset-x-0 z-40 flex justify-center px-4 pointer-events-none">
       <nav
-        aria-label="Navigation mobile"
-        className="flex md:hidden items-center gap-4 overflow-x-auto pb-2.5 pt-0.5 text-xs font-medium no-scrollbar"
+        aria-label="Navigation principale"
+        className="pointer-events-auto inline-flex items-center gap-1 bg-[#3A2338]/95 backdrop-blur-md border border-white/10 rounded-full p-1.5 shadow-[0_14px_34px_rgba(18,10,20,0.6)]"
       >
-        {navItems.map(item => {
-          const isActive = activeSection === item.id;
+        {items.map(item => {
+          const isActive = activeTab === item.id;
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => setActiveSection(item.id)}
-              className={`py-1.5 whitespace-nowrap shrink-0 border-b-2 transition-colors ${
+              onClick={() => onSelectTab(item.id)}
+              className={`min-h-[44px] px-5 sm:px-7 py-2 rounded-full font-display text-sm sm:text-base font-medium transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
                 isActive
-                  ? 'text-white border-rose-500 font-semibold'
-                  : 'text-zinc-400 border-transparent hover:text-zinc-200'
+                  ? 'bg-[#5F222A] text-white shadow-inner font-semibold'
+                  : 'text-white/90 hover:text-white hover:bg-white/10'
               }`}
             >
-              {item.label}
+              <span>{item.label}</span>
+              {typeof item.badge === 'number' && (
+                <span className="px-1.5 py-0.5 rounded-full bg-white/15 text-[11px] font-bold tabular-nums leading-none">
+                  {item.badge}
+                </span>
+              )}
             </button>
           );
         })}
       </nav>
-    </header>
+    </div>
   );
 };

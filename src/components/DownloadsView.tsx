@@ -58,19 +58,19 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
     downloads.length > 0 ? Math.round((completedCount / downloads.length) * 100) : 0;
 
   return (
-    <div className="space-y-8 pb-16">
-      <div className="bg-[#11131B] border border-white/[0.07] rounded-3xl p-6 md:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+    <div className="space-y-8 pb-24">
+      <div className="bg-[#3A2338] border border-white/10 rounded-[28px] p-6 md:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 shadow-lg">
         <div className="space-y-2">
-          <p className="text-xs font-semibold text-rose-400 tracking-wide">
+          <p className="text-xs font-semibold text-[#EAB84B] tracking-wide">
             Mode Hors-ligne
           </p>
           <h2 className="font-display text-2xl md:text-3xl font-extrabold text-white">
             Mes Playlists Hors-ligne
           </h2>
-          <p className="text-zinc-400 text-sm max-w-xl">
+          <p className="text-white/80 text-sm max-w-xl">
             Chaque animé est classé dans sa propre playlist pour regarder vos épisodes sans connexion.
           </p>
-          <p className="text-xs text-zinc-400 tabular-nums pt-1">
+          <p className="text-xs text-white/75 tabular-nums pt-1">
             {playlists.length} {playlists.length > 1 ? 'playlists' : 'playlist'} ·{' '}
             {completedCount} {completedCount > 1 ? 'épisodes prêts' : 'épisode prêt'}
             {(activeCount > 0 || queuedCount > 0) &&
@@ -78,16 +78,16 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
           </p>
         </div>
 
-        <div className="bg-[#0C0E14] border border-white/[0.07] rounded-2xl p-4 w-full md:w-72 space-y-2.5">
+        <div className="bg-[#2B192A] border border-white/10 rounded-2xl p-4 w-full md:w-72 space-y-2.5">
           <div className="flex items-center justify-between text-xs">
-            <span className="text-zinc-400 font-medium">Progression hors-ligne</span>
+            <span className="text-white/75 font-medium">Progression hors-ligne</span>
             <span className="text-white font-semibold tabular-nums">
               {completedCount} / {downloads.length}
             </span>
           </div>
-          <div className="w-full h-2 bg-zinc-900 rounded-full overflow-hidden">
+          <div className="w-full h-2 bg-black/35 rounded-full overflow-hidden">
             <div
-              className="h-full bg-rose-600 rounded-full transition-all duration-300"
+              className="h-full bg-[#EAB84B] rounded-full transition-all duration-300"
               style={{ width: `${downloads.length === 0 ? 0 : Math.max(4, progressRatio)}%` }}
             />
           </div>
@@ -95,12 +95,12 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
       </div>
 
       {downloads.length === 0 ? (
-        <div className="text-center py-20 bg-[#11131B] rounded-3xl border border-white/[0.06]">
-          <Download className="w-10 h-10 text-zinc-600 mx-auto mb-3" />
-          <p className="font-display text-zinc-200 font-semibold text-lg">
+        <div className="text-center py-20 bg-[#3A2338] rounded-[28px] border border-white/10 shadow-lg">
+          <Download className="w-10 h-10 text-[#EAB84B] mx-auto mb-3" />
+          <p className="font-display text-white font-semibold text-lg">
             Aucune playlist hors-ligne pour le moment
           </p>
-          <p className="text-zinc-500 text-sm mt-1">
+          <p className="text-white/75 text-sm mt-1">
             Explorez le catalogue et téléchargez un épisode ou une saison entière pour créer sa playlist.
           </p>
         </div>
@@ -108,7 +108,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
         <div>
           <div className="flex items-center justify-between gap-4 mb-5 flex-wrap">
             <div className="flex items-center gap-2.5">
-              <ListVideo className="w-5 h-5 text-rose-400" />
+              <ListVideo className="w-5 h-5 text-[#EAB84B]" />
               <h3 className="font-display text-xl font-bold text-white">
                 Playlists par animé ({playlists.length})
               </h3>
@@ -117,7 +117,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
               <button
                 type="button"
                 onClick={() => onResumeAll()}
-                className="bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                className="bg-[#5F222A] hover:bg-[#7A2B36] text-white px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>Tout reprendre ({recoverableCount})</span>
@@ -138,20 +138,20 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                 <div
                   key={playlist.key}
                   onClick={() => setSelectedPlaylistKey(playlist.key)}
-                  className="bg-[#11131B] hover:border-rose-500/40 border border-white/[0.07] rounded-2xl p-5 flex flex-col justify-between gap-4 transition-colors cursor-pointer"
+                  className="bg-[#3A2338] hover:border-[#EAB84B]/50 border border-white/10 rounded-[26px] p-5 flex flex-col justify-between gap-4 transition-colors cursor-pointer shadow-lg"
                 >
                   <div className="flex items-start gap-4">
-                    <div className="w-16 h-20 rounded-xl border border-white/[0.08] bg-[#181B26] flex flex-col items-center justify-center shrink-0 gap-1">
-                      <span className="font-display font-bold text-base text-rose-400">
+                    <div className="w-16 h-20 rounded-2xl border border-white/10 bg-[#2B192A] flex flex-col items-center justify-center shrink-0 gap-1">
+                      <span className="font-display font-bold text-base text-[#EAB84B]">
                         {monogram}
                       </span>
-                      <span className="text-[10px] font-semibold text-zinc-400 tabular-nums">
+                      <span className="text-[10px] font-semibold text-white/75 tabular-nums">
                         {playlist.items.length} ép.
                       </span>
                     </div>
 
                     <div className="flex-1 min-w-0 space-y-1.5">
-                      <div className="flex items-center gap-2 text-[11px] font-semibold text-rose-400">
+                      <div className="flex items-center gap-2 text-[11px] font-semibold text-[#EAB84B]">
                         <ListVideo className="w-3.5 h-3.5 shrink-0" />
                         <span>Playlist</span>
                       </div>
@@ -180,9 +180,9 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                         )}
                       </div>
 
-                      <div className="w-full h-1.5 bg-zinc-900 rounded-full overflow-hidden pt-0">
+                      <div className="w-full h-1.5 bg-black/35 rounded-full overflow-hidden pt-0">
                         <div
-                          className="h-full bg-rose-600 rounded-full transition-all duration-300"
+                          className="h-full bg-[#EAB84B] rounded-full transition-all duration-300"
                           style={{
                             width: `${
                               playlist.items.length === 0
@@ -203,9 +203,9 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                           e.stopPropagation();
                           onResumeAll(playlist.items.map(i => i.id));
                         }}
-                        className="bg-[#1A1D29] hover:bg-zinc-800 border border-white/[0.08] text-white px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                        className="bg-[#2B192A] hover:bg-white/10 border border-white/10 text-white px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                       >
-                        <RotateCcw className="w-3.5 h-3.5 text-rose-400" />
+                        <RotateCcw className="w-3.5 h-3.5 text-[#EAB84B]" />
                         <span>Reprendre ({playlistRecoverable})</span>
                       </button>
                     )}
@@ -217,7 +217,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                           e.stopPropagation();
                           onPlayOffline(firstCompleted);
                         }}
-                        className="bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                        className="bg-[#5F222A] hover:bg-[#7A2B36] text-white px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <Play className="w-3.5 h-3.5 fill-current" />
                         <span>Lire</span>
@@ -230,7 +230,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                         e.stopPropagation();
                         setSelectedPlaylistKey(playlist.key);
                       }}
-                      className="bg-[#0C0E14] hover:bg-zinc-900 border border-white/[0.08] text-zinc-200 px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                      className="bg-[#2B192A] hover:bg-white/10 border border-white/10 text-white/90 px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
                     >
                       <span>Ouvrir</span>
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -248,19 +248,19 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedPlaylistKey(null)}
-                className="p-2.5 rounded-xl bg-[#11131B] hover:bg-zinc-800 border border-white/[0.08] text-zinc-200 transition-colors cursor-pointer shrink-0"
+                className="p-2.5 rounded-full bg-[#3A2338] hover:bg-[#4B2D47] border border-white/10 text-white transition-colors cursor-pointer shrink-0"
                 aria-label="Retour aux playlists"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
               <div className="min-w-0">
-                <p className="text-[11px] font-semibold text-rose-400">
+                <p className="text-[11px] font-semibold text-[#EAB84B]">
                   Playlist Hors-ligne
                 </p>
                 <h3 className="font-display text-xl font-bold text-white truncate">
                   {activePlaylist.title}
                 </h3>
-                <p className="text-xs text-zinc-400 tabular-nums">
+                <p className="text-xs text-white/75 tabular-nums">
                   {activePlaylist.completedCount} / {activePlaylist.items.length} épisode(s) prêt(s)
                 </p>
               </div>
@@ -271,9 +271,9 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onResumeAll(activePlaylist.items.map(i => i.id))}
-                  className="bg-[#1A1D29] hover:bg-zinc-800 border border-white/[0.08] text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                  className="bg-[#3A2338] hover:bg-[#4B2D47] border border-white/10 text-white px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
                 >
-                  <RotateCcw className="w-3.5 h-3.5 text-rose-400" />
+                  <RotateCcw className="w-3.5 h-3.5 text-[#EAB84B]" />
                   <span>
                     Tout reprendre ({activePlaylist.errorCount + activePlaylist.pausedCount})
                   </span>
@@ -286,7 +286,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onPlayOffline(firstReady)}
-                    className="bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                    className="bg-[#5F222A] hover:bg-[#7A2B36] text-white px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5 fill-current" />
                     <span>Lire la playlist</span>
@@ -347,11 +347,11 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
               return (
                 <div
                   key={item.id}
-                  className="bg-[#11131B] border border-white/[0.07] rounded-2xl p-4 md:p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4"
+                  className="bg-[#3A2338] border border-white/10 rounded-[24px] p-4 md:p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow"
                 >
                   <div className="flex items-center gap-4 w-full md:w-auto flex-1 min-w-0">
-                    <div className="w-14 h-20 rounded-xl border border-white/[0.07] bg-[#181B26] flex items-center justify-center shrink-0">
-                      <span className="font-display font-bold text-sm text-rose-400">
+                    <div className="w-14 h-20 rounded-2xl border border-white/10 bg-[#2B192A] flex items-center justify-center shrink-0">
+                      <span className="font-display font-bold text-sm text-[#EAB84B]">
                         {monogram}
                       </span>
                     </div>
@@ -428,7 +428,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                         type="button"
                         onClick={() => onPlayOffline(item)}
                         aria-label={`Regarder ${item.title} ${item.episodeTitle || ''}`}
-                        className="flex-1 md:flex-initial bg-rose-600 hover:bg-rose-500 text-white px-5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        className="flex-1 md:flex-initial bg-[#5F222A] hover:bg-[#7A2B36] text-white px-5 py-2.5 rounded-full text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                       >
                         <Play className="w-4 h-4 fill-current" />
                         <span>Regarder</span>
@@ -442,7 +442,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                             ? `Reprendre ${item.episodeTitle}`
                             : `Mettre en pause ${item.episodeTitle}`
                         }
-                        className="flex-1 md:flex-initial bg-[#1A1D29] hover:bg-zinc-800 border border-white/[0.08] text-white px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        className="flex-1 md:flex-initial bg-[#2B192A] hover:bg-white/10 border border-white/15 text-white px-4 py-2.5 rounded-full text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                       >
                         {isPaused ? (
                           <>
@@ -462,7 +462,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                       type="button"
                       onClick={() => onDeleteDownload(item.id)}
                       aria-label={`Supprimer ${item.title} ${item.episodeTitle || ''}`}
-                      className="p-2.5 rounded-xl bg-[#0C0E14] border border-white/[0.07] text-zinc-400 hover:text-rose-400 transition-colors cursor-pointer"
+                      className="p-2.5 rounded-full bg-[#2B192A] border border-white/10 text-white/70 hover:text-rose-300 transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>

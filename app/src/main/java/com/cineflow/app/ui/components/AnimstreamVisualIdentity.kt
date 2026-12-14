@@ -52,34 +52,34 @@ data class AnimeAuraColors(
 
 private val CuratedAnimeAuras = listOf(
     AnimeAuraColors(
-        primary = Color(0xFFF43F5E),
-        secondary = Color(0xFFFB7185),
-        glow = Color(0x44E11D48),
-        surfaceTint = Color(0xFF1E1019)
+        primary = Color(0xFFEAB84B),
+        secondary = Color(0xFFDC2626),
+        glow = Color(0x445F222A),
+        surfaceTint = Color(0xFF3A2338)
     ),
     AnimeAuraColors(
-        primary = Color(0xFF38BDF8),
-        secondary = Color(0xFF818CF8),
-        glow = Color(0x400EA5E9),
-        surfaceTint = Color(0xFF0F1926)
+        primary = Color(0xFF7DD3FC),
+        secondary = Color(0xFFEAB84B),
+        glow = Color(0x4038BDF8),
+        surfaceTint = Color(0xFF2F233C)
     ),
     AnimeAuraColors(
-        primary = Color(0xFFA855F7),
-        secondary = Color(0xFFF43F5E),
-        glow = Color(0x429333EA),
-        surfaceTint = Color(0xFF1A1125)
+        primary = Color(0xFFD8B4FE),
+        secondary = Color(0xFFEAB84B),
+        glow = Color(0x42A855F7),
+        surfaceTint = Color(0xFF36213B)
     ),
     AnimeAuraColors(
-        primary = Color(0xFFF59E0B),
-        secondary = Color(0xFFF43F5E),
-        glow = Color(0x40F59E0B),
-        surfaceTint = Color(0xFF211710)
+        primary = Color(0xFFEAB84B),
+        secondary = Color(0xFFFDE047),
+        glow = Color(0x40EAB84B),
+        surfaceTint = Color(0xFF3A2338)
     ),
     AnimeAuraColors(
-        primary = Color(0xFF10B981),
-        secondary = Color(0xFF38BDF8),
+        primary = Color(0xFF34D399),
+        secondary = Color(0xFFEAB84B),
         glow = Color(0x3D10B981),
-        surfaceTint = Color(0xFF0D1D1A)
+        surfaceTint = Color(0xFF2B2438)
     )
 )
 
@@ -105,9 +105,9 @@ fun resolveAnimeAura(seed: String, genres: List<String> = emptyList()): AnimeAur
 fun ShimmerProgressBar(
     progress: Float?,
     modifier: Modifier = Modifier,
-    accentColor: Color = Color(0xFFE11D48),
-    secondaryColor: Color = Color(0xFFFBBF24),
-    trackColor: Color = Color(0xFF1E2232),
+    accentColor: Color = Color(0xFF5F222A),
+    secondaryColor: Color = Color(0xFFEAB84B),
+    trackColor: Color = Color(0xFF2B192A),
     height: Dp = 6.dp
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "shimmerBar")
@@ -189,7 +189,7 @@ fun ShimmerProgressBar(
 fun CircularVaultProgressRing(
     completed: Int,
     total: Int,
-    accentColor: Color = Color(0xFFF43F5E),
+    accentColor: Color = Color(0xFFEAB84B),
     size: Dp = 44.dp,
     modifier: Modifier = Modifier
 ) {
@@ -208,7 +208,7 @@ fun CircularVaultProgressRing(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val strokePx = 3.5.dp.toPx()
             drawArc(
-                color = Color(0xFF242938),
+                color = Color(0x33FFFFFF),
                 startAngle = -90f,
                 sweepAngle = 360f,
                 useCenter = false,
@@ -239,7 +239,7 @@ fun CircularVaultProgressRing(
 fun NeonTagBadge(
     text: String,
     accentColor: Color,
-    containerColor: Color = Color(0xCC0A0C12),
+    containerColor: Color = Color(0xCC2B192A),
     modifier: Modifier = Modifier
 ) {
     Surface(

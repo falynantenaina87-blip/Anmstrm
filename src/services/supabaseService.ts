@@ -423,7 +423,7 @@ export async function fetchAnimeDiscoverySpotlight(
   if (popularFeed.length === 0 && newestFeed.length === 0) {
     const query = `
       query {
-        popular: Page(page: 1, perPage: 30) {
+        popular: Page(page: 1, perPage: 50) {
           media(type: ANIME, sort: TRENDING_DESC) {
             title { romaji english native }
             synonyms
@@ -433,7 +433,7 @@ export async function fetchAnimeDiscoverySpotlight(
             seasonYear
           }
         }
-        newest: Page(page: 1, perPage: 30) {
+        newest: Page(page: 1, perPage: 50) {
           media(type: ANIME, status: RELEASING, sort: POPULARITY_DESC) {
             title { romaji english native }
             synonyms

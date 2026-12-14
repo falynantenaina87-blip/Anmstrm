@@ -48,14 +48,29 @@ import {
 } from './utils/heavyOfflineStorage';
 import { DirectDownloader } from './utils/directDownloader';
 import { IntroSplash } from './components/IntroSplash';
-import { Navbar, NavSection } from './components/Navbar';
+import {
+  AnimeFilterSection,
+  AppPrimaryTab,
+  BottomCapsuleDock,
+  Navbar
+} from './components/Navbar';
 import { HomeCatalog } from './components/HomeCatalog';
 import { DetailModal } from './components/DetailModal';
 import { PlayerModal } from './components/PlayerModal';
 import { DownloadsView } from './components/DownloadsView';
+import { SocialView } from './components/SocialView';
+import { AboutModal } from './components/AboutModal';
 import { AdminAccessModal } from './components/AdminAccessModal';
 import { AdminView } from './components/AdminView';
 import { getVisitorIdentity } from './utils/visitorIdentity';
+import {
+  FavoriteWorkEntry,
+  loadFavoritesMap,
+  resolveFavoriteWorks,
+  saveFavoritesMap,
+  toggleFavoriteEntry
+} from './utils/favoritesStore';
+import { resolveResumeItems, ResumeWorkItem } from './utils/resumeHelper';
 import {
   deleteVisitorNotification,
   markVisitorNotificationRead,
@@ -85,8 +100,10 @@ function formatBytes(bytes: number): string {
 
 export default function App() {
   const [showIntro, setShowIntro] = useState(true);
-  const [activeSection, setActiveSection] = useState<NavSection>('discover');
+  const [primaryTab, setPrimaryTab] = useState<AppPrimaryTab>('anime');
+  const [animeFilter, setAnimeFilter] = useState<AnimeFilterSection>('discover');
   const [searchQuery, setSearchQuery] = useState('');
+  const [showAboutModal, setShowAboutModal] = useState(false);
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => {
     try {
@@ -101,6 +118,10 @@ export default function App() {
   const [groupedWorks, setGroupedWorks] = useState<GroupedWork[]>([]);
   const [popularWorks, setPopularWorks] = useState<GroupedWork[]>([]);
   const [newestWorks, setNewestWorks] = useState<GroupedWork[]>([]);
+  const [favoritesMap, setFavoritesMap] = useState<Record<string, FavoriteWorkEntry>>(() =>
+    loadFavoritesMap()
+  );
+  const [posterMemoryMap, setPosterMemoryMap] = useState<Record<string, GroupedWork>>({});
   const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
   const [syncStatusText, setSyncStatusText] = useState<string | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -145,6 +166,7 @@ export default function App() {
   const selectedWorkIdRef = useRef<string | null>(null);
 
   const versionButtonRef = useRef<HTMLButtonElement | null>(null);
+  const aboutVersionButtonRef = useRef<HTMLButtonElement | null>(null);
   const adminClickCountRef = useRef(0);
   const adminWaitTimerRef = useRef<number | null>(null);
   const adminStaleTimerRef = useRef<number | null>(null);
@@ -165,7 +187,11 @@ export default function App() {
     const handleGlobalPointerDown = (event: PointerEvent) => {
       if (adminClickCountRef.current === 0) return;
       const target = event.target as Node | null;
-      if (target && versionButtonRef.current?.contains(target)) {
+      if (
+        target &&
+        (versionButtonRef.current?.contains(target) ||
+          aboutVersionButtonRef.current?.contains(target))
+      ) {
         return;
       }
       resetAdminSequence();
@@ -379,6 +405,9 @@ export default function App() {
         );
         if (selectedWorkIdRef.current === withDetailPoster.id) {
           setSelectedWork(withDetailPoster);
+        }
+        if (withDetailPoster.poster_url || withDetailPoster.backdrop_url) {
+          setPosterMemoryMap(prev => ({ ...prev, [withDetailPoster.id]: withDetailPoster }));
         }
       } catch {
         // Ignorer erreur ponctuelle d'affiche
@@ -1292,6 +1321,65 @@ export default function App() {
     return map;
   }, [downloads]);
 
+  const enrichedWorkLookup = useMemo(() => {
+    const map = new Map<string, GroupedWork>();
+    for (const w of newestWorks) {
+      map.set(w.id, w);
+    }
+    for (const w of popularWorks) {
+      map.set(w.id, w);
+    }
+    for (const [id, w] of Object.entries(posterMemoryMap)) {
+      map.set(id, w);
+    }
+    return map;
+  }, [popularWorks, newestWorks, posterMemoryMap]);
+
+  const favoriteIds = useMemo(() => new Set(Object.keys(favoritesMap)), [favoritesMap]);
+
+  const favoriteWorks = useMemo(
+    () => resolveFavoriteWorks(favoritesMap, groupedWorks, enrichedWorkLookup),
+    [favoritesMap, groupedWorks, enrichedWorkLookup]
+  );
+
+  const resumeItems = useMemo(
+    () => resolveResumeItems(playbackProgressMap, groupedWorks, enrichedWorkLookup, 12),
+    [playbackProgressMap, groupedWorks, enrichedWorkLookup]
+  );
+
+  const handleToggleFavorite = useCallback(
+    (work: GroupedWork) => {
+      const enriched = enrichedWorkLookup.get(work.id) || work;
+      setFavoritesMap(prev => {
+        const { nextMap, isFavorite } = toggleFavoriteEntry(prev, enriched);
+        saveFavoritesMap(nextMap);
+        showToast(
+          isFavorite
+            ? `« ${work.titre_serie} » ajouté aux favoris.`
+            : `« ${work.titre_serie} » retiré des favoris.`
+        );
+        return nextMap;
+      });
+    },
+    [enrichedWorkLookup, showToast]
+  );
+
+  const handleResumeItem = useCallback(
+    async (item: ResumeWorkItem) => {
+      await handleSelectWork(item.work);
+      if (item.episode) {
+        const seasonEps = item.work.episodes.filter(e => e.saison === item.episode!.saison);
+        setActiveEpisodeContext({
+          episode: item.episode,
+          seasonEpisodes: seasonEps.length > 0 ? seasonEps : [item.episode],
+          startPlaying: true
+        });
+        void ensureEpisodeLecteurs(item.work.id, item.episode);
+      }
+    },
+    [ensureEpisodeLecteurs, handleSelectWork]
+  );
+
   const activeDownloadItem = activeEpisodeContext
     ? downloads.find(d => d.id === activeEpisodeContext.episode.key)
     : undefined;
@@ -1301,21 +1389,29 @@ export default function App() {
       : activeDownloadItem;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#08090C] text-zinc-100 font-sans antialiased selection:bg-rose-600 selection:text-white">
+    <div className="min-h-screen flex flex-col bg-[#585776] text-white font-sans antialiased selection:bg-[#5F222A] selection:text-white">
       {showIntro && <IntroSplash onFinish={() => setShowIntro(false)} />}
 
       <Navbar
-        activeSection={activeSection}
-        setActiveSection={section => {
+        onBrandClick={() => {
           setIsAdminOpen(false);
-          setActiveSection(section);
+          setPrimaryTab('anime');
+          setAnimeFilter('discover');
+          setSearchQuery('');
         }}
-        searchQuery={searchQuery}
-        setSearchQuery={q => {
+        onOpenFavorites={() => {
           setIsAdminOpen(false);
-          setSearchQuery(q);
+          setPrimaryTab('anime');
+          setAnimeFilter('favorites');
+          setSearchQuery('');
         }}
-        downloadsCount={downloads.length}
+        isFavoritesActive={!isAdminOpen && primaryTab === 'anime' && animeFilter === 'favorites'}
+        favoritesCount={favoriteWorks.length}
+        onOpenInfo={() => setShowAboutModal(true)}
+        onRefresh={() => {
+          void loadCatalogInitial(true);
+        }}
+        isRefreshing={isLoadingCatalog}
         visitorLabel={visitorIdentity.visitorLabel}
         notifications={notifications}
         onMarkNotificationRead={id => {
@@ -1326,26 +1422,10 @@ export default function App() {
         }}
       />
 
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 lg:px-8 py-8">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6">
         {isAdminOpen ? (
           <AdminView onExit={() => setIsAdminOpen(false)} onNotify={showToast} />
-        ) : activeSection !== 'downloads' ? (
-          <HomeCatalog
-            works={groupedWorks}
-            popularWorks={popularWorks}
-            newestWorks={newestWorks}
-            activeSection={activeSection}
-            onNavigateSection={setActiveSection}
-            searchQuery={searchQuery}
-            onSelectWork={handleSelectWork}
-            isLoading={isLoadingCatalog}
-            syncStatusText={syncStatusText}
-            error={catalogError}
-            onRetry={() => loadCatalogInitial(true)}
-            viewMode={viewMode}
-            onViewModeChange={setViewMode}
-          />
-        ) : (
+        ) : primaryTab === 'offline' ? (
           <DownloadsView
             downloads={downloads}
             onPlayOffline={handlePlayOfflineItem}
@@ -1353,23 +1433,84 @@ export default function App() {
             onDeleteDownload={handleDeleteDownload}
             onResumeAll={handleResumeAllFailedOrPaused}
           />
+        ) : primaryTab === 'social' ? (
+          <SocialView
+            works={groupedWorks}
+            onOpenWork={work => {
+              void handleSelectWork(work);
+            }}
+            onNotify={showToast}
+          />
+        ) : (
+          <HomeCatalog
+            works={groupedWorks}
+            popularWorks={popularWorks}
+            newestWorks={newestWorks}
+            favoriteWorks={favoriteWorks}
+            favoriteIds={favoriteIds}
+            resumeItems={resumeItems}
+            activeFilter={animeFilter}
+            onChangeFilter={filter => {
+              setIsAdminOpen(false);
+              setPrimaryTab('anime');
+              setAnimeFilter(filter);
+            }}
+            searchQuery={searchQuery}
+            onSearchQueryChange={q => {
+              setIsAdminOpen(false);
+              setSearchQuery(q);
+            }}
+            onSelectWork={handleSelectWork}
+            onResumeItem={item => {
+              void handleResumeItem(item);
+            }}
+            onToggleFavorite={handleToggleFavorite}
+            isLoading={isLoadingCatalog}
+            syncStatusText={syncStatusText}
+            error={catalogError}
+            onRetry={() => loadCatalogInitial(true)}
+            viewMode={viewMode}
+            onViewModeChange={setViewMode}
+          />
         )}
       </main>
 
-      <footer className="w-full border-t border-white/[0.06] py-4 px-4 lg:px-8 text-center">
+      <footer className="w-full py-3 px-4 pb-24 text-center">
         <button
           ref={versionButtonRef}
           type="button"
           onClick={handleVersionClick}
-          className="text-xs font-medium text-zinc-500 tracking-wide select-none bg-transparent border-0 p-0 cursor-default focus:outline-none"
+          className="text-xs font-medium text-white/55 tracking-wide select-none bg-transparent border-0 p-0 cursor-default focus:outline-none"
         >
           v{__APP_VERSION__}
         </button>
       </footer>
 
+      {!isAdminOpen && (
+        <BottomCapsuleDock
+          activeTab={primaryTab}
+          onSelectTab={tab => {
+            setIsAdminOpen(false);
+            setPrimaryTab(tab);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          downloadsCount={downloads.length}
+        />
+      )}
+
+      <AboutModal
+        isOpen={showAboutModal}
+        onClose={() => setShowAboutModal(false)}
+        visitorLabel={visitorIdentity.visitorLabel}
+        versionButtonRef={aboutVersionButtonRef}
+        onVersionClick={handleVersionClick}
+      />
+
       {selectedWork && !activeEpisodeContext && (
         <DetailModal
           work={selectedWork}
+          isFavorite={favoriteIds.has(selectedWork.id)}
+          onToggleFavorite={handleToggleFavorite}
           onClose={() => {
             selectedWorkIdRef.current = null;
             setSelectedWork(null);
@@ -1431,9 +1572,12 @@ export default function App() {
 
       <AdminAccessModal
         isOpen={showAdminModal}
-        onClose={() => setShowAdminModal(false)}
+        onClose={() => {
+          setShowAdminModal(false);
+        }}
         onSuccess={() => {
           setShowAdminModal(false);
+          setShowAboutModal(false);
           setIsAdminOpen(true);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
@@ -1443,9 +1587,9 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-6 right-6 z-50 bg-[#11131B] border border-white/[0.08] shadow-2xl rounded-2xl p-4 flex items-center gap-3"
+          className="fixed bottom-24 right-4 sm:right-6 z-50 bg-[#3A2338] border border-white/15 shadow-2xl rounded-2xl p-4 flex items-center gap-3 max-w-sm"
         >
-          <div className="w-8 h-8 rounded-full bg-emerald-600/20 text-emerald-400 flex items-center justify-center shrink-0">
+          <div className="w-8 h-8 rounded-full bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
             <CheckCircle2 className="w-5 h-5" />
           </div>
           <p className="text-sm font-semibold text-white">{toastMessage}</p>
