@@ -1,13 +1,10 @@
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,JavascriptInterface
--keep class com.cineflow.app.data.model.** { *; }
--keep,includedescriptorclasses class com.cineflow.app.data.model.**$$serializer { *; }
--keepclassmembers class com.cineflow.app.data.model.** {
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,JavascriptInterface,SourceFile,LineNumberTable
+-keep class com.cineflow.app.** { *; }
+-keepclassmembers class com.cineflow.app.** { *; }
+-keep,includedescriptorclasses class com.cineflow.app.**$$serializer { *; }
+-keepclassmembers class com.cineflow.app.** {
     *** Companion;
 }
--keep class com.cineflow.app.data.local.** { *; }
--keep class com.cineflow.app.worker.** { *; }
--keep class com.cineflow.app.extractor.** { *; }
--keep class com.cineflow.app.player.** { *; }
 -keepclassmembers class * {
     @kotlinx.serialization.SerialName <fields>;
 }
@@ -30,3 +27,4 @@
 -keep class com.google.android.libraries.identity.googleid.** { *; }
 -keep class com.google.firebase.firestore.** { *; }
 -keep class com.google.firebase.auth.** { *; }
+
