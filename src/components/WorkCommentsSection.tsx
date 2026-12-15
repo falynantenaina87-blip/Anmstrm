@@ -83,12 +83,12 @@ export const WorkCommentsSection: React.FC<WorkCommentsSectionProps> = ({
   return (
     <div className="space-y-4 pt-4 border-t border-white/10">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-display text-sm font-semibold text-white flex items-center gap-2">
-          <MessageSquare className="w-4 h-4 text-[#EAB84B]" />
+        <h3 className="font-display text-sm font-semibold text-[var(--as-surface-text)] flex items-center gap-2">
+          <MessageSquare className="w-4 h-4 text-[var(--as-gold)]" />
           <span>Commentaires ({comments.length})</span>
         </h3>
-        <span className="text-[11px] font-medium text-white/70">
-          Votre identifiant : <strong className="text-white">{identity.visitorLabel}</strong>
+        <span className="text-[11px] font-medium text-[var(--as-surface-text)]/70">
+          Votre identifiant : <strong className="text-[var(--as-surface-text)]">{identity.visitorLabel}</strong>
         </span>
       </div>
 
@@ -100,12 +100,12 @@ export const WorkCommentsSection: React.FC<WorkCommentsSectionProps> = ({
             value={draft}
             onChange={e => setDraft(e.target.value)}
             placeholder="Laisser un commentaire sans créer de compte…"
-            className="flex-1 h-11 bg-[#3A2338] border border-white/15 rounded-full px-4 text-sm text-white placeholder-white/50 focus:outline-none focus:border-[#EAB84B] transition-colors"
+            className="flex-1 h-11 bg-[var(--as-surface)] border border-white/15 rounded-full px-4 text-sm text-[var(--as-surface-text)] placeholder:text-[var(--as-surface-text)]/50 focus:outline-none focus:border-[var(--as-gold)] transition-colors"
           />
           <button
             type="submit"
             disabled={submitting || !draft.trim()}
-            className="h-11 px-5 rounded-full bg-[#5F222A] hover:bg-[#7A2B36] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0"
+            className="h-11 px-5 rounded-full bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] disabled:opacity-50 text-[var(--as-accent-text)] text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0"
           >
             {submitting ? (
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -128,7 +128,7 @@ export const WorkCommentsSection: React.FC<WorkCommentsSectionProps> = ({
           <span>Chargement des commentaires…</span>
         </div>
       ) : comments.length === 0 ? (
-        <p className="text-xs text-zinc-500 py-3">
+        <p className="text-xs text-[var(--as-surface-text)]/60 py-3">
           Aucun commentaire pour le moment. Soyez le premier à réagir.
         </p>
       ) : (
@@ -138,35 +138,35 @@ export const WorkCommentsSection: React.FC<WorkCommentsSectionProps> = ({
             return (
               <div
                 key={comment.id}
-                className="bg-[#3A2338] border border-white/10 rounded-2xl p-4 space-y-2.5"
+                className="bg-[var(--as-surface)] border border-white/10 rounded-2xl p-4 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2">
-                    <span className="font-semibold text-white">
+                    <span className="font-semibold text-[var(--as-surface-text)]">
                       {comment.visitorLabel}
                     </span>
                     {isOwn && (
-                      <span className="px-2 py-0.5 rounded-full bg-[#5F222A] text-white text-[10px] font-semibold">
+                      <span className="px-2 py-0.5 rounded-full bg-[var(--as-accent)] text-[var(--as-accent-text)] text-[10px] font-semibold">
                         Vous
                       </span>
                     )}
                   </div>
-                  <span className="text-white/60 tabular-nums">
+                  <span className="text-[var(--as-surface-text)]/60 tabular-nums">
                     {formatShortDate(comment.createdAt)}
                   </span>
                 </div>
 
-                <p className="text-sm text-white/90 leading-relaxed whitespace-pre-line break-words">
+                <p className="text-sm text-[var(--as-surface-text)]/90 leading-relaxed whitespace-pre-line break-words">
                   {comment.content}
                 </p>
 
                 {comment.adminReply && (
-                  <div className="mt-2 bg-[#2B192A] border border-[#EAB84B]/30 rounded-xl p-3 space-y-1">
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#EAB84B]">
+                  <div className="mt-2 bg-[var(--as-surface-muted)] border border-[var(--as-gold)]/30 rounded-xl p-3 space-y-1">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--as-gold)]">
                       <ShieldCheck className="w-3.5 h-3.5" />
                       <span>Réponse de l’administrateur</span>
                     </div>
-                    <p className="text-xs text-white/90 leading-relaxed whitespace-pre-line break-words">
+                    <p className="text-xs text-[var(--as-surface-text)]/90 leading-relaxed whitespace-pre-line break-words">
                       {comment.adminReply}
                     </p>
                   </div>

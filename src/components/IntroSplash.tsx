@@ -48,7 +48,7 @@ export const AnimstreamScriptWordmark: React.FC<{ className?: string }> = ({
     <text
       x="2"
       y="28"
-      fill="#EAB84B"
+      fill="var(--as-gold, #EAB84B)"
       fontFamily="Outfit, 'Plus Jakarta Sans', sans-serif"
       fontSize="24"
       fontWeight="900"
@@ -74,11 +74,11 @@ export const IntroSplash: React.FC<IntroSplashProps> = ({ onFinish }) => {
     <div
       onClick={onFinish}
       role="presentation"
-      className="fixed inset-0 z-50 bg-[#3A2338] flex flex-col items-center justify-center px-6 cursor-pointer select-none"
+      className="fixed inset-0 z-50 bg-[var(--as-surface)] flex flex-col items-center justify-center px-6 cursor-pointer select-none"
     >
       <div className="animstream-mark-enter flex flex-col items-center text-center">
         <div className="relative mb-4">
-          <div className="absolute -inset-6 rounded-full bg-[#EAB84B]/20 blur-2xl pointer-events-none" />
+          <div className="absolute -inset-6 rounded-full bg-[var(--as-gold)]/20 blur-2xl pointer-events-none" />
           <PopcornBucketIcon className="relative w-20 h-20 drop-shadow-2xl" />
         </div>
         <AnimstreamScriptWordmark className="h-9 w-auto" />
@@ -86,7 +86,7 @@ export const IntroSplash: React.FC<IntroSplashProps> = ({ onFinish }) => {
           Streaming & hors-ligne animés
         </p>
         <div className="mt-6 w-36 h-1 rounded-full bg-white/15 overflow-hidden">
-          <div className="animstream-bar-enter h-full w-full bg-gradient-to-r from-[#DC2626] via-[#EAB84B] to-[#FEF08A] rounded-full" />
+          <div className="animstream-bar-enter h-full w-full bg-gradient-to-r from-[#DC2626] via-[var(--as-gold)] to-[#FEF08A] rounded-full" />
         </div>
       </div>
     </div>

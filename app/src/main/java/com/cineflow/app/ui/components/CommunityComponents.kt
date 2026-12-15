@@ -38,19 +38,12 @@ import com.cineflow.app.data.repository.CommunityRepository
 import com.cineflow.app.data.repository.ReportReason
 import com.cineflow.app.data.repository.VisitorNotification
 import com.cineflow.app.ui.icons.CineFlowIcons
+import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-private val SurfaceBg = Color(0xFF3A2338)
-private val SurfaceMuted = Color(0xFF2B192A)
-private val BorderCol = Color(0x26FFFFFF)
-private val Crimson = Color(0xFF5F222A)
-private val CrimsonLight = Color(0xFFEAB84B)
-private val TextSec = Color(0xFFDCD9EA)
-private val TextDim = Color(0xFFB4B0C8)
 
 fun formatCommunityDate(timestampMs: Long): String {
     if (timestampMs <= 0L) return ""
@@ -78,6 +71,9 @@ fun AdminAccessDialog(
     onUnlockSuccess: () -> Unit
 ) {
     val context = LocalContext.current
+    val theme = LocalAnimstreamTheme.current
+    val textSec = theme.textOnSurface.copy(alpha = 0.78f)
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
     var code by remember { mutableStateOf("") }
     var showCode by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -106,21 +102,21 @@ fun AdminAccessDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SurfaceBg,
-        titleContentColor = Color.White,
-        textContentColor = Color(0xFFE4E4E7),
+        containerColor = theme.surface,
+        titleContentColor = theme.textOnSurface,
+        textContentColor = theme.textOnSurface.copy(alpha = 0.88f),
         icon = {
             Box(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(Color(0x555F222A)),
+                    .background(theme.accent.copy(alpha = 0.35f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = CineFlowIcons.Lock,
                     contentDescription = null,
-                    tint = CrimsonLight,
+                    tint = theme.gold,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -140,7 +136,7 @@ fun AdminAccessDialog(
                     } else {
                         "Ce build APK ne contient pas encore le secret ADMIN_ACCESS_CODE configuré sur GitHub."
                     },
-                    color = TextSec,
+                    color = textSec,
                     fontSize = 13.sp
                 )
 
@@ -164,17 +160,17 @@ fun AdminAccessDialog(
                             Icon(
                                 imageVector = if (showCode) CineFlowIcons.VisibilityOff else CineFlowIcons.Visibility,
                                 contentDescription = if (showCode) "Masquer" else "Afficher",
-                                tint = TextSec
+                                tint = textSec
                             )
                         }
                     },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Crimson,
-                        unfocusedBorderColor = BorderCol,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedLabelColor = CrimsonLight,
-                        unfocusedLabelColor = TextSec
+                        focusedBorderColor = theme.accent,
+                        unfocusedBorderColor = borderCol,
+                        focusedTextColor = theme.textOnSurface,
+                        unfocusedTextColor = theme.textOnSurface,
+                        focusedLabelColor = theme.gold,
+                        unfocusedLabelColor = textSec
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -199,7 +195,10 @@ fun AdminAccessDialog(
             Button(
                 onClick = { submit() },
                 enabled = AdminAccessVerifier.isConfigured() && lockSeconds == 0 && code.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = Crimson),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = theme.accent,
+                    contentColor = theme.textOnAccent
+                ),
                 shape = RoundedCornerShape(10.dp)
             ) {
                 Text("Valider", fontWeight = FontWeight.Bold)
@@ -207,7 +206,7 @@ fun AdminAccessDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Annuler", color = TextSec)
+                Text("Annuler", color = textSec)
             }
         }
     )
@@ -223,6 +222,10 @@ fun ReportDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val theme = LocalAnimstreamTheme.current
+    val textSec = theme.textOnSurface.copy(alpha = 0.78f)
+    val textDim = theme.textOnSurface.copy(alpha = 0.64f)
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
     val identity = remember { VisitorIdentityManager.getOrCreateIdentity(context) }
 
     var selectedReason by remember { mutableStateOf(ReportReason.INDISPONIBLE) }
@@ -233,11 +236,11 @@ fun ReportDialog(
 
     Dialog(onDismissRequest = { if (!isSubmitting) onDismiss() }) {
         Surface(
-            color = SurfaceBg,
+            color = theme.surface,
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, BorderCol, RoundedCornerShape(20.dp))
+                .border(1.dp, borderCol, RoundedCornerShape(20.dp))
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
@@ -255,12 +258,12 @@ fun ReportDialog(
                         Icon(
                             imageVector = CineFlowIcons.Flag,
                             contentDescription = null,
-                            tint = Color(0xFFFBBF24),
+                            tint = theme.gold,
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
                             text = "Signaler un problème",
-                            color = Color.White,
+                            color = theme.textOnSurface,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -269,13 +272,13 @@ fun ReportDialog(
                         onClick = { if (!isSubmitting) onDismiss() },
                         modifier = Modifier.size(28.dp)
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Fermer", tint = TextSec)
+                        Icon(Icons.Default.Close, contentDescription = "Fermer", tint = textSec)
                     }
                 }
 
                 Text(
                     text = "$workTitle · ${identity.visitorLabel}",
-                    color = TextSec,
+                    color = textSec,
                     fontSize = 12.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -285,13 +288,13 @@ fun ReportDialog(
                     ReportReason.entries.forEach { reason ->
                         val active = selectedReason == reason
                         Surface(
-                            color = if (active) Color(0xFF4B283A) else SurfaceMuted,
+                            color = if (active) theme.pillHover else theme.surfaceMuted,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
                                     1.dp,
-                                    if (active) CrimsonLight else BorderCol,
+                                    if (active) theme.gold else borderCol,
                                     RoundedCornerShape(10.dp)
                                 )
                                 .clickable(enabled = !isSubmitting) { selectedReason = reason }
@@ -303,11 +306,11 @@ fun ReportDialog(
                                 RadioButton(
                                     selected = active,
                                     onClick = { if (!isSubmitting) selectedReason = reason },
-                                    colors = RadioButtonDefaults.colors(selectedColor = Crimson)
+                                    colors = RadioButtonDefaults.colors(selectedColor = theme.accent)
                                 )
                                 Text(
                                     text = reason.label,
-                                    color = Color.White,
+                                    color = theme.textOnSurface,
                                     fontSize = 13.sp,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                                 )
@@ -322,14 +325,14 @@ fun ReportDialog(
                     enabled = !isSubmitting,
                     singleLine = true,
                     label = { Text("Épisode / serveur concerné (optionnel)") },
-                    placeholder = { Text("Ex. S1 Ép. 4 · Vidmoly", color = TextDim) },
+                    placeholder = { Text("Ex. S1 Ép. 4 · Vidmoly", color = textDim) },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Crimson,
-                        unfocusedBorderColor = BorderCol,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedLabelColor = CrimsonLight,
-                        unfocusedLabelColor = TextSec
+                        focusedBorderColor = theme.accent,
+                        unfocusedBorderColor = borderCol,
+                        focusedTextColor = theme.textOnSurface,
+                        unfocusedTextColor = theme.textOnSurface,
+                        focusedLabelColor = theme.gold,
+                        unfocusedLabelColor = textSec
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -341,14 +344,14 @@ fun ReportDialog(
                     minLines = 2,
                     maxLines = 4,
                     label = { Text("Précisions (optionnel)") },
-                    placeholder = { Text("Décrivez brièvement l’erreur constatée…", color = TextDim) },
+                    placeholder = { Text("Décrivez brièvement l’erreur constatée…", color = textDim) },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Crimson,
-                        unfocusedBorderColor = BorderCol,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedLabelColor = CrimsonLight,
-                        unfocusedLabelColor = TextSec
+                        focusedBorderColor = theme.accent,
+                        unfocusedBorderColor = borderCol,
+                        focusedTextColor = theme.textOnSurface,
+                        unfocusedTextColor = theme.textOnSurface,
+                        focusedLabelColor = theme.gold,
+                        unfocusedLabelColor = textSec
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -363,7 +366,7 @@ fun ReportDialog(
 
                 Text(
                     text = "Vous recevrez une notification dès que l’administrateur aura réglé ce signalement.",
-                    color = TextDim,
+                    color = textDim,
                     fontSize = 11.sp
                 )
 
@@ -375,7 +378,7 @@ fun ReportDialog(
                         enabled = !isSubmitting,
                         onClick = onDismiss
                     ) {
-                        Text("Annuler", color = TextSec)
+                        Text("Annuler", color = textSec)
                     }
                     Spacer(Modifier.width(8.dp))
                     Button(
@@ -412,14 +415,17 @@ fun ReportDialog(
                                 }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = Crimson),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = theme.accent,
+                            contentColor = theme.textOnAccent
+                        ),
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         if (isSubmitting) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
-                                color = Color.White
+                                color = theme.textOnAccent
                             )
                             Spacer(Modifier.width(8.dp))
                         }
@@ -440,16 +446,20 @@ fun NotificationsDialog(
     onMarkAllRead: () -> Unit,
     onDelete: (VisitorNotification) -> Unit
 ) {
+    val theme = LocalAnimstreamTheme.current
+    val textSec = theme.textOnSurface.copy(alpha = 0.78f)
+    val textDim = theme.textOnSurface.copy(alpha = 0.64f)
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
     val unreadCount = notifications.count { !it.read }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            color = SurfaceBg,
+            color = theme.surface,
             shape = RoundedCornerShape(22.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 580.dp)
-                .border(1.dp, BorderCol, RoundedCornerShape(22.dp))
+                .border(1.dp, borderCol, RoundedCornerShape(22.dp))
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
@@ -460,23 +470,23 @@ fun NotificationsDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Notifications",
-                            color = Color.White,
+                            color = theme.textOnSurface,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = "$visitorLabel · Suivi de vos signalements",
-                            color = TextSec,
+                            color = textSec,
                             fontSize = 11.sp
                         )
                     }
                     if (unreadCount > 0) {
                         TextButton(onClick = onMarkAllRead) {
-                            Text("Tout lire", color = CrimsonLight, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Tout lire", color = theme.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Fermer", tint = TextSec)
+                        Icon(Icons.Default.Close, contentDescription = "Fermer", tint = textSec)
                     }
                 }
 
@@ -493,18 +503,18 @@ fun NotificationsDialog(
                             Icon(
                                 imageVector = CineFlowIcons.Notifications,
                                 contentDescription = null,
-                                tint = TextDim,
+                                tint = textDim,
                                 modifier = Modifier.size(32.dp)
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = "Aucune notification pour le moment.",
-                                color = TextSec,
+                                color = textSec,
                                 fontSize = 13.sp
                             )
                             Text(
                                 text = "Vos signalements réglés apparaîtront ici.",
-                                color = TextDim,
+                                color = textDim,
                                 fontSize = 11.sp
                             )
                         }
@@ -516,13 +526,13 @@ fun NotificationsDialog(
                     ) {
                         items(notifications, key = { it.id }) { notif ->
                             Surface(
-                                color = if (!notif.read) Color(0xFF4B283A) else SurfaceMuted,
+                                color = if (!notif.read) theme.pillHover else theme.surfaceMuted,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .border(
                                         1.dp,
-                                        if (!notif.read) Color(0x88EAB84B) else BorderCol,
+                                        if (!notif.read) theme.gold.copy(alpha = 0.55f) else borderCol,
                                         RoundedCornerShape(12.dp)
                                     )
                                     .clickable {
@@ -548,7 +558,7 @@ fun NotificationsDialog(
                                             )
                                             Text(
                                                 text = notif.workTitle.ifBlank { "Signalement réglé" },
-                                                color = Color.White,
+                                                color = theme.textOnSurface,
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,
@@ -559,7 +569,7 @@ fun NotificationsDialog(
                                                     modifier = Modifier
                                                         .size(7.dp)
                                                         .clip(CircleShape)
-                                                        .background(CrimsonLight)
+                                                        .background(theme.gold)
                                                 )
                                             }
                                         }
@@ -570,7 +580,7 @@ fun NotificationsDialog(
                                             Icon(
                                                 imageVector = CineFlowIcons.Delete,
                                                 contentDescription = "Supprimer",
-                                                tint = TextDim,
+                                                tint = textDim,
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         }
@@ -578,7 +588,7 @@ fun NotificationsDialog(
                                     if (notif.episodeLabel.isNotBlank()) {
                                         Text(
                                             text = notif.episodeLabel,
-                                            color = CrimsonLight,
+                                            color = theme.gold,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -586,7 +596,7 @@ fun NotificationsDialog(
                                     Spacer(Modifier.height(4.dp))
                                     Text(
                                         text = notif.message,
-                                        color = Color(0xFFE4E4E7),
+                                        color = theme.textOnSurface.copy(alpha = 0.88f),
                                         fontSize = 12.sp,
                                         lineHeight = 17.sp
                                     )
@@ -595,7 +605,7 @@ fun NotificationsDialog(
                                         Spacer(Modifier.height(4.dp))
                                         Text(
                                             text = dateStr,
-                                            color = TextDim,
+                                            color = textDim,
                                             fontSize = 10.sp
                                         )
                                     }
@@ -621,12 +631,16 @@ fun LazyListScope.workCommentsSectionItems(
     onOpenReport: () -> Unit
 ) {
     item(key = "community_header") {
+        val theme = LocalAnimstreamTheme.current
+        val textDimOnBg = theme.textOnBg.copy(alpha = 0.68f)
+        val textDimOnSurface = theme.textOnSurface.copy(alpha = 0.65f)
+        val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 16.dp)
         ) {
-            HorizontalDivider(color = BorderCol)
+            HorizontalDivider(color = theme.textOnBg.copy(alpha = 0.16f))
             Spacer(Modifier.height(16.dp))
 
             Row(
@@ -641,12 +655,12 @@ fun LazyListScope.workCommentsSectionItems(
                     Icon(
                         imageVector = CineFlowIcons.Comment,
                         contentDescription = null,
-                        tint = CrimsonLight,
+                        tint = theme.gold,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
                         text = "Commentaires (${comments.size})",
-                        color = Color.White,
+                        color = theme.textOnBg,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -660,13 +674,13 @@ fun LazyListScope.workCommentsSectionItems(
                     Icon(
                         imageVector = CineFlowIcons.Flag,
                         contentDescription = null,
-                        tint = Color(0xFFFBBF24),
+                        tint = theme.gold,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(Modifier.width(5.dp))
                     Text(
                         text = "Signaler",
-                        color = Color(0xFFFDE68A),
+                        color = theme.gold,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -676,18 +690,18 @@ fun LazyListScope.workCommentsSectionItems(
             Spacer(Modifier.height(6.dp))
             Text(
                 text = "Publier sans compte en tant que $visitorLabel",
-                color = TextDim,
+                color = textDimOnBg,
                 fontSize = 11.sp
             )
 
             Spacer(Modifier.height(10.dp))
 
             Surface(
-                color = SurfaceBg,
+                color = theme.surface,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, BorderCol, RoundedCornerShape(14.dp))
+                    .border(1.dp, borderCol, RoundedCornerShape(14.dp))
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     OutlinedTextField(
@@ -697,13 +711,13 @@ fun LazyListScope.workCommentsSectionItems(
                         minLines = 2,
                         maxLines = 4,
                         placeholder = {
-                            Text("Laisser un avis ou signaler une info…", color = TextDim, fontSize = 13.sp)
+                            Text("Laisser un avis ou signaler une info…", color = textDimOnSurface, fontSize = 13.sp)
                         },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Crimson,
-                            unfocusedBorderColor = BorderCol,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
+                            focusedBorderColor = theme.accent,
+                            unfocusedBorderColor = borderCol,
+                            focusedTextColor = theme.textOnSurface,
+                            unfocusedTextColor = theme.textOnSurface
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -715,13 +729,16 @@ fun LazyListScope.workCommentsSectionItems(
                     ) {
                         Text(
                             text = "${draftText.length}/1000",
-                            color = TextDim,
+                            color = textDimOnSurface,
                             fontSize = 11.sp
                         )
                         Button(
                             onClick = onPostComment,
                             enabled = !isPosting && draftText.trim().isNotEmpty(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Crimson),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = theme.accent,
+                                contentColor = theme.textOnAccent
+                            ),
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                         ) {
@@ -729,7 +746,7 @@ fun LazyListScope.workCommentsSectionItems(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(14.dp),
                                     strokeWidth = 2.dp,
-                                    color = Color.White
+                                    color = theme.textOnAccent
                                 )
                             } else {
                                 Icon(
@@ -759,22 +776,24 @@ fun LazyListScope.workCommentsSectionItems(
     when {
         isLoading && comments.isEmpty() -> {
             item(key = "comments_loading") {
+                val theme = LocalAnimstreamTheme.current
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 20.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(color = Crimson, modifier = Modifier.size(22.dp))
+                    CircularProgressIndicator(color = theme.accent, modifier = Modifier.size(22.dp))
                 }
             }
         }
 
         comments.isEmpty() -> {
             item(key = "comments_empty") {
+                val theme = LocalAnimstreamTheme.current
                 Text(
                     text = "Aucun commentaire pour cet animé pour l’instant.",
-                    color = TextDim,
+                    color = theme.textOnBg.copy(alpha = 0.68f),
                     fontSize = 13.sp,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                 )
@@ -783,13 +802,16 @@ fun LazyListScope.workCommentsSectionItems(
 
         else -> {
             items(comments, key = { "c_${it.id}" }) { comment ->
+                val theme = LocalAnimstreamTheme.current
+                val textDim = theme.textOnSurface.copy(alpha = 0.65f)
+                val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
                 Surface(
-                    color = SurfaceBg,
+                    color = theme.surface,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 5.dp)
-                        .border(1.dp, BorderCol, RoundedCornerShape(14.dp))
+                        .border(1.dp, borderCol, RoundedCornerShape(14.dp))
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Row(
@@ -799,7 +821,7 @@ fun LazyListScope.workCommentsSectionItems(
                         ) {
                             Text(
                                 text = comment.visitorLabel,
-                                color = CrimsonLight,
+                                color = theme.gold,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -809,7 +831,7 @@ fun LazyListScope.workCommentsSectionItems(
                             if (metaLabel.isNotBlank()) {
                                 Text(
                                     text = metaLabel,
-                                    color = TextDim,
+                                    color = textDim,
                                     fontSize = 10.sp
                                 )
                             }
@@ -819,7 +841,7 @@ fun LazyListScope.workCommentsSectionItems(
 
                         Text(
                             text = comment.content,
-                            color = Color(0xFFE4E4E7),
+                            color = theme.textOnSurface.copy(alpha = 0.90f),
                             fontSize = 13.sp,
                             lineHeight = 19.sp
                         )
@@ -827,11 +849,11 @@ fun LazyListScope.workCommentsSectionItems(
                         if (comment.adminReply.isNotBlank()) {
                             Spacer(Modifier.height(10.dp))
                             Surface(
-                                color = Color(0xFF2B192A),
+                                color = theme.surfaceMuted,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, Color(0x66EAB84B), RoundedCornerShape(10.dp))
+                                    .border(1.dp, theme.gold.copy(alpha = 0.40f), RoundedCornerShape(10.dp))
                             ) {
                                 Column(modifier = Modifier.padding(10.dp)) {
                                     Row(
@@ -841,12 +863,12 @@ fun LazyListScope.workCommentsSectionItems(
                                         Icon(
                                             imageVector = CineFlowIcons.Shield,
                                             contentDescription = null,
-                                            tint = CrimsonLight,
+                                            tint = theme.gold,
                                             modifier = Modifier.size(13.dp)
                                         )
                                         Text(
                                             text = "Réponse Administrateur",
-                                            color = CrimsonLight,
+                                            color = theme.gold,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold
                                         )
@@ -854,7 +876,7 @@ fun LazyListScope.workCommentsSectionItems(
                                     Spacer(Modifier.height(4.dp))
                                     Text(
                                         text = comment.adminReply,
-                                        color = Color.White,
+                                        color = theme.textOnSurface,
                                         fontSize = 12.sp,
                                         lineHeight = 17.sp
                                     )

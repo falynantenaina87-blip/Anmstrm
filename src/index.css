@@ -6,13 +6,32 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
+:root {
+  --as-bg: #585776;
+  --as-surface: #3A2338;
+  --as-surface-muted: #2B192A;
+  --as-pill: #3D243A;
+  --as-pill-hover: #4B2D47;
+  --as-accent: #5F222A;
+  --as-accent-hover: #7A2B36;
+  --as-gold: #EAB84B;
+  --as-search-bg: rgba(108, 107, 138, 0.55);
+  --as-search-border: #362034;
+  --as-text: #ffffff;
+  --as-surface-text: #ffffff;
+  --as-accent-text: #ffffff;
+  --as-gold-text: #2B192A;
+  --as-backdrop-fade: #1F1220;
+}
+
 @layer base {
   html,
   body {
-    background-color: #585776;
-    color: #ffffff;
+    background-color: var(--as-bg);
+    color: var(--as-text);
     font-family: var(--font-sans);
     overflow-x: clip;
+    transition: background-color 180ms ease;
   }
 
   h1,

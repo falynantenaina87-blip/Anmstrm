@@ -1,5 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, HeartHandshake, Info, Loader2, Mail, ShieldCheck, X } from 'lucide-react';
+import {
+  ExternalLink,
+  HeartHandshake,
+  Info,
+  Loader2,
+  Mail,
+  Palette,
+  ShieldCheck,
+  X
+} from 'lucide-react';
 import {
   AboutContactConfig,
   DEFAULT_ABOUT_CONTACT,
@@ -13,6 +22,7 @@ import { hasDonateInfo } from '../utils/appConfigHelpers';
 interface AboutModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onOpenThemeCustomizer: () => void;
   visitorLabel: string;
   versionButtonRef: React.RefObject<HTMLButtonElement | null>;
   onVersionClick: () => void;
@@ -21,6 +31,7 @@ interface AboutModalProps {
 export const AboutModal: React.FC<AboutModalProps> = ({
   isOpen,
   onClose,
+  onOpenThemeCustomizer,
   visitorLabel,
   versionButtonRef,
   onVersionClick
@@ -66,17 +77,17 @@ export const AboutModal: React.FC<AboutModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-lg bg-[#2B192A] border border-white/15 rounded-3xl shadow-2xl overflow-hidden my-auto">
-        <div className="px-6 py-4 bg-[#3A2338] border-b border-white/10 flex items-center justify-between gap-3">
+      <div className="w-full max-w-lg bg-[var(--as-surface-muted)] border border-white/15 rounded-3xl shadow-2xl overflow-hidden my-auto">
+        <div className="px-6 py-4 bg-[var(--as-surface)] border-b border-white/10 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-[#EAB84B]/15 text-[#EAB84B] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-full bg-[var(--as-gold)]/15 text-[var(--as-gold)] flex items-center justify-center shrink-0">
               <Info className="w-5 h-5" />
             </div>
             <div>
               <h2 id="about-modal-title" className="font-display text-lg font-extrabold text-white">
                 {about.appTitle}
               </h2>
-              <p className="text-xs text-white/70">Informations & support</p>
+              <p className="text-xs text-white/70">Informations & préférences</p>
             </div>
           </div>
 
@@ -93,7 +104,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
         <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
           {loading ? (
             <div className="py-8 flex items-center justify-center gap-2 text-sm text-white/75">
-              <Loader2 className="w-4 h-4 animate-spin text-[#EAB84B]" />
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--as-gold)]" />
               <span>Chargement…</span>
             </div>
           ) : (
@@ -103,12 +114,35 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                   {about.aboutDescription}
                 </p>
                 {about.developerNote && (
-                  <p className="text-xs text-[#EAB84B] font-medium">{about.developerNote}</p>
+                  <p className="text-xs text-[var(--as-gold)] font-medium">{about.developerNote}</p>
                 )}
               </div>
 
+              {/* Appearance / Color Customization Card */}
+              <div className="bg-[var(--as-surface)] border border-white/10 rounded-2xl p-4 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="font-display text-sm font-bold text-white flex items-center gap-2">
+                    <Palette className="w-4 h-4 text-[var(--as-gold)] shrink-0" />
+                    <span>Apparence</span>
+                  </h3>
+                  <p className="text-xs text-white/75 mt-0.5">
+                    Personnaliser les couleurs de l’application
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenThemeCustomizer();
+                  }}
+                  className="px-4 py-2 rounded-full bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Couleurs
+                </button>
+              </div>
+
               {(about.contactEmail || about.contactUrl) && (
-                <div className="bg-[#3A2338] border border-white/10 rounded-2xl p-4 space-y-3">
+                <div className="bg-[var(--as-surface)] border border-white/10 rounded-2xl p-4 space-y-3">
                   <h3 className="font-display text-sm font-bold text-white">
                     {about.contactLabel || 'Nous contacter'}
                   </h3>
@@ -119,7 +153,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                     {about.contactEmail && (
                       <a
                         href={`mailto:${about.contactEmail}`}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#5F222A] hover:bg-[#7A2B36] text-white text-xs font-semibold transition-colors"
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] text-xs font-semibold transition-colors"
                       >
                         <Mail className="w-3.5 h-3.5" />
                         <span>{about.contactEmail}</span>
@@ -141,8 +175,8 @@ export const AboutModal: React.FC<AboutModalProps> = ({
               )}
 
               {showDonateSection && (
-                <div className="bg-[#3A2338] border border-[#EAB84B]/30 rounded-2xl p-4 space-y-2.5">
-                  <div className="flex items-center gap-2 text-[#EAB84B] font-display text-sm font-bold">
+                <div className="bg-[var(--as-surface)] border border-[var(--as-gold)]/30 rounded-2xl p-4 space-y-2.5">
+                  <div className="flex items-center gap-2 text-[var(--as-gold)] font-display text-sm font-bold">
                     <HeartHandshake className="w-4 h-4" />
                     <span>Soutenir le projet</span>
                   </div>
@@ -167,7 +201,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                       href={monetization.donateLinkUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#EAB84B] text-[#2B192A] text-xs font-bold hover:brightness-105 transition-all"
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[var(--as-gold)] text-[var(--as-gold-text)] text-xs font-bold hover:brightness-105 transition-all"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>{monetization.donateLinkLabel || 'Soutenir en ligne'}</span>
@@ -178,7 +212,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
 
               <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-white/70">
                 <div className="flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-[#EAB84B]" />
+                  <ShieldCheck className="w-4 h-4 text-[var(--as-gold)]" />
                   <span>
                     Session : <strong className="text-white">{visitorLabel}</strong>
                   </span>

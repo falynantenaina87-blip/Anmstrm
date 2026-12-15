@@ -308,8 +308,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
               onClick={() => setActiveTab('reports')}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                 activeTab === 'reports'
-                  ? 'bg-[#5F222A] text-white'
-                  : 'bg-[#3A2338] border border-white/10 text-[#DCD9EA] hover:text-white'
+                  ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
+                  : 'bg-[var(--as-surface)] border border-white/10 text-[var(--as-surface-text)]/80 hover:text-[var(--as-surface-text)]'
               }`}
             >
               <Flag className="w-4 h-4" />
@@ -326,8 +326,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
               onClick={() => setActiveTab('comments')}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                 activeTab === 'comments'
-                  ? 'bg-[#5F222A] text-white'
-                  : 'bg-[#3A2338] border border-white/10 text-[#DCD9EA] hover:text-white'
+                  ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
+                  : 'bg-[var(--as-surface)] border border-white/10 text-[var(--as-surface-text)]/80 hover:text-[var(--as-surface-text)]'
               }`}
             >
               <MessageSquare className="w-4 h-4" />
@@ -344,8 +344,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
               onClick={() => setActiveTab('donations')}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                 activeTab === 'donations'
-                  ? 'bg-[#5F222A] text-white'
-                  : 'bg-[#3A2338] border border-white/10 text-[#DCD9EA] hover:text-white'
+                  ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
+                  : 'bg-[var(--as-surface)] border border-white/10 text-[var(--as-surface-text)]/80 hover:text-[var(--as-surface-text)]'
               }`}
             >
               <Heart className="w-4 h-4 text-[#DC2626] fill-[#DC2626]" />
@@ -357,23 +357,23 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
               onClick={() => setActiveTab('updates')}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                 activeTab === 'updates'
-                  ? 'bg-[#5F222A] text-white'
-                  : 'bg-[#3A2338] border border-white/10 text-[#DCD9EA] hover:text-white'
+                  ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
+                  : 'bg-[var(--as-surface)] border border-white/10 text-[var(--as-surface-text)]/80 hover:text-[var(--as-surface-text)]'
               }`}
             >
-              <CloudDownload className="w-4 h-4 text-[#EAB84B]" />
+              <CloudDownload className="w-4 h-4 text-[var(--as-gold)]" />
               <span>MàJ & Obsolescence</span>
             </button>
           </div>
 
           {activeTab === 'donations' ? (
-            <div className="bg-[#3A2338] border border-white/15 rounded-3xl p-6 space-y-5">
+            <div className="bg-[var(--as-surface)] text-[var(--as-surface-text)] border border-white/15 rounded-3xl p-6 space-y-5">
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <h2 className="font-display text-lg font-bold text-white">
+                  <h2 className="font-display text-lg font-bold">
                     Dons & Soutien (100% Sans Pub)
                   </h2>
-                  <p className="text-xs text-[#DCD9EA] mt-1">
+                  <p className="text-xs opacity-80 mt-1">
                     Activez pour afficher le cœur rouge de don en haut à droite de l’application.
                   </p>
                 </div>
@@ -384,9 +384,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                     onChange={e =>
                       setMonetizationConfig(prev => ({ ...prev, enabled: e.target.checked }))
                     }
-                    className="w-5 h-5 accent-[#5F222A] cursor-pointer"
+                    className="w-5 h-5 accent-[var(--as-accent)] cursor-pointer"
                   />
-                  <span className="text-sm font-bold text-white">
+                  <span className="text-sm font-bold">
                     {monetizationConfig.enabled ? 'Activé' : 'Désactivé'}
                   </span>
                 </label>
@@ -394,7 +394,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
 
               <div className="grid gap-3.5 sm:grid-cols-2">
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                  <label className="block text-xs font-semibold opacity-80 mb-1">
                     Message de remerciement
                   </label>
                   <input
@@ -405,11 +405,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                       setMonetizationConfig(prev => ({ ...prev, supportMessage: e.target.value }))
                     }
                     placeholder="Animstream est 100% gratuit et sans pub. Merci pour votre soutien !"
-                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white placeholder-white/40 focus:outline-none focus:border-[#EAB84B]"
+                    className="w-full h-10 bg-[var(--as-surface-muted)] border border-white/15 rounded-xl px-3.5 text-sm text-[var(--as-surface-text)] placeholder:opacity-45 focus:outline-none focus:border-[var(--as-gold)]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                  <label className="block text-xs font-semibold opacity-80 mb-1">
                     Binance Pay ID
                   </label>
                   <input
@@ -419,11 +419,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                     onChange={e =>
                       setMonetizationConfig(prev => ({ ...prev, binancePayId: e.target.value }))
                     }
-                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white focus:outline-none focus:border-[#EAB84B]"
+                    className="w-full h-10 bg-[var(--as-surface-muted)] border border-white/15 rounded-xl px-3.5 text-sm text-[var(--as-surface-text)] focus:outline-none focus:border-[var(--as-gold)]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                  <label className="block text-xs font-semibold opacity-80 mb-1">
                     Adresse USDT ({monetizationConfig.usdtNetwork})
                   </label>
                   <input
@@ -433,11 +433,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                     onChange={e =>
                       setMonetizationConfig(prev => ({ ...prev, usdtAddress: e.target.value }))
                     }
-                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white focus:outline-none focus:border-[#EAB84B]"
+                    className="w-full h-10 bg-[var(--as-surface-muted)] border border-white/15 rounded-xl px-3.5 text-sm text-[var(--as-surface-text)] focus:outline-none focus:border-[var(--as-gold)]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                  <label className="block text-xs font-semibold opacity-80 mb-1">
                     Libellé bouton externe
                   </label>
                   <input
@@ -447,11 +447,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                     onChange={e =>
                       setMonetizationConfig(prev => ({ ...prev, donateLinkLabel: e.target.value }))
                     }
-                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white focus:outline-none focus:border-[#EAB84B]"
+                    className="w-full h-10 bg-[var(--as-surface-muted)] border border-white/15 rounded-xl px-3.5 text-sm text-[var(--as-surface-text)] focus:outline-none focus:border-[var(--as-gold)]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                  <label className="block text-xs font-semibold opacity-80 mb-1">
                     Lien HTTPS de don (PayPal.me / Ko-fi…)
                   </label>
                   <input
@@ -462,7 +462,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                       setMonetizationConfig(prev => ({ ...prev, donateLinkUrl: e.target.value }))
                     }
                     placeholder="https://..."
-                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white placeholder-white/40 focus:outline-none focus:border-[#EAB84B]"
+                    className="w-full h-10 bg-[var(--as-surface-muted)] border border-white/15 rounded-xl px-3.5 text-sm text-[var(--as-surface-text)] placeholder:opacity-45 focus:outline-none focus:border-[var(--as-gold)]"
                   />
                 </div>
               </div>
@@ -485,20 +485,20 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                     setIsSavingConfig(false);
                   }
                 }}
-                className="h-11 px-5 rounded-xl bg-[#5F222A] hover:bg-[#7A2B36] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center gap-2 transition-colors cursor-pointer"
+                className="h-11 px-5 rounded-xl bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] disabled:opacity-50 text-[var(--as-accent-text)] text-sm font-bold inline-flex items-center gap-2 transition-colors cursor-pointer"
               >
                 {isSavingConfig && <Loader2 className="w-4 h-4 animate-spin" />}
                 <span>Enregistrer les dons</span>
               </button>
             </div>
           ) : activeTab === 'updates' ? (
-            <div className="bg-[#3A2338] border border-white/15 rounded-3xl p-6 space-y-5">
+            <div className="bg-[var(--as-surface)] text-[var(--as-surface-text)] border border-white/15 rounded-3xl p-6 space-y-5">
               <div className="space-y-1">
-                <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
-                  <ShieldAlert className="w-5 h-5 text-[#EAB84B]" />
+                <h2 className="font-display text-lg font-bold flex items-center gap-2">
+                  <ShieldAlert className="w-5 h-5 text-[var(--as-gold)]" />
                   <span>Contrôle d’obsolescence & Mises à jour Android</span>
                 </h2>
-                <p className="text-xs text-[#DCD9EA]">
+                <p className="text-xs opacity-80">
                   Bloquez les anciennes versions ou même la version v1.4.7 (code 14) en 1 clic, sans rien toucher sur Firestore, Supabase ou GitHub.
                 </p>
               </div>
@@ -543,7 +543,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                       setIsSavingConfig(false);
                     }
                   }}
-                  className="px-4 py-2.5 rounded-xl bg-[#5F222A] hover:bg-[#7A2B36] disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer"
+                  className="px-4 py-2.5 rounded-xl bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] disabled:opacity-50 text-[var(--as-accent-text)] text-xs font-bold transition-colors cursor-pointer"
                 >
                   Bloquer anciennes versions (&lt; code 14)
                 </button>
@@ -608,7 +608,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
 
               <div className="grid gap-3.5 sm:grid-cols-3">
                 <div>
-                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                  <label className="block text-xs font-semibold opacity-80 mb-1">
                     Code cible (latestVersionCode)
                   </label>
                   <input
@@ -621,11 +621,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                         latestVersionCode: Math.max(1, Number(e.target.value || 1))
                       }))
                     }
-                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white focus:outline-none focus:border-[#EAB84B]"
+                    className="w-full h-10 bg-[var(--as-surface-muted)] border border-white/15 rounded-xl px-3.5 text-sm text-[var(--as-surface-text)] focus:outline-none focus:border-[var(--as-gold)]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                  <label className="block text-xs font-semibold opacity-80 mb-1">
                     Nom version
                   </label>
                   <input
@@ -635,11 +635,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                     onChange={e =>
                       setUpdateConfig(prev => ({ ...prev, latestVersionName: e.target.value }))
                     }
-                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white focus:outline-none focus:border-[#EAB84B]"
+                    className="w-full h-10 bg-[var(--as-surface-muted)] border border-white/15 rounded-xl px-3.5 text-sm text-[var(--as-surface-text)] focus:outline-none focus:border-[var(--as-gold)]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                  <label className="block text-xs font-semibold opacity-80 mb-1">
                     Code min autorisé
                   </label>
                   <input
@@ -652,11 +652,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                         minSupportedVersionCode: Math.max(1, Number(e.target.value || 1))
                       }))
                     }
-                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white focus:outline-none focus:border-[#EAB84B]"
+                    className="w-full h-10 bg-[var(--as-surface-muted)] border border-white/15 rounded-xl px-3.5 text-sm text-[var(--as-surface-text)] focus:outline-none focus:border-[var(--as-gold)]"
                   />
                 </div>
                 <div className="sm:col-span-3">
-                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                  <label className="block text-xs font-semibold opacity-80 mb-1">
                     Lien APK HTTPS (optionnel)
                   </label>
                   <input
@@ -667,11 +667,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                       setUpdateConfig(prev => ({ ...prev, apkUrl: e.target.value }))
                     }
                     placeholder="Laisser vide pour blocage maintenance sans lien"
-                    className="w-full h-10 bg-[#2B192A] border border-white/15 rounded-xl px-3.5 text-sm text-white placeholder-white/40 focus:outline-none focus:border-[#EAB84B]"
+                    className="w-full h-10 bg-[var(--as-surface-muted)] border border-white/15 rounded-xl px-3.5 text-sm text-[var(--as-surface-text)] placeholder:opacity-45 focus:outline-none focus:border-[var(--as-gold)]"
                   />
                 </div>
                 <div className="sm:col-span-3">
-                  <label className="block text-xs font-semibold text-[#DCD9EA] mb-1">
+                  <label className="block text-xs font-semibold opacity-80 mb-1">
                     Message / Nouveautés
                   </label>
                   <textarea
@@ -681,20 +681,20 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                     onChange={e =>
                       setUpdateConfig(prev => ({ ...prev, changelog: e.target.value }))
                     }
-                    className="w-full bg-[#2B192A] border border-white/15 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-[#EAB84B]"
+                    className="w-full bg-[var(--as-surface-muted)] border border-white/15 rounded-xl p-3 text-sm text-[var(--as-surface-text)] focus:outline-none focus:border-[var(--as-gold)]"
                   />
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-white">
+                <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold">
                   <input
                     type="checkbox"
                     checked={updateConfig.forceUpdate}
                     onChange={e =>
                       setUpdateConfig(prev => ({ ...prev, forceUpdate: e.target.checked }))
                     }
-                    className="w-4 h-4 accent-[#5F222A] cursor-pointer"
+                    className="w-4 h-4 accent-[var(--as-accent)] cursor-pointer"
                   />
                   <span>Forcer la mise à jour (bloquant)</span>
                 </label>
@@ -717,7 +717,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                       setIsSavingConfig(false);
                     }
                   }}
-                  className="h-10 px-5 rounded-xl bg-[#5F222A] hover:bg-[#7A2B36] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center gap-2 transition-colors cursor-pointer"
+                  className="h-10 px-5 rounded-xl bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] disabled:opacity-50 text-[var(--as-accent-text)] text-sm font-bold inline-flex items-center gap-2 transition-colors cursor-pointer"
                 >
                   {isSavingConfig && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>Sauvegarder</span>

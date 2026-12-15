@@ -21,14 +21,9 @@ import com.cineflow.app.data.repository.AppUpdateConfig
 import com.cineflow.app.data.repository.AppUpdateRepository
 import com.cineflow.app.ui.components.formatCommunityDate
 import com.cineflow.app.ui.icons.CineFlowIcons
+import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 import kotlinx.coroutines.launch
 
-private val UpdAdminSurface = Color(0xFF3A2338)
-private val UpdAdminBorder = Color(0x26FFFFFF)
-private val UpdAdminCrimson = Color(0xFF5F222A)
-private val UpdAdminCrimsonBright = Color(0xFFEAB84B)
-private val UpdAdminMuted = Color(0xFFDCD9EA)
-private val UpdAdminSubtle = Color(0xFFB4B0C8)
 private val UpdAdminSuccess = Color(0xFF10B981)
 private val UpdAdminAmber = Color(0xFFF59E0B)
 private val UpdAdminDanger = Color(0xFFDC2626)
@@ -101,6 +96,16 @@ fun AdminUpdatePanel(
 
     val isCurrentBlocked = initialConfig.isObsolete(currentCode)
     val isOldOnlyBlocked = !isCurrentBlocked && initialConfig.minSupportedVersionCode > 1
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+    val subtleOnSurface = theme.textOnSurface.copy(alpha = 0.65f)
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = theme.accent,
+        unfocusedBorderColor = borderCol,
+        focusedTextColor = theme.textOnSurface,
+        unfocusedTextColor = theme.textOnSurface
+    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -110,11 +115,11 @@ fun AdminUpdatePanel(
         // 1. État actuel de l'application
         item {
             Surface(
-                color = UpdAdminSurface,
+                color = theme.surface,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, UpdAdminBorder, RoundedCornerShape(16.dp))
+                    .border(1.dp, borderCol, RoundedCornerShape(16.dp))
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -127,12 +132,12 @@ fun AdminUpdatePanel(
                         Icon(
                             imageVector = CineFlowIcons.CloudDownload,
                             contentDescription = null,
-                            tint = UpdAdminCrimsonBright,
+                            tint = theme.gold,
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
                             text = "Gestion des Mises à jour & Obsolescence",
-                            color = Color.White,
+                            color = theme.textOnSurface,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -140,7 +145,7 @@ fun AdminUpdatePanel(
 
                     Text(
                         text = "Activez ou coupez l'accès des anciennes versions en 1 clic directement depuis ici, sans rien modifier sur Firestore, Supabase ou GitHub.",
-                        color = UpdAdminMuted,
+                        color = mutedOnSurface,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
@@ -173,7 +178,7 @@ fun AdminUpdatePanel(
                                 else ->
                                     "✅ Aucun blocage actif : toutes les versions peuvent accéder à l'application"
                             },
-                            color = Color.White,
+                            color = theme.textOnSurface,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(10.dp)
@@ -185,26 +190,26 @@ fun AdminUpdatePanel(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Surface(
-                            color = Color(0xFF2B192A),
+                            color = theme.surfaceMuted,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .border(1.dp, UpdAdminBorder, RoundedCornerShape(10.dp))
+                                .border(1.dp, borderCol, RoundedCornerShape(10.dp))
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
-                                Text("Version actuelle (Ce build)", color = UpdAdminSubtle, fontSize = 10.sp)
-                                Text("v$currentName ($currentCode)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text("Version actuelle (Ce build)", color = subtleOnSurface, fontSize = 10.sp)
+                                Text("v$currentName ($currentCode)", color = theme.textOnSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                         Surface(
-                            color = Color(0xFF2B192A),
+                            color = theme.surfaceMuted,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .border(1.dp, UpdAdminBorder, RoundedCornerShape(10.dp))
+                                .border(1.dp, borderCol, RoundedCornerShape(10.dp))
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
-                                Text("Cible distante", color = UpdAdminSubtle, fontSize = 10.sp)
+                                Text("Cible distante", color = subtleOnSurface, fontSize = 10.sp)
                                 Text(
                                     "v$latestName ($latestCodeStr)",
                                     color = if (initialConfig.isUpdateAvailable(currentCode)) UpdAdminAmber else UpdAdminSuccess,
@@ -218,7 +223,7 @@ fun AdminUpdatePanel(
                     if (initialConfig.updatedAt > 0L) {
                         Text(
                             text = "Dernière modification : ${formatCommunityDate(initialConfig.updatedAt)}",
-                            color = UpdAdminSubtle,
+                            color = subtleOnSurface,
                             fontSize = 11.sp
                         )
                     }
@@ -229,11 +234,11 @@ fun AdminUpdatePanel(
         // 2. Actions rapides d'obsolescence (1 clic)
         item {
             Surface(
-                color = UpdAdminSurface,
+                color = theme.surface,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, UpdAdminBorder, RoundedCornerShape(16.dp))
+                    .border(1.dp, borderCol, RoundedCornerShape(16.dp))
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -241,14 +246,14 @@ fun AdminUpdatePanel(
                 ) {
                     Text(
                         text = "1. Actions rapides d'obsolescence (Kill Switch)",
-                        color = Color.White,
+                        color = theme.textOnSurface,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
 
                     Text(
                         text = "Fonctionne immédiatement sur tous les téléphones même sans lien APK. Toute personne ouvrant ou reprenant une version bloquée sera stoppée.",
-                        color = UpdAdminMuted,
+                        color = mutedOnSurface,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
@@ -269,13 +274,16 @@ fun AdminUpdatePanel(
                                 "Anciennes versions (< v$currentName) rendues obsolètes ✓"
                             )
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = UpdAdminCrimson),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = theme.accent,
+                            contentColor = theme.textOnAccent
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = "Bloquer anciennes versions (< v$currentName)",
-                            color = Color.White,
+                            color = theme.textOnAccent,
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp
                         )
@@ -345,11 +353,11 @@ fun AdminUpdatePanel(
         // 3. Configuration avancée / nouvelle version
         item {
             Surface(
-                color = UpdAdminSurface,
+                color = theme.surface,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, UpdAdminBorder, RoundedCornerShape(16.dp))
+                    .border(1.dp, borderCol, RoundedCornerShape(16.dp))
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -357,7 +365,7 @@ fun AdminUpdatePanel(
                 ) {
                     Text(
                         text = "2. Paramètres personnalisés & lien APK (optionnel)",
-                        color = Color.White,
+                        color = theme.textOnSurface,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -373,12 +381,7 @@ fun AdminUpdatePanel(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
                             singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = UpdAdminCrimson,
-                                unfocusedBorderColor = UpdAdminBorder,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            )
+                            colors = fieldColors
                         )
                         OutlinedTextField(
                             value = latestName,
@@ -386,12 +389,7 @@ fun AdminUpdatePanel(
                             label = { Text("Nom version (ex: 1.4.8)", fontSize = 12.sp) },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = UpdAdminCrimson,
-                                unfocusedBorderColor = UpdAdminBorder,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            )
+                            colors = fieldColors
                         )
                     }
 
@@ -399,47 +397,32 @@ fun AdminUpdatePanel(
                         value = minCodeStr,
                         onValueChange = { minCodeStr = it.filter(Char::isDigit) },
                         label = { Text("Version minimale autorisée (minSupportedVersionCode)", fontSize = 12.sp) },
-                        placeholder = { Text("Ex: 15 pour bloquer v14", fontSize = 12.sp, color = UpdAdminSubtle) },
+                        placeholder = { Text("Ex: 15 pour bloquer v14", fontSize = 12.sp, color = subtleOnSurface) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = UpdAdminCrimson,
-                            unfocusedBorderColor = UpdAdminBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        )
+                        colors = fieldColors
                     )
 
                     OutlinedTextField(
                         value = apkUrl,
                         onValueChange = { apkUrl = it },
                         label = { Text("Lien direct HTTPS vers l'APK (optionnel)", fontSize = 12.sp) },
-                        placeholder = { Text("Laisser vide pour maintenance bloquante sans lien", fontSize = 11.sp, color = UpdAdminSubtle) },
+                        placeholder = { Text("Laisser vide pour maintenance bloquante sans lien", fontSize = 11.sp, color = subtleOnSurface) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = UpdAdminCrimson,
-                            unfocusedBorderColor = UpdAdminBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        )
+                        colors = fieldColors
                     )
 
                     OutlinedTextField(
                         value = changelog,
                         onValueChange = { changelog = it.take(1000) },
                         label = { Text("Message / Changelog (visible par les utilisateurs)", fontSize = 12.sp) },
-                        placeholder = { Text("• Nouvelle mise à jour en préparation", fontSize = 12.sp, color = UpdAdminSubtle) },
+                        placeholder = { Text("• Nouvelle mise à jour en préparation", fontSize = 12.sp, color = subtleOnSurface) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 84.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = UpdAdminCrimson,
-                            unfocusedBorderColor = UpdAdminBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        )
+                        colors = fieldColors
                     )
 
                     Row(
@@ -448,15 +431,15 @@ fun AdminUpdatePanel(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Forcer la mise à jour (Bloquant)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Bloque aussi toute version < Code cible même sans modifier la version minimale", color = UpdAdminSubtle, fontSize = 11.sp)
+                            Text("Forcer la mise à jour (Bloquant)", color = theme.textOnSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Bloque aussi toute version < Code cible même sans modifier la version minimale", color = subtleOnSurface, fontSize = 11.sp)
                         }
                         Switch(
                             checked = forceUpdate,
                             onCheckedChange = { forceUpdate = it },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = UpdAdminCrimson
+                                checkedThumbColor = theme.textOnAccent,
+                                checkedTrackColor = theme.accent
                             )
                         )
                     }
@@ -502,16 +485,19 @@ fun AdminUpdatePanel(
                     )
                 },
                 enabled = !isSaving,
-                colors = ButtonDefaults.buttonColors(containerColor = UpdAdminCrimson),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = theme.accent,
+                    contentColor = theme.textOnAccent
+                ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
             ) {
                 if (isSaving) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), color = theme.textOnAccent, strokeWidth = 2.dp)
                 } else {
-                    Text("Sauvegarder la configuration", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("Sauvegarder la configuration", color = theme.textOnAccent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
             }
         }

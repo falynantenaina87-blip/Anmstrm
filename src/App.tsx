@@ -63,6 +63,7 @@ import { AboutModal } from './components/AboutModal';
 import { SupportModal } from './components/SupportModal';
 import { AdminAccessModal } from './components/AdminAccessModal';
 import { AdminView } from './components/AdminView';
+import { ThemeCustomizerModal } from './components/ThemeCustomizerModal';
 import { getVisitorIdentity } from './utils/visitorIdentity';
 import {
   DEFAULT_MONETIZATION_CONFIG,
@@ -77,6 +78,15 @@ import {
   toggleFavoriteEntry
 } from './utils/favoritesStore';
 import { resolveResumeItems, ResumeWorkItem } from './utils/resumeHelper';
+import {
+  applyThemeToDocument,
+  AppThemeColors,
+  DEFAULT_THEME_COLORS,
+  findMatchingPresetId,
+  loadThemeConfig,
+  saveThemeConfig,
+  StoredThemeConfig
+} from './utils/themeStore';
 import {
   deleteVisitorNotification,
   fetchMonetizationConfig,
@@ -111,10 +121,33 @@ export default function App() {
   const [animeFilter, setAnimeFilter] = useState<AnimeFilterSection>('discover');
   const [searchQuery, setSearchQuery] = useState('');
   const [showAboutModal, setShowAboutModal] = useState(false);
+  const [showThemeModal, setShowThemeModal] = useState(false);
+  const [themeConfig, setThemeConfig] = useState<StoredThemeConfig>(() => loadThemeConfig());
   const [monetizationConfig, setMonetizationConfig] = useState<MonetizationConfig>(
     DEFAULT_MONETIZATION_CONFIG
   );
   const [showSupportModal, setShowSupportModal] = useState(false);
+
+  useEffect(() => {
+    applyThemeToDocument(themeConfig.colors);
+  }, [themeConfig]);
+
+  const handleUpdateThemeColors = useCallback((nextColors: AppThemeColors) => {
+    const saved = saveThemeConfig({
+      presetId: findMatchingPresetId(nextColors),
+      colors: nextColors
+    });
+    setThemeConfig(saved);
+  }, []);
+
+  const handleResetThemeColors = useCallback(() => {
+    const saved = saveThemeConfig({
+      presetId: 'default-plum',
+      colors: DEFAULT_THEME_COLORS
+    });
+    setThemeConfig(saved);
+    showToast('Couleurs par défaut rétablies.');
+  }, []);
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => {
     try {
@@ -1406,7 +1439,7 @@ export default function App() {
       : activeDownloadItem;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#585776] text-white font-sans antialiased selection:bg-[#5F222A] selection:text-white">
+    <div className="min-h-screen flex flex-col bg-[var(--as-bg)] text-[var(--as-text)] font-sans antialiased selection:bg-[var(--as-accent)] selection:text-[var(--as-accent-text)] transition-colors duration-200">
       {showIntro && <IntroSplash onFinish={() => setShowIntro(false)} />}
 
       <Navbar
@@ -1418,6 +1451,7 @@ export default function App() {
         }}
         showDonateButton={hasDonateInfo(monetizationConfig)}
         onOpenDonate={() => setShowSupportModal(true)}
+        onOpenThemeCustomizer={() => setShowThemeModal(true)}
         onOpenInfo={() => setShowAboutModal(true)}
         onRefresh={() => {
           void loadCatalogInitial(true);
@@ -1520,9 +1554,21 @@ export default function App() {
       <AboutModal
         isOpen={showAboutModal}
         onClose={() => setShowAboutModal(false)}
+        onOpenThemeCustomizer={() => {
+          setShowAboutModal(false);
+          setShowThemeModal(true);
+        }}
         visitorLabel={visitorIdentity.visitorLabel}
         versionButtonRef={aboutVersionButtonRef}
         onVersionClick={handleVersionClick}
+      />
+
+      <ThemeCustomizerModal
+        isOpen={showThemeModal}
+        themeConfig={themeConfig}
+        onUpdateColors={handleUpdateThemeColors}
+        onReset={handleResetThemeColors}
+        onClose={() => setShowThemeModal(false)}
       />
 
       <SupportModal
@@ -1612,12 +1658,12 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-24 right-4 sm:right-6 z-50 bg-[#3A2338] border border-white/15 shadow-2xl rounded-2xl p-4 flex items-center gap-3 max-w-sm"
+          className="fixed bottom-24 right-4 sm:right-6 z-50 bg-[var(--as-surface)] text-[var(--as-surface-text)] border border-white/15 shadow-2xl rounded-2xl p-4 flex items-center gap-3 max-w-sm"
         >
           <div className="w-8 h-8 rounded-full bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
             <CheckCircle2 className="w-5 h-5" />
           </div>
-          <p className="text-sm font-semibold text-white">{toastMessage}</p>
+          <p className="text-sm font-semibold text-[var(--as-surface-text)]">{toastMessage}</p>
         </div>
       )}
     </div>

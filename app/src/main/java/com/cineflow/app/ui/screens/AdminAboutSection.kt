@@ -17,13 +17,8 @@ import androidx.compose.ui.unit.sp
 import com.cineflow.app.data.repository.AboutContactConfig
 import com.cineflow.app.data.repository.AboutContactRepository
 import com.cineflow.app.ui.icons.CineFlowIcons
+import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 import kotlinx.coroutines.launch
-
-private val AdmAboutSurface = Color(0xFF3A2338)
-private val AdmAboutBorder = Color(0x26FFFFFF)
-private val AdmAboutCrimson = Color(0xFF5F222A)
-private val AdmAboutCrimsonBright = Color(0xFFEAB84B)
-private val AdmAboutMuted = Color(0xFFDCD9EA)
 
 @Composable
 fun AdminAboutPanel(
@@ -43,6 +38,18 @@ fun AdminAboutPanel(
     var availabilityNote by remember(initialConfig) { mutableStateOf(initialConfig.availabilityNote) }
     var isSaving by remember { mutableStateOf(false) }
 
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = theme.accent,
+        unfocusedBorderColor = borderCol,
+        focusedTextColor = theme.textOnSurface,
+        unfocusedTextColor = theme.textOnSurface,
+        focusedLabelColor = theme.gold,
+        unfocusedLabelColor = mutedOnSurface
+    )
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -50,11 +57,11 @@ fun AdminAboutPanel(
     ) {
         item {
             Surface(
-                color = AdmAboutSurface,
+                color = theme.surface,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, AdmAboutBorder, RoundedCornerShape(16.dp))
+                    .border(1.dp, borderCol, RoundedCornerShape(16.dp))
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -67,19 +74,19 @@ fun AdminAboutPanel(
                         Icon(
                             imageVector = CineFlowIcons.Info,
                             contentDescription = null,
-                            tint = AdmAboutCrimsonBright,
+                            tint = theme.gold,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = "À propos & Nous contacter",
-                            color = Color.White,
+                            color = theme.textOnSurface,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Text(
                         text = "Modifiez les informations affichées dans le bouton (i) sur l'écran d'accueil : présentation de l'application, note du créateur, e-mail et lien de contact HTTPS.",
-                        color = AdmAboutMuted,
+                        color = mutedOnSurface,
                         fontSize = 12.sp
                     )
 
@@ -88,6 +95,7 @@ fun AdminAboutPanel(
                         onValueChange = { appTitle = it.take(80) },
                         label = { Text("Nom affiché de l'application") },
                         singleLine = true,
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -97,6 +105,7 @@ fun AdminAboutPanel(
                         label = { Text("Présentation « À propos »") },
                         minLines = 3,
                         maxLines = 6,
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -106,10 +115,11 @@ fun AdminAboutPanel(
                         label = { Text("Note ou devise (optionnel)") },
                         minLines = 2,
                         maxLines = 4,
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    HorizontalDivider(color = AdmAboutBorder, thickness = 1.dp)
+                    HorizontalDivider(color = borderCol, thickness = 1.dp)
 
                     OutlinedTextField(
                         value = contactEmail,
@@ -117,6 +127,7 @@ fun AdminAboutPanel(
                         label = { Text("Adresse e-mail de contact (optionnel)") },
                         placeholder = { Text("contact@exemple.com") },
                         singleLine = true,
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -126,6 +137,7 @@ fun AdminAboutPanel(
                         label = { Text("Texte du bouton lien externe") },
                         placeholder = { Text("Rejoindre Discord / Telegram / Support") },
                         singleLine = true,
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -135,6 +147,7 @@ fun AdminAboutPanel(
                         label = { Text("Lien de contact HTTPS (Discord, Telegram, Site…)") },
                         placeholder = { Text("https://...") },
                         singleLine = true,
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -144,6 +157,7 @@ fun AdminAboutPanel(
                         label = { Text("Note de disponibilité (optionnel)") },
                         placeholder = { Text("Réponse sous 24 à 48h") },
                         singleLine = true,
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -175,7 +189,10 @@ fun AdminAboutPanel(
                                 isSaving = false
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = AdmAboutCrimson),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = theme.accent,
+                            contentColor = theme.textOnAccent
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -183,7 +200,7 @@ fun AdminAboutPanel(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
-                                color = Color.White
+                                color = theme.textOnAccent
                             )
                             Spacer(Modifier.width(8.dp))
                         }

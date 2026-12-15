@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cineflow.app.ui.icons.CineFlowIcons
+import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.sin
@@ -333,7 +334,7 @@ private fun SingleBubbleParticle(
                 modifier = Modifier
                     .size(35.dp)
                     .clip(CircleShape)
-                    .background(Color(0xEE3A2338))
+                    .background(LocalAnimstreamTheme.current.surface.copy(alpha = 0.93f))
                     .border(1.2.dp, particle.tint.copy(alpha = 0.72f), CircleShape)
                     .padding(6.dp),
                 contentAlignment = Alignment.Center

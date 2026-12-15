@@ -69,9 +69,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -123,6 +127,7 @@ import com.cineflow.app.ui.components.DownloadReactionBurstOverlay
 import com.cineflow.app.ui.components.NeonTagBadge
 import com.cineflow.app.ui.components.NotificationsDialog
 import com.cineflow.app.ui.components.SupportCreatorDialog
+import com.cineflow.app.ui.components.ThemeCustomizerDialog
 import com.cineflow.app.ui.components.rememberDownloadBurstState
 import com.cineflow.app.ui.components.rememberHapticTrigger
 import com.cineflow.app.ui.components.resolveAnimeAura
@@ -133,6 +138,8 @@ import com.cineflow.app.ui.screens.DownloadsScreen
 import com.cineflow.app.ui.screens.SeriesDetailScreen
 import com.cineflow.app.ui.screens.ServerSelectionScreen
 import com.cineflow.app.ui.screens.SocialScreen
+import com.cineflow.app.ui.theme.AppThemeManager
+import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 import com.cineflow.app.worker.CineFlowDownloadService
 import com.cineflow.app.worker.DownloadQueueManager
 import kotlinx.coroutines.Dispatchers
@@ -143,17 +150,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-private val ObsidianBg = Color(0xFF585776)
-private val ObsidianSurface = Color(0xFF3A2338)
-private val ObsidianSurfaceMuted = Color(0xFF2B192A)
-private val PillInactivePlum = Color(0xFF3D243A)
-private val ObsidianBorder = Color(0x26FFFFFF)
-private val CrimsonAccent = Color(0xFF5F222A)
-private val CrimsonBright = Color(0xFFEAB84B)
-private val GoldAccent = Color(0xFFEAB84B)
 private val HeartRed = Color(0xFFDC2626)
-private val TextMuted = Color(0xFFDCD9EA)
-private val TextSubtle = Color(0xFFB4B0C8)
 private const val REPORT_CHANNEL_ID = "animstream_reports"
 
 private fun ensureReportNotificationChannel(context: Context) {
@@ -387,6 +384,8 @@ private fun AnimstreamApp() {
     var showAppUpdateDialog by remember { mutableStateOf(false) }
     var aboutContactConfig by remember { mutableStateOf(AboutContactConfig()) }
     var showAboutDialog by remember { mutableStateOf(false) }
+    var activeTheme by remember { mutableStateOf(AppThemeManager.loadPalette(context)) }
+    var showThemeCustomizer by remember { mutableStateOf(false) }
 
     var currentPlayingWork by remember { mutableStateOf<GroupedWork?>(null) }
     var currentPlayingEpisode by remember { mutableStateOf<GroupedEpisode?>(null) }
@@ -1153,21 +1152,51 @@ private fun AnimstreamApp() {
         }
     }
 
-    val darkColors = darkColorScheme(
-        primary = CrimsonAccent,
-        background = ObsidianBg,
-        surface = ObsidianSurface,
-        onPrimary = Color.White,
-        onBackground = Color.White,
-        onSurface = Color.White
-    )
+    val view = LocalView.current
+    val isDarkBg = activeTheme.bg.luminance() <= 0.42f
+    val isDarkSurface = activeTheme.surface.luminance() <= 0.42f
+    SideEffect {
+        val window = (view.context as? Activity)?.window
+        if (window != null) {
+            @Suppress("DEPRECATION")
+            window.statusBarColor = activeTheme.surface.toArgb()
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = activeTheme.bg.toArgb()
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !isDarkSurface
+                isAppearanceLightNavigationBars = !isDarkBg
+            }
+        }
+    }
 
-    MaterialTheme(colorScheme = darkColors) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(ObsidianBg)
-        ) {
+    val colorScheme = if (isDarkBg) {
+        darkColorScheme(
+            primary = activeTheme.accent,
+            background = activeTheme.bg,
+            surface = activeTheme.surface,
+            onPrimary = activeTheme.textOnAccent,
+            onBackground = activeTheme.textOnBg,
+            onSurface = activeTheme.textOnSurface
+        )
+    } else {
+        lightColorScheme(
+            primary = activeTheme.accent,
+            background = activeTheme.bg,
+            surface = activeTheme.surface,
+            onPrimary = activeTheme.textOnAccent,
+            onBackground = activeTheme.textOnBg,
+            onSurface = activeTheme.textOnSurface
+        )
+    }
+
+    CompositionLocalProvider(LocalAnimstreamTheme provides activeTheme) {
+        val theme = LocalAnimstreamTheme.current
+        MaterialTheme(colorScheme = colorScheme) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(theme.bg)
+            ) {
             val activeWork = selectedWork
             val activeEpisode = selectedEpisode
 
@@ -1302,7 +1331,7 @@ private fun AnimstreamApp() {
                         else socialPosts.count { it.createdAt > lastSeenSocialAt }
                     }
                     Scaffold(
-                        containerColor = ObsidianBg,
+                        containerColor = theme.bg,
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         bottomBar = {
                             Column(
@@ -1312,8 +1341,8 @@ private fun AnimstreamApp() {
                                         Brush.verticalGradient(
                                             colors = listOf(
                                                 Color.Transparent,
-                                                Color(0xD8585776),
-                                                Color(0xFF585776)
+                                                theme.bg.copy(alpha = 0.85f),
+                                                theme.bg
                                             )
                                         )
                                     )
@@ -1322,9 +1351,9 @@ private fun AnimstreamApp() {
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Surface(
-                                    color = Color(0xF53A2338),
+                                    color = theme.surface.copy(alpha = 0.96f),
                                     shape = CircleShape,
-                                    border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                                    border = BorderStroke(1.dp, theme.textOnSurface.copy(alpha = 0.14f)),
                                     shadowElevation = 14.dp,
                                     modifier = Modifier.wrapContentWidth()
                                 ) {
@@ -1372,7 +1401,7 @@ private fun AnimstreamApp() {
 
                                 Text(
                                     text = "v${BuildConfig.VERSION_NAME}",
-                                    color = Color(0x99FFFFFF),
+                                    color = theme.textOnBg.copy(alpha = 0.65f),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier
@@ -1490,6 +1519,7 @@ private fun AnimstreamApp() {
                                         onToggleFavorite = { toggleFavorite(it) },
                                         unreadNotificationsCount = visitorNotifications.count { !it.read },
                                         onOpenNotifications = { showNotificationsDialog = true },
+                                        onOpenThemeCustomizer = { showThemeCustomizer = true },
                                         onOpenAbout = { showAboutDialog = true },
                                         showDonateButton = monetizationConfig.hasDonateInfo,
                                         onOpenDonate = { showSupportDialog = true }
@@ -1509,21 +1539,21 @@ private fun AnimstreamApp() {
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
-                        color = ObsidianSurface,
+                        color = theme.surface,
                         shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(24.dp)
-                            .border(1.dp, ObsidianBorder, RoundedCornerShape(18.dp))
+                            .border(1.dp, theme.textOnSurface.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
                     ) {
                         Column(
                             modifier = Modifier.padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            CircularProgressIndicator(color = CrimsonAccent)
+                            CircularProgressIndicator(color = theme.accent)
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
                                 text = "Préparation de la lecture…",
-                                color = Color.White,
+                                color = theme.textOnSurface,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp
                             )
@@ -1549,7 +1579,10 @@ private fun AnimstreamApp() {
                                                     useWebPlayer = true
                                                 )
                                             },
-                                            colors = ButtonDefaults.buttonColors(containerColor = CrimsonAccent)
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = theme.accent,
+                                                contentColor = theme.textOnAccent
+                                            )
                                         ) {
                                             Text("Lecteur Web", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         }
@@ -1562,7 +1595,7 @@ private fun AnimstreamApp() {
                                         pendingWebContext = null
                                     }
                                 ) {
-                                    Text("Annuler", color = Color.White, fontSize = 12.sp)
+                                    Text("Annuler", color = theme.textOnSurface, fontSize = 12.sp)
                                 }
                             }
                         }
@@ -1650,7 +1683,19 @@ private fun AnimstreamApp() {
                         showAboutDialog = false
                         showSupportDialog = true
                     },
+                    onOpenThemeCustomizer = {
+                        showAboutDialog = false
+                        showThemeCustomizer = true
+                    },
                     onDismiss = { showAboutDialog = false }
+                )
+            }
+
+            if (showThemeCustomizer) {
+                ThemeCustomizerDialog(
+                    currentPalette = activeTheme,
+                    onPaletteChanged = { activeTheme = it },
+                    onDismiss = { showThemeCustomizer = false }
                 )
             }
 
@@ -1663,6 +1708,7 @@ private fun AnimstreamApp() {
                 AnimstreamIntroOverlay(onFinished = { showIntro = false })
             }
         }
+    }
     }
 }
 
@@ -1728,6 +1774,7 @@ private fun PopcornBucketIcon(size: Dp, modifier: Modifier = Modifier) {
 
 @Composable
 private fun AnimstreamIntroOverlay(onFinished: () -> Unit) {
+    val theme = LocalAnimstreamTheme.current
     val scale = remember { Animatable(0.92f) }
     val alpha = remember { Animatable(0f) }
     val progress = remember { Animatable(0f) }
@@ -1757,7 +1804,7 @@ private fun AnimstreamIntroOverlay(onFinished: () -> Unit) {
             .fillMaxSize()
             .background(
                 Brush.radialGradient(
-                    colors = listOf(Color(0xFF492946), ObsidianSurface),
+                    colors = listOf(theme.pillHover, theme.surface),
                     radius = 900f
                 )
             )
@@ -1780,7 +1827,7 @@ private fun AnimstreamIntroOverlay(onFinished: () -> Unit) {
             Spacer(modifier = Modifier.height(16.dp))
             Text(
                 text = "ANIMESTREAM",
-                color = GoldAccent,
+                color = theme.gold,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Black,
                 fontStyle = FontStyle.Italic,
@@ -1789,7 +1836,7 @@ private fun AnimstreamIntroOverlay(onFinished: () -> Unit) {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "Streaming & hors-ligne animés",
-                color = Color(0xCCFFFFFF),
+                color = theme.textOnSurface.copy(alpha = 0.8f),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium
             )
@@ -1799,14 +1846,14 @@ private fun AnimstreamIntroOverlay(onFinished: () -> Unit) {
                     .width(148.dp)
                     .height(4.dp)
                     .clip(CircleShape)
-                    .background(Color(0x26FFFFFF))
+                    .background(theme.textOnSurface.copy(alpha = 0.16f))
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(progress.value)
                         .fillMaxHeight()
                         .background(
-                            Brush.horizontalGradient(listOf(HeartRed, GoldAccent, Color(0xFFFEF08A)))
+                            Brush.horizontalGradient(listOf(HeartRed, theme.gold, Color(0xFFFEF08A)))
                         )
                 )
             }
@@ -1814,7 +1861,7 @@ private fun AnimstreamIntroOverlay(onFinished: () -> Unit) {
 
         Text(
             text = "Toucher pour passer",
-            color = Color(0x99FFFFFF),
+            color = theme.textOnSurface.copy(alpha = 0.6f),
             fontSize = 11.sp,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -1859,10 +1906,14 @@ private fun CatalogHomeContent(
     onToggleFavorite: (GroupedWork) -> Unit = {},
     unreadNotificationsCount: Int = 0,
     onOpenNotifications: () -> Unit = {},
+    onOpenThemeCustomizer: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
     showDonateButton: Boolean = false,
     onOpenDonate: () -> Unit = {}
 ) {
+    val theme = LocalAnimstreamTheme.current
+    val textMuted = theme.textOnBg.copy(alpha = 0.80f)
+    val borderColor = theme.textOnSurface.copy(alpha = 0.16f)
     val isSearchActive = searchQuery.isNotBlank()
     val worksById = remember(allWorks) { allWorks.associateBy { it.id } }
     val availableGenres = remember(allWorks) {
@@ -1933,11 +1984,10 @@ private fun CatalogHomeContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBg)
+            .background(theme.bg)
     ) {
-        // Barre d'en-tête prune (#3A2338) pleine largeur avec cornet pop-corn + ANIMESTREAM + 4 icônes
         Surface(
-            color = ObsidianSurface,
+            color = theme.surface,
             shadowElevation = 6.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -1945,7 +1995,7 @@ private fun CatalogHomeContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1953,6 +2003,7 @@ private fun CatalogHomeContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
                             onSearchChange("")
@@ -1960,25 +2011,27 @@ private fun CatalogHomeContent(
                         }
                         .padding(end = 6.dp)
                 ) {
-                    PopcornBucketIcon(size = 38.dp)
+                    PopcornBucketIcon(size = 36.dp)
                     Text(
                         text = "ANIMESTREAM",
-                        color = GoldAccent,
-                        fontSize = 19.sp,
+                        color = theme.gold,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.Black,
                         fontStyle = FontStyle.Italic,
-                        letterSpacing = 1.sp,
-                        maxLines = 1
+                        letterSpacing = 0.8.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     IconButton(
                         onClick = onOpenNotifications,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(35.dp)
                     ) {
                         BadgedBox(
                             badge = {
@@ -1992,46 +2045,58 @@ private fun CatalogHomeContent(
                             Icon(
                                 imageVector = CineFlowIcons.Notifications,
                                 contentDescription = "Notifications",
-                                tint = GoldAccent,
-                                modifier = Modifier.size(21.dp)
+                                tint = theme.gold,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
 
                     IconButton(
+                        onClick = onOpenThemeCustomizer,
+                        modifier = Modifier.size(35.dp)
+                    ) {
+                        Icon(
+                            imageVector = CineFlowIcons.Palette,
+                            contentDescription = "Personnaliser les couleurs",
+                            tint = theme.gold,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    IconButton(
                         onClick = onOpenAbout,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(35.dp)
                     ) {
                         Icon(
                             imageVector = CineFlowIcons.Info,
                             contentDescription = "À propos et contact",
-                            tint = GoldAccent,
-                            modifier = Modifier.size(21.dp)
+                            tint = theme.gold,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
                     IconButton(
                         onClick = onRetry,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(35.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = "Actualiser",
-                            tint = GoldAccent,
-                            modifier = Modifier.size(21.dp)
+                            tint = theme.gold,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
                     if (showDonateButton) {
                         IconButton(
                             onClick = onOpenDonate,
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(35.dp)
                         ) {
                             Icon(
                                 imageVector = CineFlowIcons.Favorite,
                                 contentDescription = "Soutenir Animstream",
                                 tint = HeartRed,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                     }
@@ -2046,12 +2111,11 @@ private fun CatalogHomeContent(
         ) {
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Barre de recherche en pilule alignée à droite fidèle à la maquette
             Box(modifier = Modifier.fillMaxWidth()) {
                 Surface(
                     shape = CircleShape,
-                    color = Color(0x8C6C6B8A),
-                    border = BorderStroke(2.dp, Color(0xFF362034)),
+                    color = theme.searchBg,
+                    border = BorderStroke(2.dp, theme.searchBorder),
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxWidth(0.68f)
@@ -2067,7 +2131,7 @@ private fun CatalogHomeContent(
                         Icon(
                             imageVector = Icons.Default.Search,
                             contentDescription = "Rechercher",
-                            tint = Color(0xFF1E1420),
+                            tint = theme.textOnBg.copy(alpha = 0.72f),
                             modifier = Modifier.size(22.dp)
                         )
                         Box(
@@ -2077,7 +2141,7 @@ private fun CatalogHomeContent(
                             if (searchQuery.isEmpty()) {
                                 Text(
                                     text = "Rechercher…",
-                                    color = Color(0xB3EAE7F5),
+                                    color = theme.textOnBg.copy(alpha = 0.72f),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1
@@ -2088,11 +2152,11 @@ private fun CatalogHomeContent(
                                 onValueChange = onSearchChange,
                                 singleLine = true,
                                 textStyle = TextStyle(
-                                    color = Color.White,
+                                    color = theme.textOnBg,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold
                                 ),
-                                cursorBrush = SolidColor(GoldAccent),
+                                cursorBrush = SolidColor(theme.gold),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -2101,14 +2165,14 @@ private fun CatalogHomeContent(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
                                     strokeWidth = 2.dp,
-                                    color = GoldAccent
+                                    color = theme.gold
                                 )
                             }
                             searchQuery.isNotBlank() -> {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Effacer",
-                                    tint = Color.White,
+                                    tint = theme.textOnBg,
                                     modifier = Modifier
                                         .size(18.dp)
                                         .clip(CircleShape)
@@ -2134,9 +2198,9 @@ private fun CatalogHomeContent(
                         val selected = sectionTab == key
                         Surface(
                             onClick = { onSectionSelect(key) },
-                            color = if (selected) CrimsonAccent else PillInactivePlum,
+                            color = if (selected) theme.accent else theme.pillInactive,
                             shape = CircleShape,
-                            border = if (selected) BorderStroke(1.dp, Color(0x38FFFFFF)) else null,
+                            border = if (selected) BorderStroke(1.dp, theme.textOnAccent.copy(alpha = 0.22f)) else null,
                             modifier = Modifier.heightIn(min = 40.dp)
                         ) {
                             Box(
@@ -2145,7 +2209,7 @@ private fun CatalogHomeContent(
                             ) {
                                 Text(
                                     text = label,
-                                    color = if (selected) Color.White else Color(0xFFEAE7F5),
+                                    color = if (selected) theme.textOnAccent else theme.textOnSurface.copy(alpha = 0.90f),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1
@@ -2170,30 +2234,31 @@ private fun CatalogHomeContent(
                     }
                     Text(
                         text = countLabel,
-                        color = TextMuted,
+                        color = textMuted,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Surface(
                         onClick = onToggleListView,
-                        color = if (isListView) CrimsonAccent else PillInactivePlum,
+                        color = if (isListView) theme.accent else theme.pillInactive,
                         shape = CircleShape,
-                        border = BorderStroke(1.dp, ObsidianBorder)
+                        border = BorderStroke(1.dp, borderColor)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
+                            val chipTint = if (isListView) theme.textOnAccent else theme.textOnSurface
                             Icon(
                                 imageVector = if (isListView) CineFlowIcons.ViewList else CineFlowIcons.GridView,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = chipTint,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = if (isListView) "Liste" else "Grille",
-                                color = Color.White,
+                                color = chipTint,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -2208,12 +2273,12 @@ private fun CatalogHomeContent(
                 isLoading -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(color = GoldAccent)
+                            CircularProgressIndicator(color = theme.gold)
                             if (!syncStatusMessage.isNullOrBlank()) {
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
                                     text = syncStatusMessage,
-                                    color = TextMuted,
+                                    color = textMuted,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -2237,9 +2302,12 @@ private fun CatalogHomeContent(
                             Spacer(modifier = Modifier.height(12.dp))
                             Button(
                                 onClick = onRetry,
-                                colors = ButtonDefaults.buttonColors(containerColor = CrimsonAccent)
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = theme.accent,
+                                    contentColor = theme.textOnAccent
+                                )
                             ) {
-                                Text("Réessayer", fontWeight = FontWeight.Bold, color = Color.White)
+                                Text("Réessayer", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -2251,7 +2319,7 @@ private fun CatalogHomeContent(
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
                                 text = if (isSearchingRemote) "Recherche dans le catalogue…" else "Aucun animé trouvé.",
-                                color = TextMuted,
+                                color = textMuted,
                                 fontSize = 14.sp
                             )
                         }
@@ -2340,18 +2408,18 @@ private fun CatalogHomeContent(
                                 Icon(
                                     imageVector = CineFlowIcons.FavoriteBorder,
                                     contentDescription = null,
-                                    tint = GoldAccent,
+                                    tint = theme.gold,
                                     modifier = Modifier.size(40.dp)
                                 )
                                 Text(
                                     text = "Aucun favori pour l’instant",
-                                    color = Color.White,
+                                    color = theme.textOnBg,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
                                     text = "Appuyez sur le cœur sur une affiche pour retrouver vos animés ici.",
-                                    color = TextMuted,
+                                    color = textMuted,
                                     fontSize = 12.sp,
                                     textAlign = TextAlign.Center
                                 )
@@ -2399,11 +2467,11 @@ private fun CatalogHomeContent(
                     if (list.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             if (isLoadingSpotlight) {
-                                CircularProgressIndicator(color = GoldAccent)
+                                CircularProgressIndicator(color = theme.gold)
                             } else {
                                 Text(
                                     text = "Sélection indisponible pour le moment.",
-                                    color = TextMuted,
+                                    color = textMuted,
                                     fontSize = 14.sp
                                 )
                             }
@@ -2453,17 +2521,17 @@ private fun CatalogHomeContent(
                             val active = selectedSort == key
                             Surface(
                                 onClick = { onSortSelect(key) },
-                                color = if (active) CrimsonAccent else PillInactivePlum,
+                                color = if (active) theme.accent else theme.pillInactive,
                                 shape = CircleShape,
                                 modifier = Modifier.border(
                                     1.dp,
-                                    if (active) Color(0x55FFFFFF) else ObsidianBorder,
+                                    if (active) theme.textOnAccent.copy(alpha = 0.34f) else borderColor,
                                     CircleShape
                                 )
                             ) {
                                 Text(
                                     text = label,
-                                    color = if (active) Color.White else TextMuted,
+                                    color = if (active) theme.textOnAccent else theme.textOnSurface.copy(alpha = 0.84f),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -2475,17 +2543,17 @@ private fun CatalogHomeContent(
                             if (key != "all" || selectedPeriod != "all") {
                                 Surface(
                                     onClick = { onPeriodSelect(if (active) "all" else key) },
-                                    color = if (active) Color(0x44EAB84B) else PillInactivePlum,
+                                    color = if (active) theme.gold.copy(alpha = 0.25f) else theme.pillInactive,
                                     shape = CircleShape,
                                     modifier = Modifier.border(
                                         1.dp,
-                                        if (active) GoldAccent else ObsidianBorder,
+                                        if (active) theme.gold else borderColor,
                                         CircleShape
                                     )
                                 ) {
                                     Text(
                                         text = label,
-                                        color = if (active) Color.White else TextMuted,
+                                        color = if (active) theme.textOnBg else theme.textOnSurface.copy(alpha = 0.84f),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -2498,17 +2566,17 @@ private fun CatalogHomeContent(
                                 val active = selectedLangFilter == key
                                 Surface(
                                     onClick = { onLangFilterSelect(if (active) "all" else key) },
-                                    color = if (active) CrimsonAccent else PillInactivePlum,
+                                    color = if (active) theme.accent else theme.pillInactive,
                                     shape = CircleShape,
                                     modifier = Modifier.border(
                                         1.dp,
-                                        if (active) GoldAccent else ObsidianBorder,
+                                        if (active) theme.gold else borderColor,
                                         CircleShape
                                     )
                                 ) {
                                     Text(
                                         text = label,
-                                        color = if (active) Color.White else TextMuted,
+                                        color = if (active) theme.textOnAccent else theme.textOnSurface.copy(alpha = 0.84f),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -2521,17 +2589,17 @@ private fun CatalogHomeContent(
                                 val active = selectedGenre == genre
                                 Surface(
                                     onClick = { onGenreSelect(if (active) "Tous" else genre) },
-                                    color = if (active) CrimsonAccent else PillInactivePlum,
+                                    color = if (active) theme.accent else theme.pillInactive,
                                     shape = CircleShape,
                                     modifier = Modifier.border(
                                         1.dp,
-                                        if (active) GoldAccent else ObsidianBorder,
+                                        if (active) theme.gold else borderColor,
                                         CircleShape
                                     )
                                 ) {
                                     Text(
                                         text = genre,
-                                        color = if (active) Color.White else TextMuted,
+                                        color = if (active) theme.textOnAccent else theme.textOnSurface.copy(alpha = 0.84f),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -2549,17 +2617,17 @@ private fun CatalogHomeContent(
                             val active = selectedLetter == letter
                             Surface(
                                 onClick = { onLetterSelect(letter) },
-                                color = if (active) CrimsonAccent else PillInactivePlum,
+                                color = if (active) theme.accent else theme.pillInactive,
                                 shape = CircleShape,
                                 modifier = Modifier.border(
                                     1.dp,
-                                    if (active) Color(0x55FFFFFF) else ObsidianBorder,
+                                    if (active) theme.textOnAccent.copy(alpha = 0.34f) else borderColor,
                                     CircleShape
                                 )
                             ) {
                                 Text(
                                     text = letter,
-                                    color = if (active) Color.White else TextMuted,
+                                    color = if (active) theme.textOnAccent else theme.textOnSurface.copy(alpha = 0.84f),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
@@ -2572,7 +2640,7 @@ private fun CatalogHomeContent(
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
                                 text = "Aucun animé ne correspond à ces filtres.",
-                                color = TextMuted,
+                                color = textMuted,
                                 fontSize = 14.sp
                             )
                         }
@@ -2624,11 +2692,12 @@ private fun FloatingDockItem(
     badgeCount: Int,
     onClick: () -> Unit
 ) {
+    val theme = LocalAnimstreamTheme.current
     val interactionSource = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
-        color = if (selected) CrimsonAccent else Color.Transparent,
+        color = if (selected) theme.accent else Color.Transparent,
         shape = CircleShape,
         modifier = Modifier
             .tactilePressScale(interactionSource, pressedScale = 0.95f)
@@ -2641,7 +2710,7 @@ private fun FloatingDockItem(
         ) {
             Text(
                 text = label,
-                color = if (selected) Color.White else Color(0xFFEAE7F5),
+                color = if (selected) theme.textOnAccent else theme.textOnSurface.copy(alpha = 0.88f),
                 fontSize = 14.sp,
                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
                 maxLines = 1,
@@ -2651,12 +2720,12 @@ private fun FloatingDockItem(
             if (badgeCount > 0) {
                 Spacer(modifier = Modifier.width(6.dp))
                 Surface(
-                    color = if (selected) GoldAccent else HeartRed,
+                    color = if (selected) theme.gold else HeartRed,
                     shape = CircleShape
                 ) {
                     Text(
                         text = "$badgeCount",
-                        color = if (selected) Color(0xFF2B192A) else Color.White,
+                        color = if (selected) theme.textOnGold else Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
@@ -2682,6 +2751,7 @@ private fun DiscoverOverviewContent(
     onToggleFavorite: (GroupedWork) -> Unit,
     onWorkClick: (GroupedWork) -> Unit
 ) {
+    val theme = LocalAnimstreamTheme.current
     val featured = spotlight.popular.firstOrNull() ?: spotlight.newest.firstOrNull()
 
     LazyColumn(
@@ -2710,12 +2780,12 @@ private fun DiscoverOverviewContent(
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = theme.textOnBg,
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
                         text = "Reprendre la lecture",
-                        color = Color.White,
+                        color = theme.textOnBg,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
@@ -2762,9 +2832,9 @@ private fun DiscoverOverviewContent(
                     }
                 } else {
                     Surface(
-                        color = ObsidianSurface,
+                        color = theme.surface,
                         shape = RoundedCornerShape(24.dp),
-                        border = BorderStroke(1.dp, ObsidianBorder),
+                        border = BorderStroke(1.dp, theme.textOnSurface.copy(alpha = 0.16f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -2777,25 +2847,25 @@ private fun DiscoverOverviewContent(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Aucune lecture en cours",
-                                    color = Color.White,
+                                    color = theme.textOnSurface,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
                                     text = "Lancez un épisode pour reprendre ici à la seconde près.",
-                                    color = TextMuted,
+                                    color = theme.textOnSurface.copy(alpha = 0.78f),
                                     fontSize = 11.sp
                                 )
                             }
                             if (featured != null) {
                                 Surface(
                                     onClick = { onWorkClick(featured) },
-                                    color = CrimsonAccent,
+                                    color = theme.accent,
                                     shape = CircleShape
                                 ) {
                                     Text(
                                         text = "Commencer",
-                                        color = Color.White,
+                                        color = theme.textOnAccent,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
@@ -2814,7 +2884,7 @@ private fun DiscoverOverviewContent(
                 SectionHeaderRow(
                     title = "Populaire",
                     icon = CineFlowIcons.Flame,
-                    iconTint = Color.White,
+                    iconTint = theme.textOnBg,
                     onSeeAll = onOpenPopular
                 )
                 when {
@@ -2849,7 +2919,7 @@ private fun DiscoverOverviewContent(
                                 .height(160.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator(color = GoldAccent, modifier = Modifier.size(24.dp))
+                            CircularProgressIndicator(color = theme.gold, modifier = Modifier.size(24.dp))
                         }
                     }
                 }
@@ -2863,7 +2933,7 @@ private fun DiscoverOverviewContent(
                     SectionHeaderRow(
                         title = "Nouveautés",
                         icon = CineFlowIcons.Sparkles,
-                        iconTint = GoldAccent,
+                        iconTint = theme.gold,
                         onSeeAll = onOpenNewest
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2890,9 +2960,9 @@ private fun DiscoverOverviewContent(
                 Surface(
                     onClick = onOpenCatalog,
                     interactionSource = catInteraction,
-                    color = ObsidianSurface,
+                    color = theme.surface,
                     shape = RoundedCornerShape(24.dp),
-                    border = BorderStroke(1.dp, ObsidianBorder),
+                    border = BorderStroke(1.dp, theme.textOnSurface.copy(alpha = 0.16f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .tactilePressScale(catInteraction)
@@ -2905,24 +2975,24 @@ private fun DiscoverOverviewContent(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Catalogue complet A–Z",
-                                color = Color.White,
+                                color = theme.textOnSurface,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Black
                             )
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
                                 text = "$totalCatalogCount animés classés de A à Z",
-                                color = TextMuted,
+                                color = theme.textOnSurface.copy(alpha = 0.78f),
                                 fontSize = 12.sp
                             )
                         }
                         Surface(
-                            color = CrimsonAccent,
+                            color = theme.accent,
                             shape = CircleShape
                         ) {
                             Text(
                                 text = "Parcourir",
-                                color = Color.White,
+                                color = theme.textOnAccent,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
@@ -2942,6 +3012,7 @@ private fun SectionHeaderRow(
     iconTint: Color,
     onSeeAll: () -> Unit
 ) {
+    val theme = LocalAnimstreamTheme.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2959,7 +3030,7 @@ private fun SectionHeaderRow(
             )
             Text(
                 text = title,
-                color = Color.White,
+                color = theme.textOnBg,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.ExtraBold
             )
@@ -2967,7 +3038,7 @@ private fun SectionHeaderRow(
         TextButton(onClick = onSeeAll, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
             Text(
                 text = "Tout voir ›",
-                color = GoldAccent,
+                color = theme.gold,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -2982,6 +3053,7 @@ private fun FeaturedSpotlightHero(
     onToggleFavorite: () -> Unit,
     onClick: () -> Unit
 ) {
+    val theme = LocalAnimstreamTheme.current
     val ctx = LocalContext.current
     val heroImg = work.backdropUrl.ifBlank { work.posterUrl }
     val aura = remember(work.id, work.genres) { resolveAnimeAura(work.id, work.genres) }
@@ -2990,7 +3062,7 @@ private fun FeaturedSpotlightHero(
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
-        color = ObsidianSurface,
+        color = theme.surface,
         shape = RoundedCornerShape(30.dp),
         shadowElevation = 10.dp,
         modifier = Modifier
@@ -3018,7 +3090,7 @@ private fun FeaturedSpotlightHero(
                         .fillMaxSize()
                         .background(
                             Brush.linearGradient(
-                                colors = listOf(aura.surfaceTint, ObsidianSurface)
+                                colors = listOf(aura.surfaceTint, theme.surface)
                             )
                         )
                 )
@@ -3101,6 +3173,7 @@ private fun OverlaidAnimeCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val theme = LocalAnimstreamTheme.current
     val ctx = LocalContext.current
     val imgUrl = work.backdropUrl.ifBlank { work.posterUrl }
     val aura = remember(work.id, work.genres) { resolveAnimeAura(work.id, work.genres) }
@@ -3109,7 +3182,7 @@ private fun OverlaidAnimeCard(
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
-        color = ObsidianSurface,
+        color = theme.surface,
         shape = RoundedCornerShape(24.dp),
         shadowElevation = 6.dp,
         modifier = modifier.tactilePressScale(interactionSource)
@@ -3134,7 +3207,7 @@ private fun OverlaidAnimeCard(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color(0xFF7D7B98), ObsidianSurface)
+                                colors = listOf(theme.pillHover, theme.surface)
                             )
                         ),
                     contentAlignment = Alignment.Center
@@ -3224,7 +3297,7 @@ private fun OverlaidAnimeCard(
                         modifier = Modifier
                             .fillMaxWidth(progressRatio.coerceIn(0.05f, 1f))
                             .fillMaxHeight()
-                            .background(GoldAccent)
+                            .background(theme.gold)
                     )
                 }
             }
@@ -3239,6 +3312,7 @@ private fun WorkCompactRow(
     onToggleFavorite: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
+    val theme = LocalAnimstreamTheme.current
     val aura = remember(work.id, work.genres) { resolveAnimeAura(work.id, work.genres) }
     val interactionSource = remember { MutableInteractionSource() }
     val cachedCount = if (work.episodesCached) {
@@ -3255,12 +3329,12 @@ private fun WorkCompactRow(
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
-        color = ObsidianSurface,
+        color = theme.surface,
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
             .tactilePressScale(interactionSource, pressedScale = 0.98f)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
+            .border(1.dp, theme.textOnSurface.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
@@ -3274,7 +3348,7 @@ private fun WorkCompactRow(
                     .clip(RoundedCornerShape(12.dp))
                     .background(
                         Brush.linearGradient(
-                            colors = listOf(aura.surfaceTint, ObsidianSurfaceMuted)
+                            colors = listOf(aura.surfaceTint, theme.surfaceMuted)
                         )
                     )
                     .border(1.dp, aura.primary.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
@@ -3308,7 +3382,7 @@ private fun WorkCompactRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = work.titreSerie,
-                    color = Color.White,
+                    color = theme.textOnSurface,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -3317,7 +3391,7 @@ private fun WorkCompactRow(
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = subtitle,
-                    color = TextSubtle,
+                    color = theme.textOnSurface.copy(alpha = 0.72f),
                     fontSize = 11.sp,
                     maxLines = 1
                 )
@@ -3335,7 +3409,7 @@ private fun WorkCompactRow(
                         Icon(
                             imageVector = if (isFavorite) CineFlowIcons.Favorite else CineFlowIcons.FavoriteBorder,
                             contentDescription = "Favori",
-                            tint = if (isFavorite) HeartRed else TextMuted,
+                            tint = if (isFavorite) HeartRed else theme.textOnSurface.copy(alpha = 0.78f),
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -3344,13 +3418,13 @@ private fun WorkCompactRow(
                     modifier = Modifier
                         .size(30.dp)
                         .clip(CircleShape)
-                        .background(CrimsonAccent),
+                        .background(theme.accent),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = theme.textOnAccent,
                         modifier = Modifier.size(16.dp)
                     )
                 }

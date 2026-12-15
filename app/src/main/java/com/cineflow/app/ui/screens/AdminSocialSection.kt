@@ -38,15 +38,8 @@ import com.cineflow.app.data.repository.SocialPostType
 import com.cineflow.app.data.repository.SocialRepository
 import com.cineflow.app.ui.components.formatCommunityDate
 import com.cineflow.app.ui.icons.CineFlowIcons
+import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 import kotlinx.coroutines.launch
-
-private val PanelBg = Color(0xFF2B192A)
-private val PanelSurface = Color(0xFF3A2338)
-private val PanelBorder = Color(0x26FFFFFF)
-private val PanelCrimson = Color(0xFF5F222A)
-private val PanelCrimsonBright = Color(0xFFEAB84B)
-private val PanelMuted = Color(0xFFDCD9EA)
-private val PanelSubtle = Color(0xFFB4B0C8)
 
 @Composable
 fun AdminSocialPanel(
@@ -58,6 +51,11 @@ fun AdminSocialPanel(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+    val subtleOnSurface = theme.textOnSurface.copy(alpha = 0.65f)
+    val skyAccent = if (theme.textOnSurface == Color.White) Color(0xFF38BDF8) else Color(0xFF0369A1)
 
     var subMode by remember { mutableIntStateOf(0) } // 0 = Publications, 1 = Demandes
     var composerDraft by remember { mutableStateOf<SocialPostDraft?>(null) }
@@ -76,10 +74,10 @@ fun AdminSocialPanel(
                 onClick = { subMode = 0 },
                 label = { Text("Publications (${posts.size})") },
                 colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = PanelCrimson,
-                    selectedLabelColor = Color.White,
-                    containerColor = PanelSurface,
-                    labelColor = PanelMuted
+                    selectedContainerColor = theme.accent,
+                    selectedLabelColor = theme.textOnAccent,
+                    containerColor = theme.surface,
+                    labelColor = mutedOnSurface
                 )
             )
             FilterChip(
@@ -87,10 +85,10 @@ fun AdminSocialPanel(
                 onClick = { subMode = 1 },
                 label = { Text("Demandes ($pendingReqCount)") },
                 colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = PanelCrimson,
-                    selectedLabelColor = Color.White,
-                    containerColor = PanelSurface,
-                    labelColor = PanelMuted
+                    selectedContainerColor = theme.accent,
+                    selectedLabelColor = theme.textOnAccent,
+                    containerColor = theme.surface,
+                    labelColor = mutedOnSurface
                 )
             )
         }
@@ -100,7 +98,10 @@ fun AdminSocialPanel(
         if (subMode == 0) {
             Button(
                 onClick = { composerDraft = SocialPostDraft() },
-                colors = ButtonDefaults.buttonColors(containerColor = PanelCrimson),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = theme.accent,
+                    contentColor = theme.textOnAccent
+                ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -123,7 +124,7 @@ fun AdminSocialPanel(
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = "Aucune publication Social pour l'instant.",
-                        color = PanelSubtle,
+                        color = subtleOnSurface,
                         fontSize = 13.sp
                     )
                 }
@@ -136,11 +137,11 @@ fun AdminSocialPanel(
                     items(posts, key = { it.id }) { post ->
                         val isBusy = busyId == post.id
                         Surface(
-                            color = PanelSurface,
+                            color = theme.surface,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, PanelBorder, RoundedCornerShape(14.dp))
+                                .border(1.dp, borderCol, RoundedCornerShape(14.dp))
                         ) {
                             Column(
                                 modifier = Modifier.padding(14.dp),
@@ -156,20 +157,20 @@ fun AdminSocialPanel(
                                             append(post.postType.label.uppercase())
                                             if (post.pinned) append(" · 📌 ÉPINGLÉ")
                                         },
-                                        color = PanelCrimsonBright,
+                                        color = theme.gold,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Black
                                     )
                                     Text(
                                         text = formatCommunityDate(post.createdAt),
-                                        color = PanelSubtle,
+                                        color = subtleOnSurface,
                                         fontSize = 10.sp
                                     )
                                 }
 
                                 Text(
                                     text = post.title,
-                                    color = Color.White,
+                                    color = theme.textOnSurface,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -177,7 +178,7 @@ fun AdminSocialPanel(
                                 if (post.content.isNotBlank()) {
                                     Text(
                                         text = post.content,
-                                        color = PanelMuted,
+                                        color = mutedOnSurface,
                                         fontSize = 12.sp,
                                         maxLines = 3,
                                         overflow = TextOverflow.Ellipsis
@@ -191,7 +192,7 @@ fun AdminSocialPanel(
                                         if (post.linkedWorkTitle.isNotBlank()) append(" · 🎬 ${post.linkedWorkTitle}")
                                         if (post.videoUrl.isNotBlank()) append(" · 🎥 Vidéo")
                                     },
-                                    color = Color(0xFF38BDF8),
+                                    color = skyAccent,
                                     fontSize = 11.sp
                                 )
 
@@ -227,7 +228,7 @@ fun AdminSocialPanel(
                                     ) {
                                         Text(
                                             text = if (post.pinned) "Désépingler" else "Épingler",
-                                            color = Color.White,
+                                            color = theme.textOnSurface,
                                             fontSize = 11.sp
                                         )
                                     }
@@ -256,7 +257,7 @@ fun AdminSocialPanel(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                         shape = RoundedCornerShape(8.dp)
                                     ) {
-                                        Text("Modifier", color = Color.White, fontSize = 11.sp)
+                                        Text("Modifier", color = theme.textOnSurface, fontSize = 11.sp)
                                     }
 
                                     OutlinedButton(
@@ -265,7 +266,7 @@ fun AdminSocialPanel(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                         shape = RoundedCornerShape(8.dp)
                                     ) {
-                                        Text("Débat (${post.commentCount})", color = Color(0xFF38BDF8), fontSize = 11.sp)
+                                        Text("Débat (${post.commentCount})", color = skyAccent, fontSize = 11.sp)
                                     }
 
                                     IconButton(
@@ -302,7 +303,7 @@ fun AdminSocialPanel(
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = "Aucune suggestion visiteur pour le moment.",
-                        color = PanelSubtle,
+                        color = subtleOnSurface,
                         fontSize = 13.sp
                     )
                 }
@@ -316,11 +317,11 @@ fun AdminSocialPanel(
                         val isBusy = busyId == req.id
                         val noteDraft = requestNoteDrafts[req.id] ?: req.adminNote
                         Surface(
-                            color = PanelSurface,
+                            color = theme.surface,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, PanelBorder, RoundedCornerShape(14.dp))
+                                .border(1.dp, borderCol, RoundedCornerShape(14.dp))
                         ) {
                             Column(
                                 modifier = Modifier.padding(14.dp),
@@ -333,7 +334,7 @@ fun AdminSocialPanel(
                                 ) {
                                     Text(
                                         text = "${req.category.label} · 👍 ${req.upvoteCount} · ${req.visitorLabel}",
-                                        color = Color(0xFF38BDF8),
+                                        color = skyAccent,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -363,7 +364,7 @@ fun AdminSocialPanel(
 
                                 Text(
                                     text = req.title,
-                                    color = Color.White,
+                                    color = theme.textOnSurface,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -371,7 +372,7 @@ fun AdminSocialPanel(
                                 if (req.details.isNotBlank()) {
                                     Text(
                                         text = req.details,
-                                        color = PanelMuted,
+                                        color = mutedOnSurface,
                                         fontSize = 12.sp
                                     )
                                 }
@@ -383,10 +384,12 @@ fun AdminSocialPanel(
                                     singleLine = true,
                                     label = { Text("Note admin (visible par les visiteurs)") },
                                     colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = PanelCrimson,
-                                        unfocusedBorderColor = PanelBorder,
-                                        focusedTextColor = Color.White,
-                                        unfocusedTextColor = Color.White
+                                        focusedBorderColor = theme.accent,
+                                        unfocusedBorderColor = borderCol,
+                                        focusedTextColor = theme.textOnSurface,
+                                        unfocusedTextColor = theme.textOnSurface,
+                                        focusedLabelColor = theme.gold,
+                                        unfocusedLabelColor = mutedOnSurface
                                     ),
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -420,17 +423,17 @@ fun AdminSocialPanel(
                                                     }
                                                 }
                                             },
-                                            color = if (active) PanelCrimson else PanelBg,
+                                            color = if (active) theme.accent else theme.surfaceMuted,
                                             shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier.border(
                                                 1.dp,
-                                                if (active) PanelCrimson else PanelBorder,
+                                                if (active) theme.accent else borderCol,
                                                 RoundedCornerShape(8.dp)
                                             )
                                         ) {
                                             Text(
                                                 text = status.label,
-                                                color = Color.White,
+                                                color = if (active) theme.textOnAccent else theme.textOnSurface,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -494,6 +497,19 @@ private fun AdminSocialComposerDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+    val subtleOnSurface = theme.textOnSurface.copy(alpha = 0.65f)
+    val skyAccent = if (theme.textOnSurface == Color.White) Color(0xFF38BDF8) else Color(0xFF0369A1)
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = theme.accent,
+        unfocusedBorderColor = borderCol,
+        focusedTextColor = theme.textOnSurface,
+        unfocusedTextColor = theme.textOnSurface,
+        focusedLabelColor = theme.gold,
+        unfocusedLabelColor = mutedOnSurface
+    )
 
     var postType by remember(initialDraft) { mutableStateOf(initialDraft.postType) }
     var title by remember(initialDraft) { mutableStateOf(initialDraft.title) }
@@ -520,12 +536,12 @@ private fun AdminSocialComposerDialog(
 
     Dialog(onDismissRequest = { if (!isSaving) onDismiss() }) {
         Surface(
-            color = PanelSurface,
+            color = theme.surface,
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 640.dp)
-                .border(1.dp, PanelBorder, RoundedCornerShape(20.dp))
+                .border(1.dp, borderCol, RoundedCornerShape(20.dp))
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
@@ -535,12 +551,12 @@ private fun AdminSocialComposerDialog(
                 ) {
                     Text(
                         text = if (initialDraft.id == null) "Nouvelle publication Social" else "Modifier la publication",
-                        color = Color.White,
+                        color = theme.textOnSurface,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
                     )
                     IconButton(onClick = { if (!isSaving) onDismiss() }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Fermer", tint = PanelMuted)
+                        Icon(Icons.Default.Close, contentDescription = "Fermer", tint = mutedOnSurface)
                     }
                 }
 
@@ -552,23 +568,23 @@ private fun AdminSocialComposerDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Type de publication", color = PanelMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Type de publication", color = mutedOnSurface, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(SocialPostType.entries) { type ->
                             val selected = postType == type
                             Surface(
                                 onClick = { if (!isSaving) postType = type },
-                                color = if (selected) PanelCrimson else PanelBg,
+                                color = if (selected) theme.accent else theme.surfaceMuted,
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.border(
                                     1.dp,
-                                    if (selected) PanelCrimson else PanelBorder,
+                                    if (selected) theme.accent else borderCol,
                                     RoundedCornerShape(8.dp)
                                 )
                             ) {
                                 Text(
                                     text = type.label,
-                                    color = Color.White,
+                                    color = if (selected) theme.textOnAccent else theme.textOnSurface,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
@@ -582,7 +598,7 @@ private fun AdminSocialComposerDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Épingler en haut du fil", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Épingler en haut du fil", color = theme.textOnSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         Switch(checked = pinned, onCheckedChange = { pinned = it }, enabled = !isSaving)
                     }
 
@@ -592,12 +608,7 @@ private fun AdminSocialComposerDialog(
                         enabled = !isSaving,
                         singleLine = true,
                         label = { Text("Titre") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = PanelCrimson,
-                            unfocusedBorderColor = PanelBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -608,22 +619,17 @@ private fun AdminSocialComposerDialog(
                         minLines = 2,
                         maxLines = 5,
                         label = { Text("Texte / Description") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = PanelCrimson,
-                            unfocusedBorderColor = PanelBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
                     // Sélecteur animé du catalogue
                     Surface(
-                        color = PanelBg,
+                        color = theme.surfaceMuted,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, PanelBorder, RoundedCornerShape(12.dp))
+                            .border(1.dp, borderCol, RoundedCornerShape(12.dp))
                     ) {
                         Column(
                             modifier = Modifier.padding(10.dp),
@@ -640,7 +646,7 @@ private fun AdminSocialComposerDialog(
                                     } else {
                                         "Lier un animé (boutons Regarder / Télécharger)"
                                     },
-                                    color = if (linkedWorkTitle.isNotBlank()) Color(0xFF38BDF8) else PanelMuted,
+                                    color = if (linkedWorkTitle.isNotBlank()) skyAccent else mutedOnSurface,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.weight(1f)
@@ -661,7 +667,7 @@ private fun AdminSocialComposerDialog(
                             ) {
                                 Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Choisir un animé du catalogue", color = Color.White, fontSize = 11.sp)
+                                Text("Choisir un animé du catalogue", color = theme.textOnSurface, fontSize = 11.sp)
                             }
                             if (linkedWorkId.isNotBlank()) {
                                 Row(
@@ -669,7 +675,7 @@ private fun AdminSocialComposerDialog(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Afficher bouton Télécharger", color = Color.White, fontSize = 11.sp)
+                                    Text("Afficher bouton Télécharger", color = theme.textOnSurface, fontSize = 11.sp)
                                     Switch(
                                         checked = allowDownloadButton,
                                         onCheckedChange = { allowDownloadButton = it },
@@ -682,11 +688,11 @@ private fun AdminSocialComposerDialog(
 
                     if (postType == SocialPostType.POLL || postType == SocialPostType.QUIZ) {
                         Surface(
-                            color = PanelBg,
+                            color = theme.surfaceMuted,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, PanelBorder, RoundedCornerShape(12.dp))
+                                .border(1.dp, borderCol, RoundedCornerShape(12.dp))
                         ) {
                             Column(
                                 modifier = Modifier.padding(10.dp),
@@ -698,7 +704,7 @@ private fun AdminSocialComposerDialog(
                                     } else {
                                         "Choix du Sondage (2 à 5 options)"
                                     },
-                                    color = Color(0xFFFBBF24),
+                                    color = theme.gold,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -724,12 +730,7 @@ private fun AdminSocialComposerDialog(
                                             },
                                             singleLine = true,
                                             label = { Text("Option ${idx + 1}") },
-                                            colors = OutlinedTextFieldDefaults.colors(
-                                                focusedBorderColor = PanelCrimson,
-                                                unfocusedBorderColor = PanelBorder,
-                                                focusedTextColor = Color.White,
-                                                unfocusedTextColor = Color.White
-                                            ),
+                                            colors = fieldColors,
                                             modifier = Modifier.weight(1f)
                                         )
                                         if (pollOptions.size > 2) {
@@ -742,7 +743,7 @@ private fun AdminSocialComposerDialog(
                                                 },
                                                 modifier = Modifier.size(28.dp)
                                             ) {
-                                                Icon(Icons.Default.Close, contentDescription = "Retirer", tint = PanelMuted)
+                                                Icon(Icons.Default.Close, contentDescription = "Retirer", tint = mutedOnSurface)
                                             }
                                         }
                                     }
@@ -750,7 +751,7 @@ private fun AdminSocialComposerDialog(
 
                                 if (pollOptions.size < 5) {
                                     TextButton(onClick = { pollOptions = pollOptions + "" }) {
-                                        Text("+ Ajouter une option", color = Color(0xFF38BDF8), fontSize = 11.sp)
+                                        Text("+ Ajouter une option", color = skyAccent, fontSize = 11.sp)
                                     }
                                 }
 
@@ -761,12 +762,7 @@ private fun AdminSocialComposerDialog(
                                         minLines = 2,
                                         maxLines = 3,
                                         label = { Text("Explication révélée après réponse (optionnel)") },
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = PanelCrimson,
-                                            unfocusedBorderColor = PanelBorder,
-                                            focusedTextColor = Color.White,
-                                            unfocusedTextColor = Color.White
-                                        ),
+                                        colors = fieldColors,
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
@@ -781,10 +777,10 @@ private fun AdminSocialComposerDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Lien Vidéo externe (auto-play)", color = PanelMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Lien Vidéo externe (auto-play)", color = mutedOnSurface, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             Text(
                                 text = if (showVideoHelp) "Masquer l'aide" else "Où héberger ?",
-                                color = Color(0xFF38BDF8),
+                                color = skyAccent,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.clickable { showVideoHelp = !showVideoHelp }
@@ -812,13 +808,8 @@ private fun AdminSocialComposerDialog(
                             onValueChange = { if (it.length <= 500) videoUrl = it },
                             enabled = !isSaving,
                             singleLine = true,
-                            placeholder = { Text("https://files.catbox.moe/....mp4", color = PanelSubtle, fontSize = 12.sp) },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = PanelCrimson,
-                                unfocusedBorderColor = PanelBorder,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
+                            placeholder = { Text("https://files.catbox.moe/....mp4", color = subtleOnSurface, fontSize = 12.sp) },
+                            colors = fieldColors,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -829,12 +820,7 @@ private fun AdminSocialComposerDialog(
                         enabled = !isSaving,
                         singleLine = true,
                         label = { Text("Image / Affiche HTTPS (optionnel)") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = PanelCrimson,
-                            unfocusedBorderColor = PanelBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -845,12 +831,7 @@ private fun AdminSocialComposerDialog(
                             enabled = !isSaving,
                             singleLine = true,
                             label = { Text("Bouton lien (ex. MAJ)") },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = PanelCrimson,
-                                unfocusedBorderColor = PanelBorder,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
+                            colors = fieldColors,
                             modifier = Modifier.weight(0.9f)
                         )
                         OutlinedTextField(
@@ -859,12 +840,7 @@ private fun AdminSocialComposerDialog(
                             enabled = !isSaving,
                             singleLine = true,
                             label = { Text("URL HTTPS du bouton") },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = PanelCrimson,
-                                unfocusedBorderColor = PanelBorder,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
+                            colors = fieldColors,
                             modifier = Modifier.weight(1.3f)
                         )
                     }
@@ -882,7 +858,7 @@ private fun AdminSocialComposerDialog(
                     horizontalArrangement = Arrangement.End
                 ) {
                     TextButton(enabled = !isSaving, onClick = onDismiss) {
-                        Text("Annuler", color = PanelMuted)
+                        Text("Annuler", color = mutedOnSurface)
                     }
                     Spacer(Modifier.width(8.dp))
                     Button(
@@ -922,13 +898,16 @@ private fun AdminSocialComposerDialog(
                                 }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = PanelCrimson)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = theme.accent,
+                            contentColor = theme.textOnAccent
+                        )
                     ) {
                         if (isSaving) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp,
-                                color = Color.White
+                                color = theme.textOnAccent
                             )
                             Spacer(Modifier.width(6.dp))
                         }
@@ -960,6 +939,10 @@ private fun CatalogAnimePickerDialog(
     onSelected: (GroupedWork) -> Unit
 ) {
     val context = LocalContext.current
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+    val subtleOnSurface = theme.textOnSurface.copy(alpha = 0.65f)
     var query by remember { mutableStateOf("") }
     var allWorks by remember { mutableStateOf<List<GroupedWork>>(emptyList()) }
 
@@ -978,27 +961,29 @@ private fun CatalogAnimePickerDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            color = PanelSurface,
+            color = theme.surface,
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 520.dp)
-                .border(1.dp, PanelBorder, RoundedCornerShape(18.dp))
+                .border(1.dp, borderCol, RoundedCornerShape(18.dp))
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
-                Text("Choisir un animé", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("Choisir un animé", color = theme.textOnSurface, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
                     singleLine = true,
-                    placeholder = { Text("Rechercher dans le catalogue…", color = PanelSubtle, fontSize = 12.sp) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = PanelCrimsonBright) },
+                    placeholder = { Text("Rechercher dans le catalogue…", color = subtleOnSurface, fontSize = 12.sp) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = theme.gold) },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = PanelCrimson,
-                        unfocusedBorderColor = PanelBorder,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
+                        focusedBorderColor = theme.accent,
+                        unfocusedBorderColor = borderCol,
+                        focusedTextColor = theme.textOnSurface,
+                        unfocusedTextColor = theme.textOnSurface,
+                        focusedLabelColor = theme.gold,
+                        unfocusedLabelColor = mutedOnSurface
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1010,15 +995,15 @@ private fun CatalogAnimePickerDialog(
                     items(filtered, key = { it.id }) { work ->
                         Surface(
                             onClick = { onSelected(work) },
-                            color = PanelBg,
+                            color = theme.surfaceMuted,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, PanelBorder, RoundedCornerShape(10.dp))
+                                .border(1.dp, borderCol, RoundedCornerShape(10.dp))
                         ) {
                             Text(
                                 text = work.titreSerie,
-                                color = Color.White,
+                                color = theme.textOnSurface,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
@@ -1042,6 +1027,10 @@ private fun AdminSocialCommentsDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+    val subtleOnSurface = theme.textOnSurface.copy(alpha = 0.65f)
 
     var comments by remember(post.id) { mutableStateOf<List<SocialComment>>(emptyList()) }
     var isLoading by remember(post.id) { mutableStateOf(true) }
@@ -1063,12 +1052,12 @@ private fun AdminSocialCommentsDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            color = PanelSurface,
+            color = theme.surface,
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 560.dp)
-                .border(1.dp, PanelBorder, RoundedCornerShape(18.dp))
+                .border(1.dp, borderCol, RoundedCornerShape(18.dp))
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(
@@ -1078,7 +1067,7 @@ private fun AdminSocialCommentsDialog(
                 ) {
                     Text(
                         text = "Modération · ${post.title}",
-                        color = Color.White,
+                        color = theme.textOnSurface,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -1086,7 +1075,7 @@ private fun AdminSocialCommentsDialog(
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Fermer", tint = PanelMuted)
+                        Icon(Icons.Default.Close, contentDescription = "Fermer", tint = mutedOnSurface)
                     }
                 }
 
@@ -1099,7 +1088,7 @@ private fun AdminSocialCommentsDialog(
                             .height(140.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(color = PanelCrimson)
+                        CircularProgressIndicator(color = theme.accent)
                     }
                 } else if (comments.isEmpty()) {
                     Box(
@@ -1108,7 +1097,7 @@ private fun AdminSocialCommentsDialog(
                             .height(120.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("Aucun commentaire.", color = PanelSubtle, fontSize = 12.sp)
+                        Text("Aucun commentaire.", color = subtleOnSurface, fontSize = 12.sp)
                     }
                 } else {
                     LazyColumn(
@@ -1119,11 +1108,11 @@ private fun AdminSocialCommentsDialog(
                             val isBusy = busyId == comment.id
                             val draft = replyDrafts[comment.id] ?: ""
                             Surface(
-                                color = PanelBg,
+                                color = theme.surfaceMuted,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, PanelBorder, RoundedCornerShape(12.dp))
+                                    .border(1.dp, borderCol, RoundedCornerShape(12.dp))
                             ) {
                                 Column(
                                     modifier = Modifier.padding(10.dp),
@@ -1136,7 +1125,7 @@ private fun AdminSocialCommentsDialog(
                                     ) {
                                         Text(
                                             text = comment.visitorLabel,
-                                            color = PanelCrimsonBright,
+                                            color = theme.gold,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold
                                         )
@@ -1169,7 +1158,7 @@ private fun AdminSocialCommentsDialog(
                                         }
                                     }
 
-                                    Text(comment.content, color = Color.White, fontSize = 12.sp)
+                                    Text(comment.content, color = theme.textOnSurface, fontSize = 12.sp)
 
                                     OutlinedTextField(
                                         value = draft,
@@ -1178,10 +1167,12 @@ private fun AdminSocialCommentsDialog(
                                         singleLine = true,
                                         label = { Text("Réponse admin") },
                                         colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = PanelCrimson,
-                                            unfocusedBorderColor = PanelBorder,
-                                            focusedTextColor = Color.White,
-                                            unfocusedTextColor = Color.White
+                                            focusedBorderColor = theme.accent,
+                                            unfocusedBorderColor = borderCol,
+                                            focusedTextColor = theme.textOnSurface,
+                                            unfocusedTextColor = theme.textOnSurface,
+                                            focusedLabelColor = theme.gold,
+                                            unfocusedLabelColor = mutedOnSurface
                                         ),
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -1209,7 +1200,10 @@ private fun AdminSocialCommentsDialog(
                                                 busyId = null
                                             }
                                         },
-                                        colors = ButtonDefaults.buttonColors(containerColor = PanelCrimson),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = theme.accent,
+                                            contentColor = theme.textOnAccent
+                                        ),
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier.align(Alignment.End)
                                     ) {

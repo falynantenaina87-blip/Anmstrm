@@ -36,6 +36,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.graphics.Brush
 import com.cineflow.app.ui.components.ReportDialog
 import com.cineflow.app.ui.components.tactilePressScale
+import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 import com.cineflow.app.worker.DetectedQualityInfo
 import com.cineflow.app.worker.HlsParser
 import kotlinx.coroutines.launch
@@ -65,12 +66,16 @@ fun DownloadQualityDialog(
     }
     var pickedLanguage by remember(resolvedDefaultLang) { mutableStateOf(resolvedDefaultLang) }
     var pickedQuality by remember { mutableStateOf(initialQuality) }
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+    val subtleOnSurface = theme.textOnSurface.copy(alpha = 0.65f)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF3A2338),
-        titleContentColor = Color.White,
-        textContentColor = Color(0xFFE4E4E7),
+        containerColor = theme.surface,
+        titleContentColor = theme.textOnSurface,
+        textContentColor = mutedOnSurface,
         title = {
             Column {
                 Text(
@@ -82,7 +87,7 @@ fun DownloadQualityDialog(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = subtitle,
-                        color = Color(0xFFDCD9EA),
+                        color = mutedOnSurface,
                         fontSize = 12.sp
                     )
                 }
@@ -92,7 +97,7 @@ fun DownloadQualityDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Langue du téléchargement",
-                    color = Color(0xFFDCD9EA),
+                    color = mutedOnSurface,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -116,12 +121,12 @@ fun DownloadQualityDialog(
                             },
                             modifier = Modifier.weight(1f),
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(0xFF5F222A),
-                                selectedLabelColor = Color.White,
-                                containerColor = Color(0xFF2B192A),
-                                labelColor = Color(0xFFDCD9EA),
-                                disabledContainerColor = Color(0xFF2B192A),
-                                disabledLabelColor = Color(0xFF8C86A4)
+                                selectedContainerColor = theme.accent,
+                                selectedLabelColor = theme.textOnAccent,
+                                containerColor = theme.surfaceMuted,
+                                labelColor = mutedOnSurface,
+                                disabledContainerColor = theme.surfaceMuted,
+                                disabledLabelColor = subtleOnSurface
                             )
                         )
                     }
@@ -129,7 +134,7 @@ fun DownloadQualityDialog(
 
                 Text(
                     text = "Qualité vidéo",
-                    color = Color(0xFFDCD9EA),
+                    color = mutedOnSurface,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -137,13 +142,13 @@ fun DownloadQualityDialog(
                     DownloadQuality.entries.forEach { quality ->
                         val selected = pickedQuality == quality
                         Surface(
-                            color = if (selected) Color(0xFF4B283A) else Color(0xFF2B192A),
+                            color = if (selected) theme.pillHover else theme.surfaceMuted,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
                                     width = if (selected) 1.5.dp else 1.dp,
-                                    color = if (selected) Color(0xFF5F222A) else Color(0x26FFFFFF),
+                                    color = if (selected) theme.accent else borderCol,
                                     shape = RoundedCornerShape(12.dp)
                                 )
                                 .clickable { pickedQuality = quality }
@@ -156,20 +161,20 @@ fun DownloadQualityDialog(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = quality.label,
-                                        color = Color.White,
+                                        color = theme.textOnSurface,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
                                         text = quality.hint,
-                                        color = Color(0xFFDCD9EA),
+                                        color = mutedOnSurface,
                                         fontSize = 11.sp
                                     )
                                 }
                                 RadioButton(
                                     selected = selected,
                                     onClick = { pickedQuality = quality },
-                                    colors = RadioButtonDefaults.colors(selectedColor = Color(0xFF5F222A))
+                                    colors = RadioButtonDefaults.colors(selectedColor = theme.accent)
                                 )
                             }
                         }
@@ -180,7 +185,10 @@ fun DownloadQualityDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(pickedLanguage, pickedQuality) },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5F222A)),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = theme.accent,
+                    contentColor = theme.textOnAccent
+                ),
                 shape = RoundedCornerShape(10.dp)
             ) {
                 Text("Télécharger (${pickedLanguage.label} · ${pickedQuality.label})", fontWeight = FontWeight.Bold)
@@ -188,7 +196,7 @@ fun DownloadQualityDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Annuler", color = Color(0xFFDCD9EA))
+                Text("Annuler", color = mutedOnSurface)
             }
         }
     )
@@ -389,25 +397,30 @@ fun EpisodeDownloadSelectionDialog(
         }
     }
 
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+    val subtleOnSurface = theme.textOnSurface.copy(alpha = 0.65f)
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            color = Color(0xFF3A2338),
+            color = theme.surface,
             shape = RoundedCornerShape(22.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 640.dp)
-                .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(22.dp))
+                .border(1.dp, borderCol, RoundedCornerShape(22.dp))
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
                     text = title,
-                    color = Color.White,
+                    color = theme.textOnSurface,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = "Sélection d’épisodes à télécharger",
-                    color = Color(0xFFDCD9EA),
+                    color = mutedOnSurface,
                     fontSize = 12.sp
                 )
                 Spacer(modifier = Modifier.height(10.dp))
@@ -424,7 +437,7 @@ fun EpisodeDownloadSelectionDialog(
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Text("De Ép. $fromEpisodeNum", color = Color.White, fontSize = 12.sp)
+                            Text("De Ép. $fromEpisodeNum", color = theme.textOnSurface, fontSize = 12.sp)
                         }
                         DropdownMenu(
                             expanded = fromMenuExpanded,
@@ -448,7 +461,7 @@ fun EpisodeDownloadSelectionDialog(
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Text("à Ép. $toEpisodeNum", color = Color.White, fontSize = 12.sp)
+                            Text("à Ép. $toEpisodeNum", color = theme.textOnSurface, fontSize = 12.sp)
                         }
                         DropdownMenu(
                             expanded = toMenuExpanded,
@@ -476,13 +489,13 @@ fun EpisodeDownloadSelectionDialog(
                         },
                         contentPadding = PaddingValues(horizontal = 6.dp)
                     ) {
-                        Text("Tout", color = Color(0xFFEAB84B), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Tout", color = theme.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     TextButton(
                         onClick = { selectedKeys = emptySet() },
                         contentPadding = PaddingValues(horizontal = 6.dp)
                     ) {
-                        Text("Aucun", color = Color(0xFFDCD9EA), fontSize = 12.sp)
+                        Text("Aucun", color = mutedOnSurface, fontSize = 12.sp)
                     }
                 }
 
@@ -508,10 +521,10 @@ fun EpisodeDownloadSelectionDialog(
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(0xFF5F222A),
-                                selectedLabelColor = Color.White,
-                                containerColor = Color(0xFF2B192A),
-                                labelColor = if (isDetected) Color(0xFFE4E4E7) else Color(0xFFB4B0C8)
+                                selectedContainerColor = theme.accent,
+                                selectedLabelColor = theme.textOnAccent,
+                                containerColor = theme.surfaceMuted,
+                                labelColor = if (isDetected) mutedOnSurface else subtleOnSurface
                             )
                         )
                     }
@@ -535,12 +548,12 @@ fun EpisodeDownloadSelectionDialog(
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(0xFF5F222A),
-                                selectedLabelColor = Color.White,
-                                containerColor = Color(0xFF2B192A),
-                                labelColor = Color(0xFFDCD9EA),
-                                disabledContainerColor = Color(0xFF2B192A),
-                                disabledLabelColor = Color(0xFF8C86A4)
+                                selectedContainerColor = theme.accent,
+                                selectedLabelColor = theme.textOnAccent,
+                                containerColor = theme.surfaceMuted,
+                                labelColor = mutedOnSurface,
+                                disabledContainerColor = theme.surfaceMuted,
+                                disabledLabelColor = subtleOnSurface
                             )
                         )
                     }
@@ -578,13 +591,13 @@ fun EpisodeDownloadSelectionDialog(
                         }
 
                         Surface(
-                            color = if (isChecked) Color(0xFF4B283A) else Color(0xFF2B192A),
+                            color = if (isChecked) theme.pillHover else theme.surfaceMuted,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
                                     width = 1.dp,
-                                    color = if (isChecked) Color(0xFF5F222A) else Color(0x26FFFFFF),
+                                    color = if (isChecked) theme.accent else borderCol,
                                     shape = RoundedCornerShape(10.dp)
                                 )
                                 .clickable(enabled = canToggle) {
@@ -604,8 +617,8 @@ fun EpisodeDownloadSelectionDialog(
                                         }
                                     },
                                     colors = CheckboxDefaults.colors(
-                                        checkedColor = Color(0xFF5F222A),
-                                        uncheckedColor = Color(0xFFB4B0C8)
+                                        checkedColor = theme.accent,
+                                        uncheckedColor = subtleOnSurface
                                     )
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
@@ -615,13 +628,13 @@ fun EpisodeDownloadSelectionDialog(
                                     ) {
                                         Text(
                                             text = ep.codeEpisode ?: "Ép. ${ep.episode}",
-                                            color = if (isSupported) Color(0xFFEAB84B) else Color(0xFFB4B0C8),
+                                            color = if (isSupported) theme.gold else subtleOnSurface,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
                                             text = ep.episodeTitle,
-                                            color = if (isSupported) Color.White else Color(0xFFB4B0C8),
+                                            color = if (isSupported) theme.textOnSurface else subtleOnSurface,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
@@ -639,7 +652,7 @@ fun EpisodeDownloadSelectionDialog(
                                     if (!isSupported) {
                                         Text(
                                             text = "Non dispo en ${selectedLang.label}",
-                                            color = Color(0xFFB4B0C8),
+                                            color = subtleOnSurface,
                                             fontSize = 10.sp
                                         )
                                     } else if (existingOtherLang != null) {
@@ -662,17 +675,17 @@ fun EpisodeDownloadSelectionDialog(
                                                 val isPicked = selectedQuality != DownloadQuality.AUTO &&
                                                     rawLabel.equals(selectedQuality.label, ignoreCase = true)
                                                 Surface(
-                                                    color = if (isPicked) Color(0xFF5F222A) else Color(0xFF2B192A),
+                                                    color = if (isPicked) theme.accent else theme.surfaceMuted,
                                                     shape = RoundedCornerShape(4.dp),
                                                     modifier = if (isPicked) {
-                                                        Modifier.border(0.8.dp, Color(0xFF5F222A), RoundedCornerShape(4.dp))
+                                                        Modifier.border(0.8.dp, theme.accent, RoundedCornerShape(4.dp))
                                                     } else {
                                                         Modifier
                                                     }
                                                 ) {
                                                     Text(
                                                         text = displayLabel,
-                                                        color = if (isPicked) Color.White else Color(0xFFE4E4E7),
+                                                        color = if (isPicked) theme.textOnAccent else mutedOnSurface,
                                                         fontSize = 9.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -695,13 +708,16 @@ fun EpisodeDownloadSelectionDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = onDismiss) {
-                        Text("Annuler", color = Color(0xFFDCD9EA))
+                        Text("Annuler", color = mutedOnSurface)
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         enabled = chosenList.isNotEmpty(),
                         onClick = { onConfirm(chosenList, selectedLang, selectedQuality) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5F222A)),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = theme.accent,
+                            contentColor = theme.textOnAccent
+                        ),
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Text(
@@ -807,17 +823,23 @@ fun ServerSelectionScreen(
         )
     }
 
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+    val subtleOnSurface = theme.textOnSurface.copy(alpha = 0.65f)
+    val mutedOnBg = theme.textOnBg.copy(alpha = 0.80f)
+
     Scaffold(
-        containerColor = Color(0xFF585776),
+        containerColor = theme.bg,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF3A2338)),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = theme.surface),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Retour",
-                            tint = Color.White
+                            tint = theme.textOnSurface
                         )
                     }
                 },
@@ -825,13 +847,13 @@ fun ServerSelectionScreen(
                     Column {
                         Text(
                             text = "${episode.titreSerie} • S${episode.saison} Ép.${episode.episode}",
-                            color = Color(0xFFEAB84B),
+                            color = theme.gold,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = episode.episodeTitle,
-                            color = Color.White,
+                            color = theme.textOnSurface,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -857,7 +879,7 @@ fun ServerSelectionScreen(
         ) {
             Text(
                 text = "Choisir la langue",
-                color = Color(0xFFDCD9EA),
+                color = mutedOnBg,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -870,10 +892,10 @@ fun ServerSelectionScreen(
                         onClick = { selectedLanguage = null },
                         label = { Text("Toutes") },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Color(0xFF5F222A),
-                            selectedLabelColor = Color.White,
-                            containerColor = Color(0xFF3A2338),
-                            labelColor = Color(0xFFDCD9EA)
+                            selectedContainerColor = theme.accent,
+                            selectedLabelColor = theme.textOnAccent,
+                            containerColor = theme.surface,
+                            labelColor = mutedOnSurface
                         )
                     )
                 }
@@ -883,10 +905,10 @@ fun ServerSelectionScreen(
                         onClick = { selectedLanguage = lang },
                         label = { Text(lang.label, fontWeight = FontWeight.Bold) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Color(0xFF5F222A),
-                            selectedLabelColor = Color.White,
-                            containerColor = Color(0xFF3A2338),
-                            labelColor = Color(0xFFDCD9EA)
+                            selectedContainerColor = theme.accent,
+                            selectedLabelColor = theme.textOnAccent,
+                            containerColor = theme.surface,
+                            labelColor = mutedOnSurface
                         )
                     )
                 }
@@ -901,7 +923,7 @@ fun ServerSelectionScreen(
             ) {
                 Text(
                     text = "Source de lecture (${filteredLecteurs.size})",
-                    color = Color(0xFFDCD9EA),
+                    color = mutedOnBg,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -926,11 +948,11 @@ fun ServerSelectionScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = Color(0xFFDC2626))
+                        CircularProgressIndicator(color = theme.gold)
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = "Recherche des lecteurs disponibles…",
-                            color = Color(0xFFDCD9EA),
+                            color = mutedOnBg,
                             fontSize = 13.sp
                         )
                     }
@@ -945,14 +967,14 @@ fun ServerSelectionScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = "Aucun lecteur trouvé pour cet épisode.",
-                            color = Color(0xFFDCD9EA),
+                            color = mutedOnBg,
                             fontSize = 14.sp
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedButton(onClick = onRefreshLecteurs) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = theme.textOnBg, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Recharger les lecteurs", color = Color.White, fontSize = 12.sp)
+                            Text("Recharger les lecteurs", color = theme.textOnBg, fontSize = 12.sp)
                         }
                     }
                 }
@@ -969,7 +991,7 @@ fun ServerSelectionScreen(
                         Surface(
                             onClick = { if (isActif) selectedLecteur = lecteur },
                             interactionSource = cardInteraction,
-                            color = if (isSelected) Color(0xFF4B283A) else Color(0xFF3A2338),
+                            color = if (isSelected) theme.pillHover else theme.surface,
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -978,11 +1000,11 @@ fun ServerSelectionScreen(
                                     width = if (isSelected) 1.5.dp else 1.dp,
                                     brush = if (isSelected) {
                                         Brush.horizontalGradient(
-                                            colors = listOf(Color(0xFF5F222A), Color(0xFFEAB84B), Color(0xFFA855F7))
+                                            colors = listOf(theme.accent, theme.gold, Color(0xFFA855F7))
                                         )
                                     } else {
                                         Brush.horizontalGradient(
-                                            colors = listOf(Color(0x26FFFFFF), Color(0x26FFFFFF))
+                                            colors = listOf(borderCol, borderCol)
                                         )
                                     },
                                     shape = RoundedCornerShape(16.dp)
@@ -1000,17 +1022,17 @@ fun ServerSelectionScreen(
                                     ) {
                                         Text(
                                             text = lecteur.nomServeur,
-                                            color = if (isActif) Color.White else Color(0xFFB4B0C8),
+                                            color = if (isActif) theme.textOnSurface else subtleOnSurface,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 15.sp
                                         )
                                         Surface(
-                                            color = if (isSelected) Color(0x445F222A) else Color(0x26FFFFFF),
+                                            color = if (isSelected) theme.accent.copy(alpha = 0.27f) else borderCol,
                                             shape = RoundedCornerShape(6.dp)
                                         ) {
                                             Text(
                                                 text = lecteur.langue.label,
-                                                color = if (isSelected) Color(0xFFFDA4AF) else Color.White,
+                                                color = if (isSelected) theme.gold else theme.textOnSurface,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1029,7 +1051,7 @@ fun ServerSelectionScreen(
                                     selected = isSelected,
                                     enabled = isActif,
                                     onClick = { if (isActif) selectedLecteur = lecteur },
-                                    colors = RadioButtonDefaults.colors(selectedColor = Color(0xFF5F222A))
+                                    colors = RadioButtonDefaults.colors(selectedColor = theme.accent)
                                 )
                             }
                         }
@@ -1046,7 +1068,10 @@ fun ServerSelectionScreen(
                 Button(
                     onClick = { selectedLecteur?.let(onPlayStream) },
                     enabled = selectedLecteur != null,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5F222A)),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = theme.accent,
+                        contentColor = theme.textOnAccent
+                    ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -1062,16 +1087,16 @@ fun ServerSelectionScreen(
                     enabled = selectedLecteur != null,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = Color(0x335F222A)
+                        containerColor = theme.accent.copy(alpha = 0.20f)
                     ),
-                    border = BorderStroke(1.dp, Color(0x66EAB84B)),
+                    border = BorderStroke(1.dp, theme.gold.copy(alpha = 0.40f)),
                     modifier = Modifier
                         .weight(1f)
                         .height(52.dp)
                 ) {
-                    Icon(CineFlowIcons.Download, contentDescription = null, tint = Color(0xFFEAB84B))
+                    Icon(CineFlowIcons.Download, contentDescription = null, tint = theme.gold)
                     Spacer(Modifier.width(6.dp))
-                    Text("Télécharger", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Télécharger", color = theme.textOnBg, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -1084,13 +1109,13 @@ fun ServerSelectionScreen(
                     Icon(
                         imageVector = CineFlowIcons.Download,
                         contentDescription = null,
-                        tint = Color(0xFFEAB84B),
+                        tint = theme.gold,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = "Télécharger des épisodes / la saison (${seasonEpisodes.size})",
-                        color = Color(0xFFE4E4E7),
+                        color = mutedOnBg,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )

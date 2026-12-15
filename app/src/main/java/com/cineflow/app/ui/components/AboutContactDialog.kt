@@ -28,14 +28,7 @@ import com.cineflow.app.BuildConfig
 import com.cineflow.app.data.repository.AboutContactConfig
 import com.cineflow.app.data.repository.AboutContactRepository
 import com.cineflow.app.ui.icons.CineFlowIcons
-
-private val AboutSurface = Color(0xFF3A2338)
-private val AboutBg = Color(0xFF2B192A)
-private val AboutBorder = Color(0x26FFFFFF)
-private val AboutCrimson = Color(0xFF5F222A)
-private val AboutCrimsonBright = Color(0xFFEAB84B)
-private val AboutMuted = Color(0xFFDCD9EA)
-private val AboutSubtle = Color(0xFFB4B0C8)
+import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 
 private fun copyEmailToClipboard(context: Context, value: String) {
     runCatching {
@@ -80,9 +73,14 @@ fun AboutContactDialog(
     config: AboutContactConfig,
     showDonateButton: Boolean = false,
     onOpenDonate: () -> Unit = {},
+    onOpenThemeCustomizer: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val theme = LocalAnimstreamTheme.current
+    val borderColor = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedText = theme.textOnSurface.copy(alpha = 0.78f)
+    val subtleText = theme.textOnSurface.copy(alpha = 0.65f)
     val appTitle = config.appTitle.ifBlank { "Animstream" }
     val description = config.aboutDescription.ifBlank {
         "Animstream est une application dédiée au streaming et au téléchargement hors-ligne d'animés en VOSTFR et VF."
@@ -90,11 +88,11 @@ fun AboutContactDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            color = AboutSurface,
+            color = theme.surface,
             shape = RoundedCornerShape(24.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, AboutBorder, RoundedCornerShape(24.dp))
+                .border(1.dp, borderColor, RoundedCornerShape(24.dp))
         ) {
             Column(
                 modifier = Modifier
@@ -110,27 +108,27 @@ fun AboutContactDialog(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(AboutCrimson)
-                            .border(1.dp, Color(0x55EAB84B), RoundedCornerShape(12.dp)),
+                            .background(theme.accent)
+                            .border(1.dp, theme.gold.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = CineFlowIcons.Info,
                             contentDescription = null,
-                            tint = AboutCrimsonBright,
+                            tint = theme.gold,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                     Column {
                         Text(
                             text = "À propos · $appTitle",
-                            color = Color.White,
+                            color = theme.textOnSurface,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = "Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
-                            color = AboutMuted,
+                            color = mutedText,
                             fontSize = 11.sp
                         )
                     }
@@ -138,22 +136,83 @@ fun AboutContactDialog(
 
                 Text(
                     text = description,
-                    color = Color(0xFFE2E8F0),
+                    color = theme.textOnSurface.copy(alpha = 0.90f),
                     fontSize = 13.sp,
                     lineHeight = 19.sp
                 )
 
+                Surface(
+                    onClick = onOpenThemeCustomizer,
+                    color = theme.surfaceMuted,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, theme.gold.copy(alpha = 0.32f), RoundedCornerShape(14.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(theme.accent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = CineFlowIcons.Palette,
+                                    contentDescription = null,
+                                    tint = theme.gold,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "Apparence de l'application",
+                                    color = theme.textOnSurface,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Personnaliser le fond, cartes & accents",
+                                    color = mutedText,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        Surface(
+                            color = theme.accent,
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = "Couleurs",
+                                color = theme.textOnAccent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+
                 if (config.developerNote.isNotBlank()) {
                     Surface(
-                        color = AboutBg,
+                        color = theme.surfaceMuted,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, AboutBorder, RoundedCornerShape(12.dp))
+                            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
                     ) {
                         Text(
                             text = config.developerNote,
-                            color = AboutMuted,
+                            color = mutedText,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
                             modifier = Modifier.padding(12.dp)
@@ -161,7 +220,7 @@ fun AboutContactDialog(
                     }
                 }
 
-                HorizontalDivider(color = AboutBorder, thickness = 1.dp)
+                HorizontalDivider(color = borderColor, thickness = 1.dp)
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -170,12 +229,12 @@ fun AboutContactDialog(
                     Icon(
                         imageVector = CineFlowIcons.Email,
                         contentDescription = null,
-                        tint = AboutCrimsonBright,
+                        tint = theme.gold,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = "Nous contacter",
-                        color = Color.White,
+                        color = theme.textOnSurface,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -183,11 +242,11 @@ fun AboutContactDialog(
 
                 if (config.contactEmail.isNotBlank()) {
                     Surface(
-                        color = AboutBg,
+                        color = theme.surfaceMuted,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, AboutBorder, RoundedCornerShape(12.dp))
+                            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
                     ) {
                         Row(
                             modifier = Modifier.padding(12.dp),
@@ -197,13 +256,13 @@ fun AboutContactDialog(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Adresse e-mail",
-                                    color = AboutMuted,
+                                    color = mutedText,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
                                     text = config.contactEmail,
-                                    color = Color.White,
+                                    color = theme.textOnSurface,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -212,10 +271,10 @@ fun AboutContactDialog(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 TextButton(onClick = { copyEmailToClipboard(context, config.contactEmail) }) {
-                                    Text("Copier", color = AboutMuted, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                    Text("Copier", color = mutedText, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                                 }
                                 TextButton(onClick = { openSafeMailto(context, config.contactEmail, appTitle) }) {
-                                    Text("Écrire", color = AboutCrimsonBright, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text("Écrire", color = theme.gold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
                             }
                         }
@@ -225,7 +284,10 @@ fun AboutContactDialog(
                 if (config.contactUrl.isNotBlank() && SocialVideoUrlHelper.isSafeExternalHttpsUrl(config.contactUrl)) {
                     Button(
                         onClick = { openSafeContactUrl(context, config.contactUrl) },
-                        colors = ButtonDefaults.buttonColors(containerColor = AboutCrimson),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = theme.accent,
+                            contentColor = theme.textOnAccent
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -245,7 +307,7 @@ fun AboutContactDialog(
                 if (config.contactEmail.isBlank() && config.contactUrl.isBlank()) {
                     Text(
                         text = "Aucun canal de contact externe configuré pour le moment. Vous pouvez aussi laisser un message dans l'onglet Social.",
-                        color = AboutSubtle,
+                        color = subtleText,
                         fontSize = 12.sp
                     )
                 }
@@ -253,7 +315,7 @@ fun AboutContactDialog(
                 if (config.availabilityNote.isNotBlank()) {
                     Text(
                         text = config.availabilityNote,
-                        color = AboutMuted,
+                        color = mutedText,
                         fontSize = 11.sp
                     )
                 }
@@ -261,33 +323,35 @@ fun AboutContactDialog(
                 if (showDonateButton) {
                     Button(
                         onClick = onOpenDonate,
-                        colors = ButtonDefaults.buttonColors(containerColor = AboutCrimson),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = theme.accent,
+                            contentColor = theme.textOnAccent
+                        ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, Color(0x66EAB84B), RoundedCornerShape(14.dp))
+                            .border(1.dp, theme.gold.copy(alpha = 0.42f), RoundedCornerShape(14.dp))
                     ) {
                         Icon(
                             imageVector = CineFlowIcons.Favorite,
                             contentDescription = null,
-                            tint = AboutCrimsonBright,
+                            tint = theme.gold,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = "Soutenir Animstream",
-                            color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
 
                 Surface(
-                    color = AboutBg,
+                    color = theme.surfaceMuted,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, AboutBorder, RoundedCornerShape(12.dp))
+                        .border(1.dp, borderColor, RoundedCornerShape(12.dp))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -302,7 +366,7 @@ fun AboutContactDialog(
                         )
                         Text(
                             text = "100% sans publicité · Aucun compte requis · Connexions sécurisées",
-                            color = Color(0xFFCBD5E1),
+                            color = theme.textOnSurface.copy(alpha = 0.82f),
                             fontSize = 11.sp
                         )
                     }
@@ -313,7 +377,7 @@ fun AboutContactDialog(
                     horizontalArrangement = Arrangement.End
                 ) {
                     TextButton(onClick = onDismiss) {
-                        Text("Fermer", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("Fermer", color = theme.textOnSurface, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

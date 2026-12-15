@@ -61,17 +61,17 @@ export const ReportModal: React.FC<ReportModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md bg-[#2B192A] border border-white/15 rounded-3xl p-6 shadow-2xl space-y-5">
+      <div className="w-full max-w-md bg-[var(--as-surface-muted)] text-[var(--as-surface-text)] border border-white/15 rounded-3xl p-6 shadow-2xl space-y-5">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-[#5F222A] text-[#EAB84B] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-full bg-[var(--as-accent)] text-[var(--as-gold)] flex items-center justify-center shrink-0">
               <Flag className="w-5 h-5" />
             </div>
             <div>
-              <h2 id="report-modal-title" className="font-display text-lg font-bold text-white">
+              <h2 id="report-modal-title" className="font-display text-lg font-bold text-[var(--as-surface-text)]">
                 Signaler un problème
               </h2>
-              <p className="text-xs text-white/75 line-clamp-1">
+              <p className="text-xs text-[var(--as-surface-text)]/75 line-clamp-1">
                 {workTitle}
                 {episodeLabel ? ` · ${episodeLabel}` : ''}
               </p>
@@ -82,7 +82,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Fermer"
-            className="p-2 rounded-full text-white/75 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            className="p-2 rounded-full text-[var(--as-surface-text)]/75 hover:text-[var(--as-surface-text)] hover:bg-white/10 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -90,7 +90,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2">
-            <span className="block text-xs font-medium text-white/85">Type de problème</span>
+            <span className="block text-xs font-medium text-[var(--as-surface-text)]/85">Type de problème</span>
             <div className="grid grid-cols-1 gap-2">
               {REPORT_REASONS.map(option => (
                 <button
@@ -99,8 +99,8 @@ export const ReportModal: React.FC<ReportModalProps> = ({
                   onClick={() => setReason(option.id)}
                   className={`text-left px-4 py-2.5 rounded-2xl text-xs font-semibold border transition-colors cursor-pointer ${
                     reason === option.id
-                      ? 'bg-[#5F222A] border-[#EAB84B]/50 text-white'
-                      : 'bg-[#3A2338] border-white/10 text-white/85 hover:border-white/25'
+                      ? 'bg-[var(--as-accent)] border-[var(--as-gold)]/50 text-[var(--as-accent-text)]'
+                      : 'bg-[var(--as-surface)] border-white/10 text-[var(--as-surface-text)]/85 hover:border-white/25'
                   }`}
                 >
                   {option.label}
@@ -110,7 +110,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="report-details" className="block text-xs font-medium text-white/85">
+            <label htmlFor="report-details" className="block text-xs font-medium text-[var(--as-surface-text)]/85">
               Précisions (optionnel)
             </label>
             <textarea
@@ -120,12 +120,12 @@ export const ReportModal: React.FC<ReportModalProps> = ({
               value={details}
               onChange={e => setDetails(e.target.value)}
               placeholder="Décrivez brièvement l’erreur rencontrée…"
-              className="w-full bg-[#3A2338] border border-white/15 rounded-2xl p-3 text-sm text-white placeholder-white/50 focus:outline-none focus:border-[#EAB84B] resize-none"
+              className="w-full bg-[var(--as-surface)] border border-white/15 rounded-2xl p-3 text-sm text-[var(--as-surface-text)] placeholder:text-[var(--as-surface-text)]/50 focus:outline-none focus:border-[var(--as-gold)] resize-none"
             />
           </div>
 
-          <p className="text-[11px] text-white/75">
-            Envoyé avec votre identifiant <span className="text-[#EAB84B] font-semibold">{identity.visitorLabel}</span>. Vous serez notifié dès que ce signalement sera réglé.
+          <p className="text-[11px] text-[var(--as-surface-text)]/75">
+            Envoyé avec votre identifiant <span className="text-[var(--as-gold)] font-semibold">{identity.visitorLabel}</span>. Vous serez notifié dès que ce signalement sera réglé.
           </p>
 
           {error && (
@@ -138,14 +138,14 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2.5 rounded-full text-sm font-medium text-white/80 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+              className="px-4 py-2.5 rounded-full text-sm font-medium text-[var(--as-surface-text)]/80 hover:text-[var(--as-surface-text)] hover:bg-white/10 transition-colors cursor-pointer"
             >
               Annuler
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-semibold bg-[#5F222A] hover:bg-[#7A2B36] disabled:opacity-60 text-white transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-semibold bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] disabled:opacity-60 text-[var(--as-accent-text)] transition-colors cursor-pointer"
             >
               {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
               Envoyer le signalement

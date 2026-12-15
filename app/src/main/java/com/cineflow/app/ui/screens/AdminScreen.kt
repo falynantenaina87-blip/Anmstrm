@@ -49,6 +49,7 @@ import com.cineflow.app.data.repository.SocialRepository
 import com.cineflow.app.data.repository.SupabaseCatalogRepository
 import com.cineflow.app.ui.components.formatCommunityDate
 import com.cineflow.app.ui.icons.CineFlowIcons
+import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -56,14 +57,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-private val AdminBg = Color(0xFF2B192A)
-private val AdminSurface = Color(0xFF3A2338)
-private val AdminBorder = Color(0x26FFFFFF)
-private val AdminCrimson = Color(0xFF5F222A)
-private val AdminCrimsonBright = Color(0xFFEAB84B)
-private val AdminMuted = Color(0xFFDCD9EA)
-private val AdminSubtle = Color(0xFFB4B0C8)
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -90,6 +83,10 @@ fun AdminScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+    val subtleOnSurface = theme.textOnSurface.copy(alpha = 0.65f)
     val firebaseConfigured = remember { FirebaseCommunityClient.isConfigured(context) }
     val auth = remember(firebaseConfigured) {
         if (firebaseConfigured) FirebaseCommunityClient.getAuth(context) else null
@@ -388,14 +385,14 @@ fun AdminScreen(
     pendingDeleteComment?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDeleteComment = null },
-            containerColor = AdminSurface,
-            titleContentColor = Color.White,
-            textContentColor = Color(0xFFE4E4E7),
+            containerColor = theme.surface,
+            titleContentColor = theme.textOnSurface,
+            textContentColor = theme.textOnSurface.copy(alpha = 0.88f),
             title = { Text("Supprimer ce commentaire ?", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     text = "${target.visitorLabel} : « ${target.content.take(120)} »",
-                    color = AdminMuted,
+                    color = mutedOnSurface,
                     fontSize = 13.sp
                 )
             },
@@ -417,30 +414,33 @@ fun AdminScreen(
                             busyItemId = null
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AdminCrimson)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = theme.accent,
+                        contentColor = theme.textOnAccent
+                    )
                 ) {
                     Text("Supprimer", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteComment = null }) {
-                    Text("Annuler", color = AdminMuted)
+                    Text("Annuler", color = mutedOnSurface)
                 }
             }
         )
     }
 
     Scaffold(
-        containerColor = AdminBg,
+        containerColor = theme.surfaceMuted,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = AdminBg),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = theme.surfaceMuted),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Retour",
-                            tint = Color.White
+                            tint = theme.textOnSurface
                         )
                     }
                 },
@@ -453,12 +453,12 @@ fun AdminScreen(
                             Icon(
                                 imageVector = CineFlowIcons.Shield,
                                 contentDescription = null,
-                                tint = AdminCrimsonBright,
+                                tint = theme.gold,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
                                 text = "Administration",
-                                color = Color.White,
+                                color = theme.textOnSurface,
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -467,7 +467,7 @@ fun AdminScreen(
                         if (!email.isNullOrBlank()) {
                             Text(
                                 text = email,
-                                color = AdminMuted,
+                                color = mutedOnSurface,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -481,7 +481,7 @@ fun AdminScreen(
                             Icon(
                                 imageVector = Icons.Default.Refresh,
                                 contentDescription = "Actualiser",
-                                tint = AdminMuted
+                                tint = mutedOnSurface
                             )
                         }
                         IconButton(onClick = {
@@ -491,7 +491,7 @@ fun AdminScreen(
                             Icon(
                                 imageVector = CineFlowIcons.Logout,
                                 contentDescription = "Déconnexion",
-                                tint = AdminCrimsonBright
+                                tint = theme.gold
                             )
                         }
                     }
@@ -520,11 +520,11 @@ fun AdminScreen(
             if (user == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Surface(
-                        color = AdminSurface,
+                        color = theme.surface,
                         shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, AdminBorder, RoundedCornerShape(18.dp))
+                            .border(1.dp, borderCol, RoundedCornerShape(18.dp))
                     ) {
                         Column(
                             modifier = Modifier.padding(22.dp),
@@ -534,18 +534,18 @@ fun AdminScreen(
                             Icon(
                                 imageVector = CineFlowIcons.Shield,
                                 contentDescription = null,
-                                tint = AdminCrimsonBright,
+                                tint = theme.gold,
                                 modifier = Modifier.size(36.dp)
                             )
                             Text(
                                 text = "Connexion administrateur requise",
-                                color = Color.White,
+                                color = theme.textOnSurface,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = "Connectez-vous avec votre compte Google administrateur autorisé pour lire les signalements et répondre aux commentaires.",
-                                color = AdminMuted,
+                                color = mutedOnSurface,
                                 fontSize = 13.sp
                             )
                             if (!authError.isNullOrBlank()) {
@@ -578,7 +578,10 @@ fun AdminScreen(
                                         isSigningIn = false
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = AdminCrimson),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = theme.accent,
+                                    contentColor = theme.textOnAccent
+                                ),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -586,7 +589,7 @@ fun AdminScreen(
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
-                                        color = Color.White
+                                        color = theme.textOnAccent
                                     )
                                     Spacer(Modifier.width(8.dp))
                                 } else {
@@ -616,14 +619,14 @@ fun AdminScreen(
                 item {
                     Surface(
                         onClick = { activeSection = 0 },
-                        color = if (activeSection == 0) AdminCrimson else AdminSurface,
+                        color = if (activeSection == 0) theme.accent else theme.surface,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .border(1.dp, if (activeSection == 0) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                            .border(1.dp, if (activeSection == 0) theme.accent else borderCol, RoundedCornerShape(10.dp))
                     ) {
                         Text(
                             text = "Signal. ($openCount)",
-                            color = if (activeSection == 0) Color.White else AdminMuted,
+                            color = if (activeSection == 0) theme.textOnAccent else mutedOnSurface,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -634,14 +637,14 @@ fun AdminScreen(
                 item {
                     Surface(
                         onClick = { activeSection = 1 },
-                        color = if (activeSection == 1) AdminCrimson else AdminSurface,
+                        color = if (activeSection == 1) theme.accent else theme.surface,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .border(1.dp, if (activeSection == 1) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                            .border(1.dp, if (activeSection == 1) theme.accent else borderCol, RoundedCornerShape(10.dp))
                     ) {
                         Text(
                             text = "Avis ($unansweredCount)",
-                            color = if (activeSection == 1) Color.White else AdminMuted,
+                            color = if (activeSection == 1) theme.textOnAccent else mutedOnSurface,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -652,14 +655,14 @@ fun AdminScreen(
                 item {
                     Surface(
                         onClick = { activeSection = 2 },
-                        color = if (activeSection == 2) AdminCrimson else AdminSurface,
+                        color = if (activeSection == 2) theme.accent else theme.surface,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .border(1.dp, if (activeSection == 2) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                            .border(1.dp, if (activeSection == 2) theme.accent else borderCol, RoundedCornerShape(10.dp))
                     ) {
                         Text(
                             text = "Affiches (${firestorePosterIds.size})",
-                            color = if (activeSection == 2) Color.White else AdminMuted,
+                            color = if (activeSection == 2) theme.textOnAccent else mutedOnSurface,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -670,14 +673,14 @@ fun AdminScreen(
                 item {
                     Surface(
                         onClick = { activeSection = 3 },
-                        color = if (activeSection == 3) AdminCrimson else AdminSurface,
+                        color = if (activeSection == 3) theme.accent else theme.surface,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .border(1.dp, if (activeSection == 3) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                            .border(1.dp, if (activeSection == 3) theme.accent else borderCol, RoundedCornerShape(10.dp))
                     ) {
                         Text(
                             text = if (pendingRequestsCount > 0) "Social (${socialPosts.size}+$pendingRequestsCount)" else "Social (${socialPosts.size})",
-                            color = if (activeSection == 3) Color.White else AdminMuted,
+                            color = if (activeSection == 3) theme.textOnAccent else mutedOnSurface,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -688,14 +691,14 @@ fun AdminScreen(
                 item {
                     Surface(
                         onClick = { activeSection = 4 },
-                        color = if (activeSection == 4) AdminCrimson else AdminSurface,
+                        color = if (activeSection == 4) theme.accent else theme.surface,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .border(1.dp, if (activeSection == 4) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                            .border(1.dp, if (activeSection == 4) theme.accent else borderCol, RoundedCornerShape(10.dp))
                     ) {
                         Text(
                             text = if (monetizationConfig.hasDonateInfo) "Dons ✓" else "Dons",
-                            color = if (activeSection == 4) Color.White else AdminMuted,
+                            color = if (activeSection == 4) theme.textOnAccent else mutedOnSurface,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -706,14 +709,14 @@ fun AdminScreen(
                 item {
                     Surface(
                         onClick = { activeSection = 5 },
-                        color = if (activeSection == 5) AdminCrimson else AdminSurface,
+                        color = if (activeSection == 5) theme.accent else theme.surface,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .border(1.dp, if (activeSection == 5) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                            .border(1.dp, if (activeSection == 5) theme.accent else borderCol, RoundedCornerShape(10.dp))
                     ) {
                         Text(
                             text = if (appUpdateConfig.isUpdateAvailable(com.cineflow.app.BuildConfig.VERSION_CODE)) "MàJ !" else "MàJ & Obsolescence",
-                            color = if (activeSection == 5) Color.White else AdminMuted,
+                            color = if (activeSection == 5) theme.textOnAccent else mutedOnSurface,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -724,14 +727,14 @@ fun AdminScreen(
                 item {
                     Surface(
                         onClick = { activeSection = 6 },
-                        color = if (activeSection == 6) AdminCrimson else AdminSurface,
+                        color = if (activeSection == 6) theme.accent else theme.surface,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .border(1.dp, if (activeSection == 6) AdminCrimson else AdminBorder, RoundedCornerShape(10.dp))
+                            .border(1.dp, if (activeSection == 6) theme.accent else borderCol, RoundedCornerShape(10.dp))
                     ) {
                         Text(
                             text = "À propos",
-                            color = if (activeSection == 6) Color.White else AdminMuted,
+                            color = if (activeSection == 6) theme.textOnAccent else mutedOnSurface,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -750,10 +753,10 @@ fun AdminScreen(
                         onClick = { reportFilter = "open" },
                         label = { Text("À traiter ($openCount)") },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = AdminCrimson,
-                            selectedLabelColor = Color.White,
-                            containerColor = AdminSurface,
-                            labelColor = AdminMuted
+                            selectedContainerColor = theme.accent,
+                            selectedLabelColor = theme.textOnAccent,
+                            containerColor = theme.surface,
+                            labelColor = mutedOnSurface
                         )
                     )
                     FilterChip(
@@ -761,10 +764,10 @@ fun AdminScreen(
                         onClick = { reportFilter = "resolved" },
                         label = { Text("Réglés") },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = AdminCrimson,
-                            selectedLabelColor = Color.White,
-                            containerColor = AdminSurface,
-                            labelColor = AdminMuted
+                            selectedContainerColor = theme.accent,
+                            selectedLabelColor = theme.textOnAccent,
+                            containerColor = theme.surface,
+                            labelColor = mutedOnSurface
                         )
                     )
                     FilterChip(
@@ -772,10 +775,10 @@ fun AdminScreen(
                         onClick = { reportFilter = "all" },
                         label = { Text("Tous (${reports.size})") },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = AdminCrimson,
-                            selectedLabelColor = Color.White,
-                            containerColor = AdminSurface,
-                            labelColor = AdminMuted
+                            selectedContainerColor = theme.accent,
+                            selectedLabelColor = theme.textOnAccent,
+                            containerColor = theme.surface,
+                            labelColor = mutedOnSurface
                         )
                     )
                 }
@@ -786,10 +789,10 @@ fun AdminScreen(
                         onClick = { commentFilter = "unanswered" },
                         label = { Text("Sans réponse ($unansweredCount)") },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = AdminCrimson,
-                            selectedLabelColor = Color.White,
-                            containerColor = AdminSurface,
-                            labelColor = AdminMuted
+                            selectedContainerColor = theme.accent,
+                            selectedLabelColor = theme.textOnAccent,
+                            containerColor = theme.surface,
+                            labelColor = mutedOnSurface
                         )
                     )
                     FilterChip(
@@ -797,10 +800,10 @@ fun AdminScreen(
                         onClick = { commentFilter = "all" },
                         label = { Text("Tous (${comments.size})") },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = AdminCrimson,
-                            selectedLabelColor = Color.White,
-                            containerColor = AdminSurface,
-                            labelColor = AdminMuted
+                            selectedContainerColor = theme.accent,
+                            selectedLabelColor = theme.textOnAccent,
+                            containerColor = theme.surface,
+                            labelColor = mutedOnSurface
                         )
                     )
                 }
@@ -826,7 +829,7 @@ fun AdminScreen(
 
             if (isLoadingData && reports.isEmpty() && comments.isEmpty() && socialPosts.isEmpty() && animeRequests.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = AdminCrimson)
+                    CircularProgressIndicator(color = theme.accent)
                 }
             } else if (activeSection == 0) {
                 val displayedReports = remember(reports, reportFilter) {
@@ -840,7 +843,7 @@ fun AdminScreen(
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
                             text = "Aucun signalement dans cette catégorie.",
-                            color = AdminSubtle,
+                            color = subtleOnSurface,
                             fontSize = 14.sp
                         )
                     }
@@ -856,11 +859,11 @@ fun AdminScreen(
                             val draftNote = noteDrafts[report.id] ?: ""
 
                             Surface(
-                                color = AdminSurface,
+                                color = theme.surface,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, AdminBorder, RoundedCornerShape(14.dp))
+                                    .border(1.dp, borderCol, RoundedCornerShape(14.dp))
                             ) {
                                 Column(
                                     modifier = Modifier.padding(14.dp),
@@ -873,7 +876,7 @@ fun AdminScreen(
                                     ) {
                                         Text(
                                             text = report.workTitle,
-                                            color = Color.White,
+                                            color = theme.textOnSurface,
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
@@ -900,7 +903,7 @@ fun AdminScreen(
                                             append(report.reason.label)
                                             if (report.episodeLabel.isNotBlank()) append(" · ${report.episodeLabel}")
                                         },
-                                        color = AdminCrimsonBright,
+                                        color = theme.gold,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -908,14 +911,14 @@ fun AdminScreen(
                                     if (report.details.isNotBlank()) {
                                         Text(
                                             text = report.details,
-                                            color = Color(0xFFE4E4E7),
+                                            color = theme.textOnSurface.copy(alpha = 0.88f),
                                             fontSize = 13.sp
                                         )
                                     }
 
                                     Text(
                                         text = "${report.visitorLabel} · ${formatCommunityDate(report.createdAt)}",
-                                        color = AdminSubtle,
+                                        color = subtleOnSurface,
                                         fontSize = 11.sp
                                     )
 
@@ -928,12 +931,12 @@ fun AdminScreen(
                                             singleLine = true,
                                             label = { Text("Note pour l’utilisateur (optionnel)") },
                                             colors = OutlinedTextFieldDefaults.colors(
-                                                focusedBorderColor = AdminCrimson,
-                                                unfocusedBorderColor = AdminBorder,
-                                                focusedTextColor = Color.White,
-                                                unfocusedTextColor = Color.White,
-                                                focusedLabelColor = AdminCrimsonBright,
-                                                unfocusedLabelColor = AdminMuted
+                                                focusedBorderColor = theme.accent,
+                                                unfocusedBorderColor = borderCol,
+                                                focusedTextColor = theme.textOnSurface,
+                                                unfocusedTextColor = theme.textOnSurface,
+                                                focusedLabelColor = theme.gold,
+                                                unfocusedLabelColor = mutedOnSurface
                                             ),
                                             modifier = Modifier.fillMaxWidth()
                                         )
@@ -1012,7 +1015,7 @@ fun AdminScreen(
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
                             text = "Aucun commentaire à afficher.",
-                            color = AdminSubtle,
+                            color = subtleOnSurface,
                             fontSize = 14.sp
                         )
                     }
@@ -1027,11 +1030,11 @@ fun AdminScreen(
                             val replyText = replyDrafts[comment.id] ?: ""
 
                             Surface(
-                                color = AdminSurface,
+                                color = theme.surface,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, AdminBorder, RoundedCornerShape(14.dp))
+                                    .border(1.dp, borderCol, RoundedCornerShape(14.dp))
                             ) {
                                 Column(
                                     modifier = Modifier.padding(14.dp),
@@ -1045,7 +1048,7 @@ fun AdminScreen(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = comment.workTitle,
-                                                color = AdminCrimsonBright,
+                                                color = theme.gold,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,
@@ -1053,7 +1056,7 @@ fun AdminScreen(
                                             )
                                             Text(
                                                 text = "${comment.visitorLabel} · ${formatCommunityDate(comment.createdAt)}",
-                                                color = AdminSubtle,
+                                                color = subtleOnSurface,
                                                 fontSize = 11.sp
                                             )
                                         }
@@ -1073,7 +1076,7 @@ fun AdminScreen(
 
                                     Text(
                                         text = comment.content,
-                                        color = Color.White,
+                                        color = theme.textOnSurface,
                                         fontSize = 13.sp,
                                         lineHeight = 18.sp
                                     )
@@ -1086,12 +1089,12 @@ fun AdminScreen(
                                         maxLines = 3,
                                         label = { Text("Réponse administrateur") },
                                         colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = AdminCrimson,
-                                            unfocusedBorderColor = AdminBorder,
-                                            focusedTextColor = Color.White,
-                                            unfocusedTextColor = Color.White,
-                                            focusedLabelColor = AdminCrimsonBright,
-                                            unfocusedLabelColor = AdminMuted
+                                            focusedBorderColor = theme.accent,
+                                            unfocusedBorderColor = borderCol,
+                                            focusedTextColor = theme.textOnSurface,
+                                            unfocusedTextColor = theme.textOnSurface,
+                                            focusedLabelColor = theme.gold,
+                                            unfocusedLabelColor = mutedOnSurface
                                         ),
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -1125,7 +1128,10 @@ fun AdminScreen(
                                                 busyItemId = null
                                             }
                                         },
-                                        colors = ButtonDefaults.buttonColors(containerColor = AdminCrimson),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = theme.accent,
+                                            contentColor = theme.textOnAccent
+                                        ),
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.align(Alignment.End)
                                     ) {
@@ -1133,7 +1139,7 @@ fun AdminScreen(
                                             CircularProgressIndicator(
                                                 modifier = Modifier.size(14.dp),
                                                 strokeWidth = 2.dp,
-                                                color = Color.White
+                                                color = theme.textOnAccent
                                             )
                                             Spacer(Modifier.width(6.dp))
                                         }
@@ -1182,11 +1188,11 @@ fun AdminScreen(
                 ) {
                     item {
                         Surface(
-                            color = AdminSurface,
+                            color = theme.surface,
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, AdminBorder, RoundedCornerShape(16.dp))
+                                .border(1.dp, borderCol, RoundedCornerShape(16.dp))
                         ) {
                             Column(
                                 modifier = Modifier.padding(16.dp),
@@ -1199,12 +1205,12 @@ fun AdminScreen(
                                     Icon(
                                         imageVector = CineFlowIcons.CloudDownload,
                                         contentDescription = null,
-                                        tint = AdminCrimsonBright,
+                                        tint = theme.gold,
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Text(
                                         text = "Cache d'affiches TMDB -> Firestore",
-                                        color = Color.White,
+                                        color = theme.textOnSurface,
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -1212,7 +1218,7 @@ fun AdminScreen(
 
                                 Text(
                                     text = "Importe les URLs d'affiches TMDB/AniList dans Firestore (/anime_posters). Les utilisateurs chargent ensuite les images directement depuis Firestore puis Room sans rappeler l'API TMDB.",
-                                    color = AdminMuted,
+                                    color = mutedOnSurface,
                                     fontSize = 12.sp,
                                     lineHeight = 17.sp
                                 )
@@ -1222,31 +1228,31 @@ fun AdminScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Surface(
-                                        color = AdminBg,
+                                        color = theme.surfaceMuted,
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .border(1.dp, AdminBorder, RoundedCornerShape(10.dp))
+                                            .border(1.dp, borderCol, RoundedCornerShape(10.dp))
                                     ) {
                                         Column(modifier = Modifier.padding(10.dp)) {
-                                            Text("Catalogue", color = AdminSubtle, fontSize = 10.sp)
+                                            Text("Catalogue", color = subtleOnSurface, fontSize = 10.sp)
                                             Text(
                                                 text = "$catalogTotalCount",
-                                                color = Color.White,
+                                                color = theme.textOnSurface,
                                                 fontSize = 16.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
                                     }
                                     Surface(
-                                        color = AdminBg,
+                                        color = theme.surfaceMuted,
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .border(1.dp, AdminBorder, RoundedCornerShape(10.dp))
+                                            .border(1.dp, borderCol, RoundedCornerShape(10.dp))
                                     ) {
                                         Column(modifier = Modifier.padding(10.dp)) {
-                                            Text("Firestore", color = AdminSubtle, fontSize = 10.sp)
+                                            Text("Firestore", color = subtleOnSurface, fontSize = 10.sp)
                                             Text(
                                                 text = "${firestorePosterIds.size}",
                                                 color = Color(0xFF34D399),
@@ -1256,17 +1262,17 @@ fun AdminScreen(
                                         }
                                     }
                                     Surface(
-                                        color = AdminBg,
+                                        color = theme.surfaceMuted,
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .border(1.dp, AdminBorder, RoundedCornerShape(10.dp))
+                                            .border(1.dp, borderCol, RoundedCornerShape(10.dp))
                                     ) {
                                         Column(modifier = Modifier.padding(10.dp)) {
-                                            Text("Cache local", color = AdminSubtle, fontSize = 10.sp)
+                                            Text("Cache local", color = subtleOnSurface, fontSize = 10.sp)
                                             Text(
                                                 text = "$roomPosterCount",
-                                                color = AdminCrimsonBright,
+                                                color = theme.gold,
                                                 fontSize = 16.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -1282,13 +1288,13 @@ fun AdminScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = "Ré-importer les animés déjà présents",
-                                            color = Color.White,
+                                            color = theme.textOnSurface,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
                                             text = "Laissez désactivé pour reprendre uniquement les manquants.",
-                                            color = AdminSubtle,
+                                            color = subtleOnSurface,
                                             fontSize = 11.sp
                                         )
                                     }
@@ -1309,16 +1315,16 @@ fun AdminScreen(
                                         if (importTotal > 0) {
                                             LinearProgressIndicator(
                                                 progress = { progress },
-                                                color = AdminCrimson,
-                                                trackColor = AdminBorder,
+                                                color = theme.accent,
+                                                trackColor = borderCol,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(6.dp)
                                             )
                                         } else {
                                             LinearProgressIndicator(
-                                                color = AdminCrimson,
-                                                trackColor = AdminBorder,
+                                                color = theme.accent,
+                                                trackColor = borderCol,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(6.dp)
@@ -1330,14 +1336,14 @@ fun AdminScreen(
                                             } else {
                                                 importCurrentTitle.ifBlank { "Préparation de l'import…" }
                                             },
-                                            color = Color.White,
+                                            color = theme.textOnSurface,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         if (importCurrentTitle.isNotBlank() && importTotal > 0) {
                                             Text(
                                                 text = "En cours : $importCurrentTitle",
-                                                color = AdminMuted,
+                                                color = mutedOnSurface,
                                                 fontSize = 11.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -1383,7 +1389,10 @@ fun AdminScreen(
                                     if (!isImportingPosters) {
                                         Button(
                                             onClick = { startPosterBatchImport() },
-                                            colors = ButtonDefaults.buttonColors(containerColor = AdminCrimson),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = theme.accent,
+                                                contentColor = theme.textOnAccent
+                                            ),
                                             shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier.weight(1f)
                                         ) {
@@ -1442,20 +1451,20 @@ fun AdminScreen(
                                             CircularProgressIndicator(
                                                 modifier = Modifier.size(14.dp),
                                                 strokeWidth = 2.dp,
-                                                color = AdminCrimsonBright
+                                                color = theme.gold
                                             )
                                         } else {
                                             Icon(
                                                 imageVector = Icons.Default.Refresh,
                                                 contentDescription = "Synchroniser",
-                                                tint = Color.White,
+                                                tint = theme.textOnSurface,
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         }
                                     }
                                 }
 
-                                HorizontalDivider(color = AdminBorder, thickness = 1.dp)
+                                HorizontalDivider(color = borderCol, thickness = 1.dp)
 
                                 OutlinedButton(
                                     enabled = !isImportingPosters && !isSyncingPosters,
@@ -1487,7 +1496,7 @@ fun AdminScreen(
                                 ) {
                                     Text(
                                         text = "Publier cache accueil Firestore (Populaires & Nouveautés)",
-                                        color = Color.White,
+                                        color = theme.textOnSurface,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
                                     )

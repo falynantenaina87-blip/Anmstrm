@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 import kotlin.math.abs
 
 data class AnimeAuraColors(
@@ -105,9 +106,9 @@ fun resolveAnimeAura(seed: String, genres: List<String> = emptyList()): AnimeAur
 fun ShimmerProgressBar(
     progress: Float?,
     modifier: Modifier = Modifier,
-    accentColor: Color = Color(0xFF5F222A),
-    secondaryColor: Color = Color(0xFFEAB84B),
-    trackColor: Color = Color(0xFF2B192A),
+    accentColor: Color = LocalAnimstreamTheme.current.accent,
+    secondaryColor: Color = LocalAnimstreamTheme.current.gold,
+    trackColor: Color = LocalAnimstreamTheme.current.surfaceMuted,
     height: Dp = 6.dp
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "shimmerBar")
@@ -189,7 +190,7 @@ fun ShimmerProgressBar(
 fun CircularVaultProgressRing(
     completed: Int,
     total: Int,
-    accentColor: Color = Color(0xFFEAB84B),
+    accentColor: Color = LocalAnimstreamTheme.current.gold,
     size: Dp = 44.dp,
     modifier: Modifier = Modifier
 ) {
@@ -239,7 +240,7 @@ fun CircularVaultProgressRing(
 fun NeonTagBadge(
     text: String,
     accentColor: Color,
-    containerColor: Color = Color(0xCC2B192A),
+    containerColor: Color = LocalAnimstreamTheme.current.surfaceMuted.copy(alpha = 0.85f),
     modifier: Modifier = Modifier
 ) {
     Surface(

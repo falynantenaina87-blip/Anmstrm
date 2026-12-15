@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, Check, Heart, Info, RefreshCw, Trash2, X } from 'lucide-react';
+import { Bell, Check, Heart, Info, Palette, RefreshCw, Trash2, X } from 'lucide-react';
 import { AnimstreamScriptWordmark, PopcornBucketIcon } from './IntroSplash';
 import { VisitorNotification } from '../services/communityService';
 
@@ -10,6 +10,7 @@ interface NavbarProps {
   onBrandClick: () => void;
   showDonateButton: boolean;
   onOpenDonate: () => void;
+  onOpenThemeCustomizer: () => void;
   onOpenInfo: () => void;
   onRefresh: () => void;
   isRefreshing: boolean;
@@ -36,6 +37,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onBrandClick,
   showDonateButton,
   onOpenDonate,
+  onOpenThemeCustomizer,
   onOpenInfo,
   onRefresh,
   isRefreshing,
@@ -68,45 +70,56 @@ export const Navbar: React.FC<NavbarProps> = ({
   }, [notifOpen]);
 
   return (
-    <header className="sticky top-0 z-40 bg-[#3A2338] border-b border-black/25 shadow-lg px-2.5 sm:px-6 lg:px-8">
-      <div className="max-w-7xl mx-auto h-16 flex items-center justify-between gap-1.5 sm:gap-2">
+    <header className="sticky top-0 z-40 bg-[var(--as-surface)] border-b border-black/25 shadow-lg px-2.5 sm:px-6 lg:px-8 transition-colors">
+      <div className="max-w-7xl mx-auto h-16 flex items-center justify-between gap-1 sm:gap-2">
         {/* Left: Popcorn emblem + golden ANIMESTREAM wordmark */}
         <button
           type="button"
           onClick={onBrandClick}
-          className="flex items-center gap-1.5 sm:gap-2 text-left whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EAB84B] rounded-xl py-1 pr-1 sm:pr-2"
+          className="flex items-center gap-1.5 sm:gap-2 text-left whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--as-gold)] rounded-xl py-1 pr-1 sm:pr-2"
           aria-label="Accueil Animstream"
         >
-          <PopcornBucketIcon className="w-9 h-9 sm:w-10 sm:h-10 shrink-0" />
+          <PopcornBucketIcon className="w-8 h-8 sm:w-10 sm:h-10 shrink-0" />
           <AnimstreamScriptWordmark className="h-5 sm:h-7 w-auto shrink-0" />
         </button>
 
-        {/* Right: Bell, Info, Refresh, plus conditional Red Heart for Donations when enabled */}
-        <div className="flex items-center gap-0 sm:gap-1.5 shrink-0">
-          {/* 1. Notifications Bell */}
+        {/* Right: Theme Palette, Notifications Bell, Info, Refresh, plus conditional Red Heart for Donations */}
+        <div className="flex items-center gap-0 sm:gap-1 shrink-0">
+          {/* 1. Theme Color Customizer */}
+          <button
+            type="button"
+            onClick={onOpenThemeCustomizer}
+            aria-label="Personnaliser les couleurs"
+            title="Couleurs de l’application"
+            className="w-9 h-9 sm:w-11 sm:h-11 rounded-full hover:bg-white/10 text-[var(--as-gold)] flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <Palette className="w-[18px] h-[18px] sm:w-6 sm:h-6" strokeWidth={2.1} />
+          </button>
+
+          {/* 2. Notifications Bell */}
           <div className="relative" ref={notifBoxRef}>
             <button
               type="button"
               onClick={() => setNotifOpen(prev => !prev)}
               aria-label="Notifications"
               title="Notifications"
-              className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-full hover:bg-white/10 text-[#EAB84B] flex items-center justify-center transition-colors cursor-pointer"
+              className="relative w-9 h-9 sm:w-11 sm:h-11 rounded-full hover:bg-white/10 text-[var(--as-gold)] flex items-center justify-center transition-colors cursor-pointer"
             >
-              <Bell className="w-5 h-5 sm:w-6 sm:h-6" strokeWidth={2} />
+              <Bell className="w-[18px] h-[18px] sm:w-6 sm:h-6" strokeWidth={2} />
               {unreadCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow">
+                <span className="absolute top-1 right-1 sm:top-1.5 sm:right-1.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow">
                   {unreadCount}
                 </span>
               )}
             </button>
 
             {notifOpen && (
-              <div className="fixed sm:absolute right-3 sm:right-0 top-16 sm:top-full mt-1 sm:mt-2 w-[calc(100vw-24px)] max-w-sm sm:w-96 bg-[#2B192A] border border-white/15 rounded-2xl shadow-2xl overflow-hidden z-50">
-                <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2 bg-[#3A2338]">
+              <div className="fixed sm:absolute right-3 sm:right-0 top-16 sm:top-full mt-1 sm:mt-2 w-[calc(100vw-24px)] max-w-sm sm:w-96 bg-[var(--as-surface-muted)] border border-white/15 rounded-2xl shadow-2xl overflow-hidden z-50">
+                <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2 bg-[var(--as-surface)]">
                   <div>
                     <h3 className="font-display text-sm font-bold text-white">Notifications</h3>
                     <p className="text-[11px] text-white/70">
-                      Identifiant : <span className="text-[#EAB84B] font-semibold">{visitorLabel}</span>
+                      Identifiant : <span className="text-[var(--as-gold)] font-semibold">{visitorLabel}</span>
                     </p>
                   </div>
                   <button
@@ -128,7 +141,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     notifications.map(notif => (
                       <div
                         key={notif.id}
-                        className={`p-4 space-y-2 ${notif.read ? 'bg-transparent' : 'bg-[#5F222A]/40'}`}
+                        className={`p-4 space-y-2 ${notif.read ? 'bg-transparent' : 'bg-[var(--as-accent)]/40'}`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <p className="text-xs text-white/95 leading-relaxed">{notif.message}</p>
@@ -166,42 +179,42 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
           </div>
 
-          {/* 2. Info / À propos */}
+          {/* 3. Info / À propos */}
           <button
             type="button"
             onClick={onOpenInfo}
             aria-label="À propos et support"
             title="À propos et contact"
-            className="w-10 h-10 sm:w-11 sm:h-11 rounded-full hover:bg-white/10 text-[#EAB84B] flex items-center justify-center transition-colors cursor-pointer"
+            className="w-9 h-9 sm:w-11 sm:h-11 rounded-full hover:bg-white/10 text-[var(--as-gold)] flex items-center justify-center transition-colors cursor-pointer"
           >
-            <Info className="w-5 h-5 sm:w-6 sm:h-6" strokeWidth={2.2} />
+            <Info className="w-[18px] h-[18px] sm:w-6 sm:h-6" strokeWidth={2.2} />
           </button>
 
-          {/* 3. Refresh Catalog */}
+          {/* 4. Refresh Catalog */}
           <button
             type="button"
             onClick={onRefresh}
             disabled={isRefreshing}
             aria-label="Actualiser le catalogue"
             title="Actualiser"
-            className="w-10 h-10 sm:w-11 sm:h-11 rounded-full hover:bg-white/10 text-[#EAB84B] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60"
+            className="w-9 h-9 sm:w-11 sm:h-11 rounded-full hover:bg-white/10 text-[var(--as-gold)] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60"
           >
             <RefreshCw
-              className={`w-5 h-5 sm:w-6 sm:h-6 ${isRefreshing ? 'animate-spin' : ''}`}
+              className={`w-[18px] h-[18px] sm:w-6 sm:h-6 ${isRefreshing ? 'animate-spin' : ''}`}
               strokeWidth={2.3}
             />
           </button>
 
-          {/* 4. Red Heart Donations shortcut (only visible when donations are enabled) */}
+          {/* 5. Red Heart Donations shortcut (only visible when donations are enabled) */}
           {showDonateButton && (
             <button
               type="button"
               onClick={onOpenDonate}
               aria-label="Soutenir Animstream"
               title="Soutenir le projet"
-              className="w-10 h-10 sm:w-11 sm:h-11 rounded-full hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer"
+              className="w-9 h-9 sm:w-11 sm:h-11 rounded-full hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer"
             >
-              <Heart className="w-5 h-5 sm:w-6 sm:h-6 fill-[#DC2626] text-[#DC2626]" />
+              <Heart className="w-[18px] h-[18px] sm:w-6 sm:h-6 fill-[#DC2626] text-[#DC2626]" />
             </button>
           )}
         </div>
@@ -231,7 +244,7 @@ export const BottomCapsuleDock: React.FC<BottomCapsuleDockProps> = ({
     <div className="fixed bottom-4 inset-x-0 z-40 flex justify-center px-4 pointer-events-none">
       <nav
         aria-label="Navigation principale"
-        className="pointer-events-auto inline-flex items-center gap-1 bg-[#3A2338]/95 backdrop-blur-md border border-white/10 rounded-full p-1.5 shadow-[0_14px_34px_rgba(18,10,20,0.6)]"
+        className="pointer-events-auto inline-flex items-center gap-1 bg-[var(--as-surface)]/95 backdrop-blur-md border border-white/10 rounded-full p-1.5 shadow-[0_14px_34px_rgba(18,10,20,0.6)] transition-colors"
       >
         {items.map(item => {
           const isActive = activeTab === item.id;
@@ -242,7 +255,7 @@ export const BottomCapsuleDock: React.FC<BottomCapsuleDockProps> = ({
               onClick={() => onSelectTab(item.id)}
               className={`min-h-[44px] px-5 sm:px-7 py-2 rounded-full font-display text-sm sm:text-base font-medium transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
                 isActive
-                  ? 'bg-[#5F222A] text-white shadow-inner font-semibold'
+                  ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)] shadow-inner font-semibold'
                   : 'text-white/90 hover:text-white hover:bg-white/10'
               }`}
             >

@@ -58,19 +58,11 @@ import com.cineflow.app.ui.components.formatCommunityDate
 import com.cineflow.app.ui.components.formatRemainingExpiryLabel
 import com.cineflow.app.ui.components.rememberHapticTrigger
 import com.cineflow.app.ui.icons.CineFlowIcons
+import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 import kotlinx.coroutines.launch
 
-private val SocialBg = Color(0xFF585776)
-private val SocialSurface = Color(0xFF3A2338)
-private val SocialSurfaceAlt = Color(0xFF2B192A)
-private val SocialBorder = Color(0x26FFFFFF)
-private val SocialCrimson = Color(0xFF5F222A)
-private val SocialCrimsonBright = Color(0xFFEAB84B)
-private val SocialTextMuted = Color(0xFFDCD9EA)
-private val SocialTextSubtle = Color(0xFFB4B0C8)
-
 private fun postTypeAccent(type: SocialPostType): Color = when (type) {
-    SocialPostType.ANNOUNCEMENT -> Color(0xFFEAB84B)
+    SocialPostType.ANNOUNCEMENT -> Color(0xFFFBBF24)
     SocialPostType.ANIME_RELEASE -> Color(0xFF38BDF8)
     SocialPostType.POLL -> Color(0xFFA855F7)
     SocialPostType.QUIZ -> Color(0xFFF59E0B)
@@ -200,10 +192,17 @@ fun SocialScreen(
         }
     }
 
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnBg = theme.textOnBg.copy(alpha = 0.80f)
+    val subtleOnBg = theme.textOnBg.copy(alpha = 0.65f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+    val subtleOnSurface = theme.textOnSurface.copy(alpha = 0.65f)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SocialBg)
+            .background(theme.bg)
             .statusBarsPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
@@ -216,14 +215,14 @@ fun SocialScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Espace Social",
-                    color = Color.White,
+                    color = theme.textOnBg,
                     fontSize = 21.sp,
                     fontWeight = FontWeight.Black,
                     letterSpacing = (-0.4).sp
                 )
                 Text(
                     text = "Annonces, sondages, quiz, vidéos & débats",
-                    color = SocialTextMuted,
+                    color = mutedOnBg,
                     fontSize = 11.sp
                 )
             }
@@ -235,9 +234,9 @@ fun SocialScreen(
                 if (monetizationConfig.hasDonateInfo) {
                     Surface(
                         onClick = { showSupportDialog = true },
-                        color = SocialCrimson,
+                        color = theme.accent,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.border(1.dp, Color(0x66EAB84B), RoundedCornerShape(12.dp))
+                        modifier = Modifier.border(1.dp, theme.gold.copy(alpha = 0.40f), RoundedCornerShape(12.dp))
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
@@ -247,12 +246,12 @@ fun SocialScreen(
                             Icon(
                                 imageVector = CineFlowIcons.Favorite,
                                 contentDescription = "Soutenir Animstream",
-                                tint = SocialCrimsonBright,
+                                tint = theme.gold,
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 text = "Soutenir",
-                                color = Color.White,
+                                color = theme.textOnAccent,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -262,9 +261,9 @@ fun SocialScreen(
 
                 Surface(
                     onClick = { showPseudoDialog = true },
-                    color = SocialSurface,
+                    color = theme.surface,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.border(1.dp, SocialBorder, RoundedCornerShape(12.dp))
+                    modifier = Modifier.border(1.dp, borderCol, RoundedCornerShape(12.dp))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -273,7 +272,7 @@ fun SocialScreen(
                     ) {
                         Text(
                             text = visitorIdentity.visitorLabel,
-                            color = Color.White,
+                            color = theme.textOnSurface,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -283,7 +282,7 @@ fun SocialScreen(
                         Icon(
                             imageVector = CineFlowIcons.Edit,
                             contentDescription = "Modifier le pseudo",
-                            tint = SocialCrimsonBright,
+                            tint = theme.gold,
                             modifier = Modifier.size(13.dp)
                         )
                     }
@@ -291,17 +290,17 @@ fun SocialScreen(
 
                 Surface(
                     onClick = onRefresh,
-                    color = SocialSurface,
+                    color = theme.surface,
                     shape = CircleShape,
                     modifier = Modifier
                         .size(36.dp)
-                        .border(1.dp, SocialBorder, CircleShape)
+                        .border(1.dp, borderCol, CircleShape)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = "Actualiser",
-                            tint = SocialTextMuted,
+                            tint = mutedOnSurface,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -321,13 +320,13 @@ fun SocialScreen(
                     triggerHaptic()
                     subTab = 0
                 },
-                color = if (subTab == 0) SocialCrimson else SocialSurface,
+                color = if (subTab == 0) theme.accent else theme.surface,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .weight(1f)
                     .border(
                         1.dp,
-                        if (subTab == 0) SocialCrimson else SocialBorder,
+                        if (subTab == 0) theme.accent else borderCol,
                         RoundedCornerShape(12.dp)
                     )
             ) {
@@ -339,13 +338,13 @@ fun SocialScreen(
                     Icon(
                         imageVector = CineFlowIcons.Forum,
                         contentDescription = null,
-                        tint = if (subTab == 0) Color.White else SocialTextMuted,
+                        tint = if (subTab == 0) theme.textOnAccent else mutedOnSurface,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = "Fil d'actu (${posts.size})",
-                        color = if (subTab == 0) Color.White else SocialTextMuted,
+                        color = if (subTab == 0) theme.textOnAccent else mutedOnSurface,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -357,13 +356,13 @@ fun SocialScreen(
                     triggerHaptic()
                     subTab = 1
                 },
-                color = if (subTab == 1) SocialCrimson else SocialSurface,
+                color = if (subTab == 1) theme.accent else theme.surface,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .weight(1f)
                     .border(
                         1.dp,
-                        if (subTab == 1) SocialCrimson else SocialBorder,
+                        if (subTab == 1) theme.accent else borderCol,
                         RoundedCornerShape(12.dp)
                     )
             ) {
@@ -375,13 +374,13 @@ fun SocialScreen(
                     Icon(
                         imageVector = CineFlowIcons.Lightbulb,
                         contentDescription = null,
-                        tint = if (subTab == 1) Color.White else SocialTextMuted,
+                        tint = if (subTab == 1) theme.textOnAccent else mutedOnSurface,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = "Suggestions (${requests.size})",
-                        color = if (subTab == 1) Color.White else SocialTextMuted,
+                        color = if (subTab == 1) theme.textOnAccent else mutedOnSurface,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -395,7 +394,7 @@ fun SocialScreen(
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = "L'espace Social nécessite Firebase (non configuré dans ce build).",
-                    color = SocialTextMuted,
+                    color = mutedOnBg,
                     fontSize = 13.sp
                 )
             }
@@ -419,20 +418,20 @@ fun SocialScreen(
             ) {
                 items(filterOptions) { (type, label) ->
                     val selected = selectedFilter == type
-                    val accent = if (type != null) postTypeAccent(type) else SocialCrimson
+                    val accent = if (type != null) postTypeAccent(type) else theme.accent
                     Surface(
                         onClick = { selectedFilter = type },
-                        color = if (selected) accent.copy(alpha = 0.22f) else SocialSurface,
+                        color = if (selected) accent.copy(alpha = 0.22f) else theme.surface,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.border(
                             1.dp,
-                            if (selected) accent else SocialBorder,
+                            if (selected) accent else borderCol,
                             RoundedCornerShape(10.dp)
                         )
                     ) {
                         Text(
                             text = label,
-                            color = if (selected) Color.White else SocialTextMuted,
+                            color = if (selected) theme.textOnBg else mutedOnSurface,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
@@ -444,7 +443,7 @@ fun SocialScreen(
             when {
                 isLoading && posts.isEmpty() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = SocialCrimson)
+                        CircularProgressIndicator(color = theme.gold)
                     }
                 }
 
@@ -455,7 +454,10 @@ fun SocialScreen(
                             Spacer(Modifier.height(10.dp))
                             Button(
                                 onClick = onRefresh,
-                                colors = ButtonDefaults.buttonColors(containerColor = SocialCrimson)
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = theme.accent,
+                                    contentColor = theme.textOnAccent
+                                )
                             ) {
                                 Text("Réessayer", fontWeight = FontWeight.Bold)
                             }
@@ -469,13 +471,13 @@ fun SocialScreen(
                             Icon(
                                 imageVector = CineFlowIcons.Forum,
                                 contentDescription = null,
-                                tint = SocialTextSubtle,
+                                tint = subtleOnBg,
                                 modifier = Modifier.size(36.dp)
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = "Aucune publication dans cette catégorie pour le moment.",
-                                color = SocialTextMuted,
+                                color = mutedOnBg,
                                 fontSize = 13.sp
                             )
                         }
@@ -553,7 +555,10 @@ fun SocialScreen(
             // Onglet Suggestions & Demandes d'animés
             Button(
                 onClick = { showNewRequestDialog = true },
-                colors = ButtonDefaults.buttonColors(containerColor = SocialCrimson),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = theme.accent,
+                    contentColor = theme.textOnAccent
+                ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -586,17 +591,17 @@ fun SocialScreen(
                     val selected = requestCategoryFilter == cat
                     Surface(
                         onClick = { requestCategoryFilter = cat },
-                        color = if (selected) SocialCrimson.copy(alpha = 0.22f) else SocialSurface,
+                        color = if (selected) theme.accent.copy(alpha = 0.22f) else theme.surface,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.border(
                             1.dp,
-                            if (selected) SocialCrimson else SocialBorder,
+                            if (selected) theme.accent else borderCol,
                             RoundedCornerShape(10.dp)
                         )
                     ) {
                         Text(
                             text = label,
-                            color = if (selected) Color.White else SocialTextMuted,
+                            color = if (selected) theme.textOnBg else mutedOnSurface,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
@@ -607,13 +612,13 @@ fun SocialScreen(
 
             if (isLoading && requests.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = SocialCrimson)
+                    CircularProgressIndicator(color = theme.gold)
                 }
             } else if (filteredRequests.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = "Aucune suggestion pour l'instant. Soyez le premier à en poster une !",
-                        color = SocialTextMuted,
+                        color = mutedOnBg,
                         fontSize = 13.sp
                     )
                 }
@@ -632,11 +637,11 @@ fun SocialScreen(
                             AnimeRequestStatus.PENDING -> Color(0xFFFBBF24)
                         }
                         Surface(
-                            color = SocialSurface,
+                            color = theme.surface,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, SocialBorder, RoundedCornerShape(14.dp))
+                                .border(1.dp, borderCol, RoundedCornerShape(14.dp))
                         ) {
                             Row(
                                 modifier = Modifier.padding(14.dp),
@@ -669,11 +674,11 @@ fun SocialScreen(
                                             }
                                         }
                                     },
-                                    color = if (isUpvoted) Color(0x445F222A) else SocialBg,
+                                    color = if (isUpvoted) theme.accent.copy(alpha = 0.27f) else theme.surfaceMuted,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.border(
                                         1.dp,
-                                        if (isUpvoted) SocialCrimsonBright else SocialBorder,
+                                        if (isUpvoted) theme.gold else borderCol,
                                         RoundedCornerShape(12.dp)
                                     )
                                 ) {
@@ -684,13 +689,13 @@ fun SocialScreen(
                                         Icon(
                                             imageVector = CineFlowIcons.ThumbUp,
                                             contentDescription = "Soutenir",
-                                            tint = if (isUpvoted) SocialCrimsonBright else SocialTextMuted,
+                                            tint = if (isUpvoted) theme.gold else mutedOnSurface,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(Modifier.height(3.dp))
                                         Text(
                                             text = "${req.upvoteCount}",
-                                            color = if (isUpvoted) Color.White else SocialTextMuted,
+                                            color = if (isUpvoted) theme.textOnSurface else mutedOnSurface,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Black
                                         )
@@ -706,12 +711,12 @@ fun SocialScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Surface(
-                                            color = SocialSurfaceAlt,
+                                            color = theme.surfaceMuted,
                                             shape = RoundedCornerShape(6.dp)
                                         ) {
                                             Text(
                                                 text = req.category.label,
-                                                color = SocialTextMuted,
+                                                color = mutedOnSurface,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -733,7 +738,7 @@ fun SocialScreen(
 
                                     Text(
                                         text = req.title,
-                                        color = Color.White,
+                                        color = theme.textOnSurface,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -741,7 +746,7 @@ fun SocialScreen(
                                     if (req.details.isNotBlank()) {
                                         Text(
                                             text = req.details,
-                                            color = Color(0xFFD4D4D8),
+                                            color = mutedOnSurface,
                                             fontSize = 12.sp,
                                             lineHeight = 17.sp
                                         )
@@ -749,15 +754,15 @@ fun SocialScreen(
 
                                     if (req.adminNote.isNotBlank()) {
                                         Surface(
-                                            color = Color(0xFF2B192A),
+                                            color = theme.surfaceMuted,
                                             shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .border(1.dp, Color(0x555F222A), RoundedCornerShape(8.dp))
+                                                .border(1.dp, theme.accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                                         ) {
                                             Text(
                                                 text = "Admin : ${req.adminNote}",
-                                                color = Color(0xFFFDA4AF),
+                                                color = theme.gold,
                                                 fontSize = 11.sp,
                                                 modifier = Modifier.padding(8.dp)
                                             )
@@ -766,7 +771,7 @@ fun SocialScreen(
 
                                     Text(
                                         text = "${req.visitorLabel} · ${formatCommunityDate(req.createdAt)}",
-                                        color = SocialTextSubtle,
+                                        color = subtleOnSurface,
                                         fontSize = 10.sp
                                     )
                                 }
@@ -785,7 +790,7 @@ fun SocialScreen(
                 .background(Color(0x88000000)),
             contentAlignment = Alignment.Center
         ) {
-            CircularProgressIndicator(color = SocialCrimson)
+            CircularProgressIndicator(color = theme.gold)
         }
     }
 
@@ -863,6 +868,10 @@ private fun SocialPostCard(
     onDownloadLinkedWork: (GroupedWork) -> Unit,
     onOpenActionUrl: (String) -> Unit
 ) {
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+    val subtleOnSurface = theme.textOnSurface.copy(alpha = 0.65f)
     val accent = postTypeAccent(post.postType)
     val typeIcon = when (post.postType) {
         SocialPostType.ANNOUNCEMENT -> CineFlowIcons.Campaign
@@ -874,13 +883,13 @@ private fun SocialPostCard(
     }
 
     Surface(
-        color = SocialSurface,
+        color = theme.surface,
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
             .border(
                 1.dp,
-                if (post.pinned) accent.copy(alpha = 0.55f) else SocialBorder,
+                if (post.pinned) accent.copy(alpha = 0.55f) else borderCol,
                 RoundedCornerShape(16.dp)
             )
     ) {
@@ -952,7 +961,7 @@ private fun SocialPostCard(
 
                 Text(
                     text = formatCommunityDate(post.createdAt),
-                    color = SocialTextSubtle,
+                    color = subtleOnSurface,
                     fontSize = 10.sp
                 )
             }
@@ -964,12 +973,12 @@ private fun SocialPostCard(
                 Icon(
                     imageVector = CineFlowIcons.Shield,
                     contentDescription = null,
-                    tint = SocialCrimsonBright,
+                    tint = theme.gold,
                     modifier = Modifier.size(13.dp)
                 )
                 Text(
                     text = post.authorName,
-                    color = SocialCrimsonBright,
+                    color = theme.gold,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -977,7 +986,7 @@ private fun SocialPostCard(
 
             Text(
                 text = post.title,
-                color = Color.White,
+                color = theme.textOnSurface,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.ExtraBold,
                 lineHeight = 21.sp
@@ -986,7 +995,7 @@ private fun SocialPostCard(
             if (post.content.isNotBlank()) {
                 Text(
                     text = post.content,
-                    color = Color(0xFFE4E4E7),
+                    color = mutedOnSurface,
                     fontSize = 13.sp,
                     lineHeight = 19.sp
                 )
@@ -1010,7 +1019,7 @@ private fun SocialPostCard(
                         .fillMaxWidth()
                         .heightIn(min = 160.dp, max = 230.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(SocialBg)
+                        .background(theme.surfaceMuted)
                 )
             }
 
@@ -1038,7 +1047,7 @@ private fun SocialPostCard(
                             hasVoted && isQuiz && isCorrect -> Color(0xFF10B981)
                             hasVoted && isQuiz && isChosen && !isCorrect -> Color(0xFFEF4444)
                             isChosen -> accent
-                            else -> SocialBorder
+                            else -> borderCol
                         }
                         val fillColor = when {
                             hasVoted && isQuiz && isCorrect -> Color(0x3310B981)
@@ -1051,7 +1060,7 @@ private fun SocialPostCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(SocialBg)
+                                .background(theme.surfaceMuted)
                                 .border(1.dp, borderColor, RoundedCornerShape(10.dp))
                                 .clickable(enabled = !hasVoted) { onVoteOption(idx) }
                         ) {
@@ -1078,7 +1087,7 @@ private fun SocialPostCard(
                                         else if (hasVoted && isQuiz && isChosen && !isCorrect) append("✕ ")
                                         append(optionLabel)
                                     },
-                                    color = Color.White,
+                                    color = theme.textOnSurface,
                                     fontSize = 13.sp,
                                     fontWeight = if (isChosen || (hasVoted && isCorrect)) FontWeight.Bold else FontWeight.Medium,
                                     modifier = Modifier.weight(1f)
@@ -1087,7 +1096,7 @@ private fun SocialPostCard(
                                     val pct = (ratio * 100f).toInt()
                                     Text(
                                         text = "$pct% ($count)",
-                                        color = if (isChosen || (isQuiz && isCorrect)) Color.White else SocialTextMuted,
+                                        color = if (isChosen || (isQuiz && isCorrect)) theme.textOnSurface else mutedOnSurface,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -1109,7 +1118,7 @@ private fun SocialPostCard(
                             } else {
                                 "Touchez un choix pour voter (${post.totalVotes} vote(s))"
                             },
-                            color = SocialTextSubtle,
+                            color = subtleOnSurface,
                             fontSize = 11.sp
                         )
                         if (hasVoted && isQuiz) {
@@ -1125,7 +1134,7 @@ private fun SocialPostCard(
 
                     if (hasVoted && isQuiz && post.quizExplanation.isNotBlank()) {
                         Surface(
-                            color = Color(0xFF2B192A),
+                            color = theme.surfaceMuted,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1146,11 +1155,11 @@ private fun SocialPostCard(
             // Animé lié + Boutons Regarder / Télécharger
             if (linkedWork != null) {
                 Surface(
-                    color = SocialBg,
+                    color = theme.surfaceMuted,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, SocialBorder, RoundedCornerShape(12.dp))
+                        .border(1.dp, borderCol, RoundedCornerShape(12.dp))
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
@@ -1168,13 +1177,13 @@ private fun SocialPostCard(
                                     modifier = Modifier
                                         .size(width = 48.dp, height = 66.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(SocialSurface)
+                                        .background(theme.surface)
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = linkedWork.titreSerie,
-                                    color = Color.White,
+                                    color = theme.textOnSurface,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 2,
@@ -1185,7 +1194,7 @@ private fun SocialPostCard(
                                     if (linkedWork.cachedEpisodesCount > 0) add("${linkedWork.cachedEpisodesCount} ép.")
                                 }.joinToString(" · ")
                                 if (sub.isNotBlank()) {
-                                    Text(sub, color = SocialTextMuted, fontSize = 11.sp)
+                                    Text(sub, color = mutedOnSurface, fontSize = 11.sp)
                                 }
                             }
                         }
@@ -1196,7 +1205,10 @@ private fun SocialPostCard(
                         ) {
                             Button(
                                 onClick = { onOpenLinkedWork(linkedWork) },
-                                colors = ButtonDefaults.buttonColors(containerColor = SocialCrimson),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = theme.accent,
+                                    contentColor = theme.textOnAccent
+                                ),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -1223,7 +1235,7 @@ private fun SocialPostCard(
                                     Spacer(Modifier.width(4.dp))
                                     Text(
                                         text = "Télécharger",
-                                        color = Color.White,
+                                        color = theme.textOnSurface,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -1234,11 +1246,11 @@ private fun SocialPostCard(
                 }
             } else if (post.linkedWorkTitle.isNotBlank()) {
                 Surface(
-                    color = SocialBg,
+                    color = theme.surfaceMuted,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, SocialBorder, RoundedCornerShape(10.dp))
+                        .border(1.dp, borderCol, RoundedCornerShape(10.dp))
                 ) {
                     Text(
                         text = "Animé annoncé : ${post.linkedWorkTitle}",
@@ -1266,14 +1278,14 @@ private fun SocialPostCard(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = post.actionLabel.ifBlank { "Ouvrir le lien" },
-                        color = Color.White,
+                        color = theme.textOnSurface,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
 
-            HorizontalDivider(color = SocialBorder)
+            HorizontalDivider(color = borderCol)
 
             // Barre d'interactions (Like, Débattre, Partager)
             Row(
@@ -1283,13 +1295,13 @@ private fun SocialPostCard(
             ) {
                 Surface(
                     onClick = onToggleLike,
-                    color = if (isLiked) Color(0x3D5F222A) else SocialBg,
+                    color = if (isLiked) theme.accent.copy(alpha = 0.24f) else theme.surfaceMuted,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .border(
                             1.dp,
-                            if (isLiked) SocialCrimsonBright else SocialBorder,
+                            if (isLiked) theme.gold else borderCol,
                             RoundedCornerShape(10.dp)
                         )
                 ) {
@@ -1301,13 +1313,13 @@ private fun SocialPostCard(
                         Icon(
                             imageVector = if (isLiked) CineFlowIcons.Favorite else CineFlowIcons.FavoriteBorder,
                             contentDescription = "J'aime",
-                            tint = if (isLiked) SocialCrimsonBright else SocialTextMuted,
+                            tint = if (isLiked) theme.gold else mutedOnSurface,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
                             text = "${post.likeCount}",
-                            color = if (isLiked) Color.White else SocialTextMuted,
+                            color = if (isLiked) theme.textOnSurface else mutedOnSurface,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -1316,11 +1328,11 @@ private fun SocialPostCard(
 
                 Surface(
                     onClick = onOpenComments,
-                    color = SocialBg,
+                    color = theme.surfaceMuted,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1.25f)
-                        .border(1.dp, SocialBorder, RoundedCornerShape(10.dp))
+                        .border(1.dp, borderCol, RoundedCornerShape(10.dp))
                 ) {
                     Row(
                         modifier = Modifier.padding(vertical = 8.dp),
@@ -1336,7 +1348,7 @@ private fun SocialPostCard(
                         Spacer(Modifier.width(5.dp))
                         Text(
                             text = "Débattre (${post.commentCount})",
-                            color = Color.White,
+                            color = theme.textOnSurface,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -1345,10 +1357,10 @@ private fun SocialPostCard(
 
                 Surface(
                     onClick = onShare,
-                    color = SocialBg,
+                    color = theme.surfaceMuted,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
-                        .border(1.dp, SocialBorder, RoundedCornerShape(10.dp))
+                        .border(1.dp, borderCol, RoundedCornerShape(10.dp))
                 ) {
                     Box(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1357,7 +1369,7 @@ private fun SocialPostCard(
                         Icon(
                             imageVector = CineFlowIcons.Share,
                             contentDescription = "Partager",
-                            tint = SocialTextMuted,
+                            tint = mutedOnSurface,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -1422,14 +1434,19 @@ private fun SocialDebateDialog(
         isLoading = false
     }
 
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+    val subtleOnSurface = theme.textOnSurface.copy(alpha = 0.65f)
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            color = SocialSurface,
+            color = theme.surface,
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 600.dp)
-                .border(1.dp, SocialBorder, RoundedCornerShape(20.dp))
+                .border(1.dp, borderCol, RoundedCornerShape(20.dp))
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
@@ -1440,20 +1457,20 @@ private fun SocialDebateDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Débat · ${comments.size} avis",
-                            color = Color.White,
+                            color = theme.textOnSurface,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = post.title,
-                            color = SocialTextMuted,
+                            color = mutedOnSurface,
                             fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Fermer", tint = SocialTextMuted)
+                        Icon(Icons.Default.Close, contentDescription = "Fermer", tint = mutedOnSurface)
                     }
                 }
 
@@ -1461,7 +1478,7 @@ private fun SocialDebateDialog(
 
                 if (replyToLabel.isNotBlank()) {
                     Surface(
-                        color = Color(0xFF2B192A),
+                        color = theme.surfaceMuted,
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1474,14 +1491,14 @@ private fun SocialDebateDialog(
                         ) {
                             Text(
                                 text = "En réponse à $replyToLabel",
-                                color = SocialCrimsonBright,
+                                color = theme.gold,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Annuler réponse",
-                                tint = SocialTextMuted,
+                                tint = mutedOnSurface,
                                 modifier = Modifier
                                     .size(14.dp)
                                     .clickable { replyToLabel = "" }
@@ -1497,13 +1514,13 @@ private fun SocialDebateDialog(
                     minLines = 2,
                     maxLines = 3,
                     placeholder = {
-                        Text("Participer en tant que $visitorLabel…", color = SocialTextSubtle, fontSize = 12.sp)
+                        Text("Participer en tant que $visitorLabel…", color = subtleOnSurface, fontSize = 12.sp)
                     },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = SocialCrimson,
-                        unfocusedBorderColor = SocialBorder,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
+                        focusedBorderColor = theme.accent,
+                        unfocusedBorderColor = borderCol,
+                        focusedTextColor = theme.textOnSurface,
+                        unfocusedTextColor = theme.textOnSurface
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1515,7 +1532,7 @@ private fun SocialDebateDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("${draft.length}/1000", color = SocialTextSubtle, fontSize = 10.sp)
+                    Text("${draft.length}/1000", color = subtleOnSurface, fontSize = 10.sp)
                     Button(
                         enabled = !isPosting && draft.trim().isNotEmpty(),
                         onClick = {
@@ -1525,7 +1542,10 @@ private fun SocialDebateDialog(
                                 submitComment()
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = SocialCrimson),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = theme.accent,
+                            contentColor = theme.textOnAccent
+                        ),
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)
                     ) {
@@ -1533,7 +1553,7 @@ private fun SocialDebateDialog(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp,
-                                color = Color.White
+                                color = theme.textOnAccent
                             )
                         } else {
                             Icon(
@@ -1561,7 +1581,7 @@ private fun SocialDebateDialog(
                             .height(140.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(color = SocialCrimson, modifier = Modifier.size(22.dp))
+                        CircularProgressIndicator(color = theme.gold, modifier = Modifier.size(22.dp))
                     }
                 } else if (comments.isEmpty()) {
                     Box(
@@ -1570,7 +1590,7 @@ private fun SocialDebateDialog(
                             .height(120.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("Lancez le débat avec un premier avis !", color = SocialTextMuted, fontSize = 12.sp)
+                        Text("Lancez le débat avec un premier avis !", color = mutedOnSurface, fontSize = 12.sp)
                     }
                 } else {
                     LazyColumn(
@@ -1579,11 +1599,11 @@ private fun SocialDebateDialog(
                     ) {
                         items(comments, key = { it.id }) { comment ->
                             Surface(
-                                color = SocialBg,
+                                color = theme.surfaceMuted,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, SocialBorder, RoundedCornerShape(12.dp))
+                                    .border(1.dp, borderCol, RoundedCornerShape(12.dp))
                             ) {
                                 Column(
                                     modifier = Modifier.padding(11.dp),
@@ -1596,7 +1616,7 @@ private fun SocialDebateDialog(
                                     ) {
                                         Text(
                                             text = comment.visitorLabel,
-                                            color = SocialCrimsonBright,
+                                            color = theme.gold,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold
                                         )
@@ -1609,7 +1629,7 @@ private fun SocialDebateDialog(
                                                     formatCommunityDate(comment.createdAt),
                                                     formatRemainingExpiryLabel(comment.createdAt, comment.expiresAt)
                                                 ).filter { it.isNotBlank() }.joinToString(" · "),
-                                                color = SocialTextSubtle,
+                                                color = subtleOnSurface,
                                                 fontSize = 10.sp
                                             )
                                             Text(
@@ -1634,30 +1654,30 @@ private fun SocialDebateDialog(
 
                                     Text(
                                         text = comment.content,
-                                        color = Color(0xFFE4E4E7),
+                                        color = theme.textOnSurface,
                                         fontSize = 12.sp,
                                         lineHeight = 17.sp
                                     )
 
                                     if (comment.adminReply.isNotBlank()) {
                                         Surface(
-                                            color = Color(0xFF2B192A),
+                                            color = theme.surface,
                                             shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(top = 4.dp)
-                                                .border(1.dp, Color(0x66EAB84B), RoundedCornerShape(8.dp))
+                                                .border(1.dp, theme.gold.copy(alpha = 0.40f), RoundedCornerShape(8.dp))
                                         ) {
                                             Column(modifier = Modifier.padding(8.dp)) {
                                                 Text(
                                                     text = "Réponse Administrateur",
-                                                    color = SocialCrimsonBright,
+                                                    color = theme.gold,
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Bold
                                                 )
                                                 Text(
                                                     text = comment.adminReply,
-                                                    color = Color.White,
+                                                    color = theme.textOnSurface,
                                                     fontSize = 11.sp,
                                                     lineHeight = 16.sp
                                                 )
@@ -1676,9 +1696,9 @@ private fun SocialDebateDialog(
     if (showFirstCommentExpiryWarning) {
         AlertDialog(
             onDismissRequest = { showFirstCommentExpiryWarning = false },
-            containerColor = SocialSurface,
-            titleContentColor = Color.White,
-            textContentColor = Color(0xFFE4E4E7),
+            containerColor = theme.surface,
+            titleContentColor = theme.textOnSurface,
+            textContentColor = mutedOnSurface,
             title = {
                 Text(
                     text = "Commentaires éphémères (10 jours)",
@@ -1689,7 +1709,7 @@ private fun SocialDebateDialog(
             text = {
                 Text(
                     text = "Pour garder l’espace Social fluide sans saturer la base de données, tous les commentaires expirent et sont automatiquement effacés après 10 jours.\n\nCet avertissement ne s’affiche que pour votre premier commentaire dans le Social.",
-                    color = SocialTextMuted,
+                    color = mutedOnSurface,
                     fontSize = 13.sp,
                     lineHeight = 19.sp
                 )
@@ -1701,7 +1721,10 @@ private fun SocialDebateDialog(
                         showFirstCommentExpiryWarning = false
                         submitComment()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SocialCrimson),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = theme.accent,
+                        contentColor = theme.textOnAccent
+                    ),
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text("Compris, publier", fontWeight = FontWeight.Bold)
@@ -1709,7 +1732,7 @@ private fun SocialDebateDialog(
             },
             dismissButton = {
                 TextButton(onClick = { showFirstCommentExpiryWarning = false }) {
-                    Text("Annuler", color = SocialTextMuted)
+                    Text("Annuler", color = mutedOnSurface)
                 }
             }
         )
@@ -1725,18 +1748,21 @@ private fun EditPseudoDialog(
     val context = LocalContext.current
     var draft by remember(currentLabel) { mutableStateOf(currentLabel) }
     var error by remember { mutableStateOf<String?>(null) }
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SocialSurface,
-        titleContentColor = Color.White,
-        textContentColor = Color(0xFFE4E4E7),
+        containerColor = theme.surface,
+        titleContentColor = theme.textOnSurface,
+        textContentColor = mutedOnSurface,
         title = { Text("Votre pseudo communauté", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Ce nom apparaît dans vos commentaires, débats et suggestions (sans compte requis).",
-                    color = SocialTextMuted,
+                    color = mutedOnSurface,
                     fontSize = 12.sp
                 )
                 OutlinedTextField(
@@ -1745,10 +1771,10 @@ private fun EditPseudoDialog(
                     singleLine = true,
                     label = { Text("Pseudo (3 à 30 caractères)") },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = SocialCrimson,
-                        unfocusedBorderColor = SocialBorder,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
+                        focusedBorderColor = theme.accent,
+                        unfocusedBorderColor = borderCol,
+                        focusedTextColor = theme.textOnSurface,
+                        unfocusedTextColor = theme.textOnSurface
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1766,14 +1792,17 @@ private fun EditPseudoDialog(
                         error = err.localizedMessage ?: "Pseudo invalide."
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = SocialCrimson)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = theme.accent,
+                    contentColor = theme.textOnAccent
+                )
             ) {
                 Text("Enregistrer", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Annuler", color = SocialTextMuted)
+                Text("Annuler", color = mutedOnSurface)
             }
         }
     )
@@ -1794,13 +1823,17 @@ private fun CreateAnimeRequestDialog(
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+
     Dialog(onDismissRequest = { if (!isSubmitting) onDismiss() }) {
         Surface(
-            color = SocialSurface,
+            color = theme.surface,
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, SocialBorder, RoundedCornerShape(20.dp))
+                .border(1.dp, borderCol, RoundedCornerShape(20.dp))
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
@@ -1808,13 +1841,13 @@ private fun CreateAnimeRequestDialog(
             ) {
                 Text(
                     text = "Nouvelle suggestion",
-                    color = Color.White,
+                    color = theme.textOnSurface,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = "Publiée en tant que $visitorLabel",
-                    color = SocialTextMuted,
+                    color = mutedOnSurface,
                     fontSize = 11.sp
                 )
 
@@ -1823,17 +1856,17 @@ private fun CreateAnimeRequestDialog(
                         val active = category == cat
                         Surface(
                             onClick = { if (!isSubmitting) category = cat },
-                            color = if (active) SocialCrimson else SocialBg,
+                            color = if (active) theme.accent else theme.surfaceMuted,
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.border(
                                 1.dp,
-                                if (active) SocialCrimson else SocialBorder,
+                                if (active) theme.accent else borderCol,
                                 RoundedCornerShape(8.dp)
                             )
                         ) {
                             Text(
                                 text = cat.label,
-                                color = Color.White,
+                                color = if (active) theme.textOnAccent else theme.textOnSurface,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -1854,10 +1887,10 @@ private fun CreateAnimeRequestDialog(
                         )
                     },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = SocialCrimson,
-                        unfocusedBorderColor = SocialBorder,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
+                        focusedBorderColor = theme.accent,
+                        unfocusedBorderColor = borderCol,
+                        focusedTextColor = theme.textOnSurface,
+                        unfocusedTextColor = theme.textOnSurface
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1870,10 +1903,10 @@ private fun CreateAnimeRequestDialog(
                     maxLines = 4,
                     label = { Text("Précisions (VF/VOSTFR, saisons, détails…)") },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = SocialCrimson,
-                        unfocusedBorderColor = SocialBorder,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
+                        focusedBorderColor = theme.accent,
+                        unfocusedBorderColor = borderCol,
+                        focusedTextColor = theme.textOnSurface,
+                        unfocusedTextColor = theme.textOnSurface
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1887,7 +1920,7 @@ private fun CreateAnimeRequestDialog(
                     horizontalArrangement = Arrangement.End
                 ) {
                     TextButton(enabled = !isSubmitting, onClick = onDismiss) {
-                        Text("Annuler", color = SocialTextMuted)
+                        Text("Annuler", color = mutedOnSurface)
                     }
                     Spacer(Modifier.width(8.dp))
                     Button(
@@ -1907,13 +1940,16 @@ private fun CreateAnimeRequestDialog(
                                 }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = SocialCrimson)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = theme.accent,
+                            contentColor = theme.textOnAccent
+                        )
                     ) {
                         if (isSubmitting) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp,
-                                color = Color.White
+                                color = theme.textOnAccent
                             )
                             Spacer(Modifier.width(6.dp))
                         }
@@ -1940,11 +1976,15 @@ private fun QuickDownloadSeasonDialog(
         work.episodes.filter { it.saison == selectedSeason }
     }
 
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SocialSurface,
-        titleContentColor = Color.White,
-        textContentColor = Color(0xFFE4E4E7),
+        containerColor = theme.surface,
+        titleContentColor = theme.textOnSurface,
+        textContentColor = mutedOnSurface,
         title = {
             Text(
                 text = "Télécharger · ${work.titreSerie}",
@@ -1957,27 +1997,27 @@ private fun QuickDownloadSeasonDialog(
                 if (seasonEpisodes.isEmpty()) {
                     Text(
                         text = "Aucun épisode détecté directement. Ouvrez la fiche de l'animé pour choisir un épisode.",
-                        color = SocialTextMuted,
+                        color = mutedOnSurface,
                         fontSize = 12.sp
                     )
                 } else {
-                    Text("Saison :", color = SocialTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Saison :", color = mutedOnSurface, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(seasons) { s ->
                             val active = selectedSeason == s
                             Surface(
                                 onClick = { selectedSeason = s },
-                                color = if (active) SocialCrimson else SocialBg,
+                                color = if (active) theme.accent else theme.surfaceMuted,
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.border(
                                     1.dp,
-                                    if (active) SocialCrimson else SocialBorder,
+                                    if (active) theme.accent else borderCol,
                                     RoundedCornerShape(8.dp)
                                 )
                             ) {
                                 Text(
                                     text = "Saison $s",
-                                    color = Color.White,
+                                    color = if (active) theme.textOnAccent else theme.textOnSurface,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -1986,23 +2026,23 @@ private fun QuickDownloadSeasonDialog(
                         }
                     }
 
-                    Text("Langue :", color = SocialTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Langue :", color = mutedOnSurface, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(LangueCode.VOSTFR, LangueCode.VF).forEach { lang ->
                             val active = selectedLang == lang
                             Surface(
                                 onClick = { selectedLang = lang },
-                                color = if (active) SocialCrimson else SocialBg,
+                                color = if (active) theme.accent else theme.surfaceMuted,
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.border(
                                     1.dp,
-                                    if (active) SocialCrimson else SocialBorder,
+                                    if (active) theme.accent else borderCol,
                                     RoundedCornerShape(8.dp)
                                 )
                             ) {
                                 Text(
                                     text = lang.label,
-                                    color = Color.White,
+                                    color = if (active) theme.textOnAccent else theme.textOnSurface,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -2011,23 +2051,23 @@ private fun QuickDownloadSeasonDialog(
                         }
                     }
 
-                    Text("Qualité :", color = SocialTextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Qualité :", color = mutedOnSurface, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(DownloadQuality.entries) { q ->
                             val active = selectedQuality == q
                             Surface(
                                 onClick = { selectedQuality = q },
-                                color = if (active) SocialCrimson else SocialBg,
+                                color = if (active) theme.accent else theme.surfaceMuted,
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.border(
                                     1.dp,
-                                    if (active) SocialCrimson else SocialBorder,
+                                    if (active) theme.accent else borderCol,
                                     RoundedCornerShape(8.dp)
                                 )
                             ) {
                                 Text(
                                     text = q.label,
-                                    color = Color.White,
+                                    color = if (active) theme.textOnAccent else theme.textOnSurface,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -2049,7 +2089,10 @@ private fun QuickDownloadSeasonDialog(
             if (seasonEpisodes.isNotEmpty()) {
                 Button(
                     onClick = { onStartDownload(seasonEpisodes, selectedLang, selectedQuality) },
-                    colors = ButtonDefaults.buttonColors(containerColor = SocialCrimson)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = theme.accent,
+                        contentColor = theme.textOnAccent
+                    )
                 ) {
                     Text("Télécharger (${seasonEpisodes.size})", fontWeight = FontWeight.Bold)
                 }
@@ -2057,7 +2100,7 @@ private fun QuickDownloadSeasonDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Fermer", color = SocialTextMuted)
+                Text("Fermer", color = mutedOnSurface)
             }
         }
     )

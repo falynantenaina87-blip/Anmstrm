@@ -17,14 +17,8 @@ import androidx.compose.ui.unit.sp
 import com.cineflow.app.data.repository.MonetizationConfig
 import com.cineflow.app.data.repository.MonetizationRepository
 import com.cineflow.app.ui.icons.CineFlowIcons
+import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 import kotlinx.coroutines.launch
-
-private val DonAdminSurface = Color(0xFF3A2338)
-private val DonAdminBorder = Color(0x26FFFFFF)
-private val DonAdminCrimson = Color(0xFF5F222A)
-private val DonAdminCrimsonBright = Color(0xFFEAB84B)
-private val DonAdminMuted = Color(0xFFDCD9EA)
-private val DonAdminSubtle = Color(0xFFB4B0C8)
 
 @Composable
 fun AdminMonetizationPanel(
@@ -46,6 +40,17 @@ fun AdminMonetizationPanel(
     var isSaving by remember { mutableStateOf(false) }
     var localStatus by remember { mutableStateOf<String?>(null) }
 
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
+    val subtleOnSurface = theme.textOnSurface.copy(alpha = 0.65f)
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = theme.accent,
+        unfocusedBorderColor = borderCol,
+        focusedTextColor = theme.textOnSurface,
+        unfocusedTextColor = theme.textOnSurface
+    )
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -53,11 +58,11 @@ fun AdminMonetizationPanel(
     ) {
         item {
             Surface(
-                color = DonAdminSurface,
+                color = theme.surface,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, DonAdminBorder, RoundedCornerShape(16.dp))
+                    .border(1.dp, borderCol, RoundedCornerShape(16.dp))
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -70,12 +75,12 @@ fun AdminMonetizationPanel(
                         Icon(
                             imageVector = CineFlowIcons.Favorite,
                             contentDescription = null,
-                            tint = DonAdminCrimsonBright,
+                            tint = theme.gold,
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
                             text = "Dons & Soutien (100% Sans Pub)",
-                            color = Color.White,
+                            color = theme.textOnSurface,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -83,7 +88,7 @@ fun AdminMonetizationPanel(
 
                     Text(
                         text = "Aucune publicité dans l'application. Activez simplement le bouton Soutenir pour afficher vos coordonnées de don (Binance Pay, USDT, PayPal.me, Ko-fi...) aux utilisateurs reconnaissants.",
-                        color = DonAdminMuted,
+                        color = mutedOnSurface,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
@@ -94,17 +99,17 @@ fun AdminMonetizationPanel(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Afficher le bouton Soutenir", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Visible sur l'accueil et dans l'onglet Social", color = DonAdminSubtle, fontSize = 11.sp)
+                            Text("Afficher le bouton Soutenir", color = theme.textOnSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Visible sur l'accueil et dans l'onglet Social", color = subtleOnSurface, fontSize = 11.sp)
                         }
                         Switch(
                             checked = enabled,
                             onCheckedChange = { enabled = it },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = DonAdminCrimson)
+                            colors = SwitchDefaults.colors(checkedThumbColor = theme.textOnAccent, checkedTrackColor = theme.accent)
                         )
                     }
 
-                    HorizontalDivider(color = DonAdminBorder)
+                    HorizontalDivider(color = borderCol)
 
                     OutlinedTextField(
                         value = supportMessage,
@@ -114,16 +119,11 @@ fun AdminMonetizationPanel(
                         placeholder = {
                             Text(
                                 "Animstream est 100% gratuit et sans pub. Merci pour votre soutien !",
-                                color = DonAdminSubtle,
+                                color = subtleOnSurface,
                                 fontSize = 11.sp
                             )
                         },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = DonAdminCrimson,
-                            unfocusedBorderColor = DonAdminBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -132,12 +132,7 @@ fun AdminMonetizationPanel(
                         onValueChange = { if (it.length <= 80) binancePayId = it },
                         singleLine = true,
                         label = { Text("Binance Pay ID (optionnel · 0 frais)") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = DonAdminCrimson,
-                            unfocusedBorderColor = DonAdminBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -147,12 +142,7 @@ fun AdminMonetizationPanel(
                             onValueChange = { if (it.length <= 140) usdtAddress = it },
                             singleLine = true,
                             label = { Text("Adresse USDT (optionnel)") },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = DonAdminCrimson,
-                                unfocusedBorderColor = DonAdminBorder,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
+                            colors = fieldColors,
                             modifier = Modifier.weight(1.5f)
                         )
                         OutlinedTextField(
@@ -160,12 +150,7 @@ fun AdminMonetizationPanel(
                             onValueChange = { if (it.length <= 40) usdtNetwork = it },
                             singleLine = true,
                             label = { Text("Réseau") },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = DonAdminCrimson,
-                                unfocusedBorderColor = DonAdminBorder,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
+                            colors = fieldColors,
                             modifier = Modifier.weight(0.9f)
                         )
                     }
@@ -176,12 +161,7 @@ fun AdminMonetizationPanel(
                             onValueChange = { if (it.length <= 40) donateLinkLabel = it },
                             singleLine = true,
                             label = { Text("Bouton lien") },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = DonAdminCrimson,
-                                unfocusedBorderColor = DonAdminBorder,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
+                            colors = fieldColors,
                             modifier = Modifier.weight(0.9f)
                         )
                         OutlinedTextField(
@@ -189,12 +169,7 @@ fun AdminMonetizationPanel(
                             onValueChange = { if (it.length <= 500) donateLinkUrl = it },
                             singleLine = true,
                             label = { Text("Lien HTTPS (Ko-fi / PayPal.me...)") },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = DonAdminCrimson,
-                                unfocusedBorderColor = DonAdminBorder,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            ),
+                            colors = fieldColors,
                             modifier = Modifier.weight(1.5f)
                         )
                     }
@@ -233,7 +208,10 @@ fun AdminMonetizationPanel(
                                 }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = DonAdminCrimson),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = theme.accent,
+                            contentColor = theme.textOnAccent
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -241,7 +219,7 @@ fun AdminMonetizationPanel(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
-                                color = Color.White
+                                color = theme.textOnAccent
                             )
                             Spacer(Modifier.width(8.dp))
                         }

@@ -21,14 +21,9 @@ import com.cineflow.app.data.repository.ApkDownloadProgress
 import com.cineflow.app.data.repository.AppUpdateConfig
 import com.cineflow.app.data.repository.InAppUpdateInstaller
 import com.cineflow.app.ui.icons.CineFlowIcons
+import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 import kotlinx.coroutines.launch
 import java.io.File
-
-private val UpSurface = Color(0xFF3A2338)
-private val UpBorder = Color(0x26FFFFFF)
-private val UpCrimson = Color(0xFF5F222A)
-private val UpCrimsonBright = Color(0xFFEAB84B)
-private val UpMuted = Color(0xFFDCD9EA)
 
 @Composable
 fun AppUpdateDialog(
@@ -39,6 +34,9 @@ fun AppUpdateDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val theme = LocalAnimstreamTheme.current
+    val borderColor = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedText = theme.textOnSurface.copy(alpha = 0.78f)
     val isObsolete = config.isObsolete(currentVersionCode)
     val hasDownloadUrl = config.apkUrl.trim().startsWith("https://")
 
@@ -64,13 +62,13 @@ fun AppUpdateDialog(
         )
     ) {
         Surface(
-            color = UpSurface,
+            color = theme.surface,
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .border(
                     1.dp,
-                    if (isObsolete) UpCrimsonBright else UpBorder,
+                    if (isObsolete) theme.gold else borderColor,
                     RoundedCornerShape(20.dp)
                 )
         ) {
@@ -83,14 +81,14 @@ fun AppUpdateDialog(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Surface(
-                        color = if (isObsolete) Color(0x555F222A) else Color(0x2238BDF8),
+                        color = if (isObsolete) theme.accent.copy(alpha = 0.35f) else Color(0x2238BDF8),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Box(modifier = Modifier.padding(10.dp)) {
                             Icon(
                                 imageVector = if (isObsolete) CineFlowIcons.Shield else CineFlowIcons.Bolt,
                                 contentDescription = null,
-                                tint = if (isObsolete) UpCrimsonBright else Color(0xFF38BDF8),
+                                tint = if (isObsolete) theme.gold else Color(0xFF38BDF8),
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -101,14 +99,14 @@ fun AppUpdateDialog(
                             text = if (isObsolete) {
                                 if (!hasDownloadUrl) "ACCÈS SUSPENDU · MAINTENANCE" else "MISE À JOUR OBLIGATOIRE"
                             } else "MISE À JOUR DISPONIBLE",
-                            color = if (isObsolete) UpCrimsonBright else Color(0xFF38BDF8),
+                            color = if (isObsolete) theme.gold else Color(0xFF38BDF8),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Black,
                             letterSpacing = 0.6.sp
                         )
                         Text(
                             text = "Animstream v${config.latestVersionName}",
-                            color = Color.White,
+                            color = theme.textOnSurface,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
@@ -125,30 +123,30 @@ fun AppUpdateDialog(
                     } else {
                         "Une nouvelle version d'Animstream (v${config.latestVersionName}) est disponible. Installez-la pour profiter des dernières nouveautés et corrections."
                     },
-                    color = Color(0xFFE2E8F0),
+                    color = theme.textOnSurface.copy(alpha = 0.88f),
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp
                 )
 
                 if (config.changelog.isNotBlank()) {
                     Surface(
-                        color = Color(0xFF2B192A),
+                        color = theme.surfaceMuted,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, UpBorder, RoundedCornerShape(10.dp))
+                            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
                                 text = "Nouveautés :",
-                                color = Color.White,
+                                color = theme.textOnSurface,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = config.changelog,
-                                color = UpMuted,
+                                color = mutedText,
                                 fontSize = 11.5.sp,
                                 lineHeight = 16.sp
                             )
@@ -168,21 +166,21 @@ fun AppUpdateDialog(
                         ) {
                             Text(
                                 text = "Téléchargement de la mise à jour…",
-                                color = Color.White,
+                                color = theme.textOnSurface,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 text = "${p?.percent ?: 0}%",
-                                color = UpCrimsonBright,
+                                color = theme.gold,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                         LinearProgressIndicator(
                             progress = { ((p?.percent ?: 0) / 100f).coerceIn(0f, 1f) },
-                            color = UpCrimson,
-                            trackColor = Color(0xFF1E293B),
+                            color = theme.accent,
+                            trackColor = theme.surfaceMuted,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(6.dp)
@@ -214,14 +212,14 @@ fun AppUpdateDialog(
                 ) {
                     if (!isObsolete && !isDownloading) {
                         TextButton(onClick = onDismiss) {
-                            Text("Plus tard", color = UpMuted, fontWeight = FontWeight.SemiBold)
+                            Text("Plus tard", color = mutedText, fontWeight = FontWeight.SemiBold)
                         }
                         Spacer(Modifier.width(8.dp))
                     }
 
                     if (isObsolete && !hasDownloadUrl) {
                         Surface(
-                            color = Color(0xFF2B192A),
+                            color = theme.surfaceMuted,
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Row(
@@ -232,12 +230,12 @@ fun AppUpdateDialog(
                                 Icon(
                                     imageVector = CineFlowIcons.Lock,
                                     contentDescription = null,
-                                    tint = UpCrimsonBright,
+                                    tint = theme.gold,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(
                                     text = "Mise à jour en préparation…",
-                                    color = Color(0xFFE2E8F0),
+                                    color = theme.textOnSurface.copy(alpha = 0.90f),
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp
                                 )
@@ -287,13 +285,13 @@ fun AppUpdateDialog(
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = UpCrimson
+                                containerColor = theme.accent,
+                                contentColor = theme.textOnAccent
                             ),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(
                                 text = if (downloadedFile != null) "Installer maintenant" else "Mettre à jour",
-                                color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp
                             )

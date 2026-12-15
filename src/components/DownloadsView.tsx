@@ -59,18 +59,18 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
 
   return (
     <div className="space-y-8 pb-24">
-      <div className="bg-[#3A2338] border border-white/10 rounded-[28px] p-6 md:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 shadow-lg">
+      <div className="bg-[var(--as-surface)] text-[var(--as-surface-text)] border border-white/10 rounded-[28px] p-6 md:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 shadow-lg">
         <div className="space-y-2">
-          <p className="text-xs font-semibold text-[#EAB84B] tracking-wide">
+          <p className="text-xs font-semibold text-[var(--as-gold)] tracking-wide">
             Mode Hors-ligne
           </p>
-          <h2 className="font-display text-2xl md:text-3xl font-extrabold text-white">
+          <h2 className="font-display text-2xl md:text-3xl font-extrabold text-[var(--as-surface-text)]">
             Mes Playlists Hors-ligne
           </h2>
-          <p className="text-white/80 text-sm max-w-xl">
+          <p className="text-[var(--as-surface-text)]/80 text-sm max-w-xl">
             Chaque animé est classé dans sa propre playlist pour regarder vos épisodes sans connexion.
           </p>
-          <p className="text-xs text-white/75 tabular-nums pt-1">
+          <p className="text-xs text-[var(--as-surface-text)]/75 tabular-nums pt-1">
             {playlists.length} {playlists.length > 1 ? 'playlists' : 'playlist'} ·{' '}
             {completedCount} {completedCount > 1 ? 'épisodes prêts' : 'épisode prêt'}
             {(activeCount > 0 || queuedCount > 0) &&
@@ -78,16 +78,16 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
           </p>
         </div>
 
-        <div className="bg-[#2B192A] border border-white/10 rounded-2xl p-4 w-full md:w-72 space-y-2.5">
+        <div className="bg-[var(--as-surface-muted)] border border-white/10 rounded-2xl p-4 w-full md:w-72 space-y-2.5">
           <div className="flex items-center justify-between text-xs">
-            <span className="text-white/75 font-medium">Progression hors-ligne</span>
-            <span className="text-white font-semibold tabular-nums">
+            <span className="text-[var(--as-surface-text)]/75 font-medium">Progression hors-ligne</span>
+            <span className="text-[var(--as-surface-text)] font-semibold tabular-nums">
               {completedCount} / {downloads.length}
             </span>
           </div>
           <div className="w-full h-2 bg-black/35 rounded-full overflow-hidden">
             <div
-              className="h-full bg-[#EAB84B] rounded-full transition-all duration-300"
+              className="h-full bg-[var(--as-gold)] rounded-full transition-all duration-300"
               style={{ width: `${downloads.length === 0 ? 0 : Math.max(4, progressRatio)}%` }}
             />
           </div>
@@ -95,12 +95,12 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
       </div>
 
       {downloads.length === 0 ? (
-        <div className="text-center py-20 bg-[#3A2338] rounded-[28px] border border-white/10 shadow-lg">
-          <Download className="w-10 h-10 text-[#EAB84B] mx-auto mb-3" />
-          <p className="font-display text-white font-semibold text-lg">
+        <div className="text-center py-20 bg-[var(--as-surface)] text-[var(--as-surface-text)] rounded-[28px] border border-white/10 shadow-lg">
+          <Download className="w-10 h-10 text-[var(--as-gold)] mx-auto mb-3" />
+          <p className="font-display text-[var(--as-surface-text)] font-semibold text-lg">
             Aucune playlist hors-ligne pour le moment
           </p>
-          <p className="text-white/75 text-sm mt-1">
+          <p className="text-[var(--as-surface-text)]/75 text-sm mt-1">
             Explorez le catalogue et téléchargez un épisode ou une saison entière pour créer sa playlist.
           </p>
         </div>
@@ -108,8 +108,8 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
         <div>
           <div className="flex items-center justify-between gap-4 mb-5 flex-wrap">
             <div className="flex items-center gap-2.5">
-              <ListVideo className="w-5 h-5 text-[#EAB84B]" />
-              <h3 className="font-display text-xl font-bold text-white">
+              <ListVideo className="w-5 h-5 text-[var(--as-gold)]" />
+              <h3 className="font-display text-xl font-bold text-[var(--as-text)]">
                 Playlists par animé ({playlists.length})
               </h3>
             </div>
@@ -117,7 +117,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
               <button
                 type="button"
                 onClick={() => onResumeAll()}
-                className="bg-[#5F222A] hover:bg-[#7A2B36] text-white px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                className="bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>Tout reprendre ({recoverableCount})</span>
@@ -138,24 +138,24 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                 <div
                   key={playlist.key}
                   onClick={() => setSelectedPlaylistKey(playlist.key)}
-                  className="bg-[#3A2338] hover:border-[#EAB84B]/50 border border-white/10 rounded-[26px] p-5 flex flex-col justify-between gap-4 transition-colors cursor-pointer shadow-lg"
+                  className="bg-[var(--as-surface)] text-[var(--as-surface-text)] hover:border-[var(--as-gold)]/50 border border-white/10 rounded-[26px] p-5 flex flex-col justify-between gap-4 transition-colors cursor-pointer shadow-lg"
                 >
                   <div className="flex items-start gap-4">
-                    <div className="w-16 h-20 rounded-2xl border border-white/10 bg-[#2B192A] flex flex-col items-center justify-center shrink-0 gap-1">
-                      <span className="font-display font-bold text-base text-[#EAB84B]">
+                    <div className="w-16 h-20 rounded-2xl border border-white/10 bg-[var(--as-surface-muted)] flex flex-col items-center justify-center shrink-0 gap-1">
+                      <span className="font-display font-bold text-base text-[var(--as-gold)]">
                         {monogram}
                       </span>
-                      <span className="text-[10px] font-semibold text-white/75 tabular-nums">
+                      <span className="text-[10px] font-semibold text-[var(--as-surface-text)]/75 tabular-nums">
                         {playlist.items.length} ép.
                       </span>
                     </div>
 
                     <div className="flex-1 min-w-0 space-y-1.5">
-                      <div className="flex items-center gap-2 text-[11px] font-semibold text-[#EAB84B]">
+                      <div className="flex items-center gap-2 text-[11px] font-semibold text-[var(--as-gold)]">
                         <ListVideo className="w-3.5 h-3.5 shrink-0" />
                         <span>Playlist</span>
                       </div>
-                      <h4 className="font-display font-bold text-white text-lg truncate">
+                      <h4 className="font-display font-bold text-[var(--as-surface-text)] text-lg truncate">
                         {playlist.title}
                       </h4>
                       <div className="flex items-center gap-2 flex-wrap text-xs tabular-nums">
@@ -182,7 +182,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
 
                       <div className="w-full h-1.5 bg-black/35 rounded-full overflow-hidden pt-0">
                         <div
-                          className="h-full bg-[#EAB84B] rounded-full transition-all duration-300"
+                          className="h-full bg-[var(--as-gold)] rounded-full transition-all duration-300"
                           style={{
                             width: `${
                               playlist.items.length === 0
@@ -203,9 +203,9 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                           e.stopPropagation();
                           onResumeAll(playlist.items.map(i => i.id));
                         }}
-                        className="bg-[#2B192A] hover:bg-white/10 border border-white/10 text-white px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                        className="bg-[var(--as-surface-muted)] hover:bg-white/10 border border-white/10 text-[var(--as-surface-text)] px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                       >
-                        <RotateCcw className="w-3.5 h-3.5 text-[#EAB84B]" />
+                        <RotateCcw className="w-3.5 h-3.5 text-[var(--as-gold)]" />
                         <span>Reprendre ({playlistRecoverable})</span>
                       </button>
                     )}
@@ -217,7 +217,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                           e.stopPropagation();
                           onPlayOffline(firstCompleted);
                         }}
-                        className="bg-[#5F222A] hover:bg-[#7A2B36] text-white px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                        className="bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <Play className="w-3.5 h-3.5 fill-current" />
                         <span>Lire</span>
@@ -230,7 +230,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                         e.stopPropagation();
                         setSelectedPlaylistKey(playlist.key);
                       }}
-                      className="bg-[#2B192A] hover:bg-white/10 border border-white/10 text-white/90 px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                      className="bg-[var(--as-surface-muted)] hover:bg-white/10 border border-white/10 text-[var(--as-surface-text)]/90 px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
                     >
                       <span>Ouvrir</span>
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -248,19 +248,19 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedPlaylistKey(null)}
-                className="p-2.5 rounded-full bg-[#3A2338] hover:bg-[#4B2D47] border border-white/10 text-white transition-colors cursor-pointer shrink-0"
+                className="p-2.5 rounded-full bg-[var(--as-surface)] hover:bg-[var(--as-pill-hover)] border border-white/10 text-[var(--as-surface-text)] transition-colors cursor-pointer shrink-0"
                 aria-label="Retour aux playlists"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
               <div className="min-w-0">
-                <p className="text-[11px] font-semibold text-[#EAB84B]">
+                <p className="text-[11px] font-semibold text-[var(--as-gold)]">
                   Playlist Hors-ligne
                 </p>
-                <h3 className="font-display text-xl font-bold text-white truncate">
+                <h3 className="font-display text-xl font-bold text-[var(--as-text)] truncate">
                   {activePlaylist.title}
                 </h3>
-                <p className="text-xs text-white/75 tabular-nums">
+                <p className="text-xs text-[var(--as-text)]/75 tabular-nums">
                   {activePlaylist.completedCount} / {activePlaylist.items.length} épisode(s) prêt(s)
                 </p>
               </div>
@@ -271,9 +271,9 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onResumeAll(activePlaylist.items.map(i => i.id))}
-                  className="bg-[#3A2338] hover:bg-[#4B2D47] border border-white/10 text-white px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                  className="bg-[var(--as-surface)] hover:bg-[var(--as-pill-hover)] border border-white/10 text-[var(--as-surface-text)] px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
                 >
-                  <RotateCcw className="w-3.5 h-3.5 text-[#EAB84B]" />
+                  <RotateCcw className="w-3.5 h-3.5 text-[var(--as-gold)]" />
                   <span>
                     Tout reprendre ({activePlaylist.errorCount + activePlaylist.pausedCount})
                   </span>
@@ -286,7 +286,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onPlayOffline(firstReady)}
-                    className="bg-[#5F222A] hover:bg-[#7A2B36] text-white px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+                    className="bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5 fill-current" />
                     <span>Lire la playlist</span>
@@ -347,11 +347,11 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
               return (
                 <div
                   key={item.id}
-                  className="bg-[#3A2338] border border-white/10 rounded-[24px] p-4 md:p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow"
+                  className="bg-[var(--as-surface)] text-[var(--as-surface-text)] border border-white/10 rounded-[24px] p-4 md:p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow"
                 >
                   <div className="flex items-center gap-4 w-full md:w-auto flex-1 min-w-0">
-                    <div className="w-14 h-20 rounded-2xl border border-white/10 bg-[#2B192A] flex items-center justify-center shrink-0">
-                      <span className="font-display font-bold text-sm text-[#EAB84B]">
+                    <div className="w-14 h-20 rounded-2xl border border-white/10 bg-[var(--as-surface-muted)] flex items-center justify-center shrink-0">
+                      <span className="font-display font-bold text-sm text-[var(--as-gold)]">
                         {monogram}
                       </span>
                     </div>
@@ -379,7 +379,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                             {item.detectedQualities.map(q => (
                               <span
                                 key={`${item.id}-dq-${q}`}
-                                className="px-1.5 py-0.5 rounded bg-[#181B26] border border-white/10 text-[10px] font-bold text-zinc-200"
+                                className="px-1.5 py-0.5 rounded bg-[var(--as-surface-muted)] border border-white/10 text-[10px] font-bold text-[var(--as-surface-text)]"
                               >
                                 {q}
                               </span>
@@ -388,12 +388,12 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                         )}
                       </div>
 
-                      <h4 className="font-display font-bold text-white text-base truncate">
+                      <h4 className="font-display font-bold text-[var(--as-surface-text)] text-base truncate">
                         {item.seasonNumber && item.episodeNumber
                           ? `Saison ${item.seasonNumber} · Épisode ${item.episodeNumber}`
                           : item.title}
                       </h4>
-                      <p className="text-xs text-zinc-400 truncate tabular-nums">
+                      <p className="text-xs text-[var(--as-surface-text)]/70 truncate tabular-nums">
                         {item.episodeTitle || item.title}
                       </p>
 
@@ -428,7 +428,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                         type="button"
                         onClick={() => onPlayOffline(item)}
                         aria-label={`Regarder ${item.title} ${item.episodeTitle || ''}`}
-                        className="flex-1 md:flex-initial bg-[#5F222A] hover:bg-[#7A2B36] text-white px-5 py-2.5 rounded-full text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        className="flex-1 md:flex-initial bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] px-5 py-2.5 rounded-full text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                       >
                         <Play className="w-4 h-4 fill-current" />
                         <span>Regarder</span>
@@ -442,7 +442,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                             ? `Reprendre ${item.episodeTitle}`
                             : `Mettre en pause ${item.episodeTitle}`
                         }
-                        className="flex-1 md:flex-initial bg-[#2B192A] hover:bg-white/10 border border-white/15 text-white px-4 py-2.5 rounded-full text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        className="flex-1 md:flex-initial bg-[var(--as-surface-muted)] hover:bg-white/10 border border-white/15 text-[var(--as-surface-text)] px-4 py-2.5 rounded-full text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                       >
                         {isPaused ? (
                           <>
@@ -462,7 +462,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                       type="button"
                       onClick={() => onDeleteDownload(item.id)}
                       aria-label={`Supprimer ${item.title} ${item.episodeTitle || ''}`}
-                      className="p-2.5 rounded-full bg-[#2B192A] border border-white/10 text-white/70 hover:text-rose-300 transition-colors cursor-pointer"
+                      className="p-2.5 rounded-full bg-[var(--as-surface-muted)] border border-white/10 text-[var(--as-surface-text)]/70 hover:text-rose-300 transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>

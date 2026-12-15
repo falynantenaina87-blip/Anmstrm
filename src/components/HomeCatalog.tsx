@@ -74,7 +74,7 @@ const OverlaidAnimeCard: React.FC<OverlaidAnimeCardProps> = ({
       <button
         type="button"
         onClick={onClick}
-        className="w-full h-full text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EAB84B] block relative"
+        className="w-full h-full text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--as-gold)] block relative"
         aria-label={`Ouvrir ${work.titre_serie}`}
       >
         {imgUrl ? (
@@ -116,7 +116,7 @@ const OverlaidAnimeCard: React.FC<OverlaidAnimeCardProps> = ({
         {typeof progressPercent === 'number' && (
           <div className="absolute inset-x-4 bottom-1.5 h-1 rounded-full bg-white/25 overflow-hidden z-20">
             <div
-              className="h-full bg-[#EAB84B] rounded-full"
+              className="h-full bg-[var(--as-gold)] rounded-full"
               style={{ width: `${Math.max(4, Math.min(100, progressPercent))}%` }}
             />
           </div>
@@ -205,7 +205,7 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
       <div className="flex justify-end">
         <div className="relative w-[64%] sm:w-80">
           <Search
-            className="absolute left-3.5 top-1/2 -translate-y-1/2 w-5 h-5 text-[#1E1420] pointer-events-none"
+            className="absolute left-3.5 top-1/2 -translate-y-1/2 w-5 h-5 text-[var(--as-text)] opacity-75 pointer-events-none"
             strokeWidth={2.2}
           />
           <input
@@ -214,7 +214,7 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
             placeholder="Rechercher…"
             value={searchQuery}
             onChange={e => onSearchQueryChange(e.target.value)}
-            className="w-full h-11 bg-[#6C6B8A]/55 border-2 border-[#362034] rounded-full pl-11 pr-9 text-sm font-medium text-white placeholder-white/60 focus:outline-none focus:border-[#EAB84B] transition-colors"
+            className="w-full h-11 bg-[var(--as-search-bg)] border-2 border-[var(--as-search-border)] rounded-full pl-11 pr-9 text-sm font-medium text-[var(--as-text)] placeholder:text-[var(--as-text)]/60 focus:outline-none focus:border-[var(--as-gold)] transition-colors"
           />
           {searchQuery.trim() && (
             <button
@@ -243,8 +243,8 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
               }}
               className={`min-h-[40px] px-3 sm:px-5 py-2 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 isActive
-                  ? 'bg-[#5F222A] text-white font-semibold shadow-sm'
-                  : 'bg-[#3D243A] text-white/95 hover:bg-[#4B2D47]'
+                  ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)] font-semibold shadow-sm'
+                  : 'bg-[var(--as-pill)] text-[var(--as-surface-text)]/95 hover:bg-[var(--as-pill-hover)]'
               }`}
             >
               {pill.label}
@@ -260,11 +260,11 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
       <div className="space-y-6 pb-24">
         {renderTopControls()}
         <div className="py-24 flex flex-col items-center justify-center gap-3 text-center">
-          <Loader2 className="w-10 h-10 text-[#EAB84B] animate-spin" />
-          <p className="font-display text-white font-semibold text-base">
+          <Loader2 className="w-10 h-10 text-[var(--as-gold)] animate-spin" />
+          <p className="font-display text-[var(--as-text)] font-semibold text-base">
             {syncStatusText || 'Chargement du catalogue animés…'}
           </p>
-          <p className="text-white/75 text-xs max-w-sm">
+          <p className="text-[var(--as-text)]/75 text-xs max-w-sm">
             Préparation des titres pour un accès rapide et fluide.
           </p>
         </div>
@@ -277,20 +277,20 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
       <div className="space-y-6 pb-24">
         {renderTopControls()}
         <div className="py-12 flex items-center justify-center">
-          <div className="max-w-md w-full bg-[#3A2338] border border-white/15 rounded-[28px] p-8 text-center space-y-5 shadow-xl">
-            <div className="w-12 h-12 rounded-2xl bg-[#5F222A] text-[#EAB84B] flex items-center justify-center mx-auto">
+          <div className="max-w-md w-full bg-[var(--as-surface)] text-[var(--as-surface-text)] border border-white/15 rounded-[28px] p-8 text-center space-y-5 shadow-xl">
+            <div className="w-12 h-12 rounded-2xl bg-[var(--as-accent)] text-[var(--as-gold)] flex items-center justify-center mx-auto">
               <AlertCircle className="w-6 h-6" />
             </div>
             <div className="space-y-2">
-              <h2 className="font-display text-xl font-bold text-white">
+              <h2 className="font-display text-xl font-bold text-[var(--as-surface-text)]">
                 Catalogue momentanément indisponible
               </h2>
-              <p className="text-sm text-white/80">{error}</p>
+              <p className="text-sm text-[var(--as-surface-text)]/80">{error}</p>
             </div>
             <button
               type="button"
               onClick={onRetry}
-              className="px-5 py-2.5 rounded-full bg-[#5F222A] hover:bg-[#7A2B36] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
+              className="px-5 py-2.5 rounded-full bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
             >
               <RefreshCw className="w-4 h-4" />
               <span>Réessayer</span>
@@ -306,20 +306,20 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
       <div className="space-y-6 pb-24">
         {renderTopControls()}
         <div className="py-16 flex items-center justify-center">
-          <div className="max-w-md w-full bg-[#3A2338] border border-white/15 rounded-[28px] p-8 text-center space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-[#2B192A] text-[#EAB84B] flex items-center justify-center mx-auto">
+          <div className="max-w-md w-full bg-[var(--as-surface)] text-[var(--as-surface-text)] border border-white/15 rounded-[28px] p-8 text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-[var(--as-surface-muted)] text-[var(--as-gold)] flex items-center justify-center mx-auto">
               <Tv className="w-6 h-6" />
             </div>
             <div className="space-y-1.5">
-              <h2 className="font-display text-xl font-bold text-white">Aucun animé disponible</h2>
-              <p className="text-sm text-white/80">
+              <h2 className="font-display text-xl font-bold text-[var(--as-surface-text)]">Aucun animé disponible</h2>
+              <p className="text-sm text-[var(--as-surface-text)]/80">
                 Vérifiez votre connexion internet et actualisez le catalogue.
               </p>
             </div>
             <button
               type="button"
               onClick={onRetry}
-              className="px-5 py-2.5 rounded-full bg-[#5F222A] hover:bg-[#7A2B36] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
+              className="px-5 py-2.5 rounded-full bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
             >
               <RefreshCw className="w-4 h-4" />
               <span>Actualiser</span>
@@ -391,8 +391,8 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
       <section className="space-y-6 pb-24">
         {renderTopControls()}
         <div className="flex items-center gap-2">
-          <Sparkles className="w-5 h-5 text-[#EAB84B]" />
-          <h2 className="font-display text-xl sm:text-2xl font-extrabold text-white">
+          <Sparkles className="w-5 h-5 text-[var(--as-gold)]" />
+          <h2 className="font-display text-xl sm:text-2xl font-extrabold text-[var(--as-text)]">
             Nouveautés
           </h2>
         </div>
@@ -419,24 +419,24 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
         {renderTopControls()}
         <div className="flex items-center gap-2">
           <Heart className="w-5 h-5 fill-[#DC2626] text-[#DC2626]" />
-          <h2 className="font-display text-xl sm:text-2xl font-extrabold text-white">
+          <h2 className="font-display text-xl sm:text-2xl font-extrabold text-[var(--as-text)]">
             Mes Favoris
           </h2>
         </div>
 
         {favoriteWorks.length === 0 ? (
-          <div className="bg-[#3A2338] border border-white/10 rounded-[28px] p-12 text-center space-y-3 shadow-lg">
+          <div className="bg-[var(--as-surface)] text-[var(--as-surface-text)] border border-white/10 rounded-[28px] p-12 text-center space-y-3 shadow-lg">
             <Heart className="w-10 h-10 text-[#DC2626] mx-auto" />
-            <p className="font-display font-bold text-lg text-white">
+            <p className="font-display font-bold text-lg text-[var(--as-surface-text)]">
               Aucun favori enregistré
             </p>
-            <p className="text-sm text-white/80 max-w-md mx-auto">
+            <p className="text-sm text-[var(--as-surface-text)]/80 max-w-md mx-auto">
               Appuyez sur le cœur d’un animé pour le retrouver instantanément ici.
             </p>
             <button
               type="button"
               onClick={() => onChangeFilter('discover')}
-              className="mt-2 px-5 py-2.5 rounded-full bg-[#5F222A] hover:bg-[#7A2B36] text-white text-xs font-semibold cursor-pointer"
+              className="mt-2 px-5 py-2.5 rounded-full bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] text-xs font-semibold cursor-pointer"
             >
               Découvrir le catalogue
             </button>
@@ -474,12 +474,12 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
             </p>
           </div>
 
-          <div className="inline-flex items-center bg-[#3A2338] border border-white/10 rounded-full p-1">
+          <div className="inline-flex items-center bg-[var(--as-surface)] border border-white/10 rounded-full p-1">
             <button
               type="button"
               onClick={() => onViewModeChange('list')}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
-                viewMode === 'list' ? 'bg-[#5F222A] text-white' : 'text-white/80 hover:text-white'
+                viewMode === 'list' ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]' : 'text-[var(--as-surface-text)]/80 hover:text-[var(--as-surface-text)]'
               }`}
             >
               <List className="w-3.5 h-3.5" />
@@ -489,7 +489,7 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
               type="button"
               onClick={() => onViewModeChange('grid')}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
-                viewMode === 'grid' ? 'bg-[#5F222A] text-white' : 'text-white/80 hover:text-white'
+                viewMode === 'grid' ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]' : 'text-[var(--as-surface-text)]/80 hover:text-[var(--as-surface-text)]'
               }`}
             >
               <LayoutGrid className="w-3.5 h-3.5" />
@@ -510,8 +510,8 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
               }}
               className={`min-w-[36px] h-9 px-2.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 selectedLetter === letter
-                  ? 'bg-[#5F222A] text-white'
-                  : 'bg-[#3D243A] text-white/85 hover:bg-[#4B2D47]'
+                  ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
+                  : 'bg-[var(--as-pill)] text-[var(--as-surface-text)]/85 hover:bg-[var(--as-pill-hover)]'
               }`}
             >
               {letter}
@@ -545,7 +545,7 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
           <button
             type="button"
             onClick={() => onSelectWork(featuredAnime)}
-            className="w-full h-full text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#EAB84B] block relative"
+            className="w-full h-full text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--as-gold)] block relative"
             aria-label={`Ouvrir ${featuredAnime.titre_serie}`}
           >
             {(featuredAnime.backdrop_url || featuredAnime.poster_url) && !heroImgError && (
@@ -618,7 +618,7 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
             ))}
           </div>
         ) : (
-          <div className="bg-[#3A2338]/75 border border-white/10 rounded-[26px] px-5 py-4 text-xs sm:text-sm text-white/85 flex items-center justify-between gap-3">
+          <div className="bg-[var(--as-surface)] text-[var(--as-surface-text)] border border-white/10 rounded-[26px] px-5 py-4 text-xs sm:text-sm flex items-center justify-between gap-3">
             <span>
               Votre historique de lecture apparaîtra ici dès votre premier épisode lancé.
             </span>
@@ -626,7 +626,7 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
               <button
                 type="button"
                 onClick={() => onSelectWork(featuredAnime)}
-                className="px-4 py-2 rounded-full bg-[#5F222A] hover:bg-[#7A2B36] text-white text-xs font-semibold shrink-0 cursor-pointer"
+                className="px-4 py-2 rounded-full bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] text-xs font-semibold shrink-0 cursor-pointer"
               >
                 Commencer
               </button>
@@ -640,15 +640,15 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <Flame className="w-5 h-5 fill-white text-white shrink-0" />
-              <h3 className="font-display text-lg sm:text-xl font-extrabold text-white">
+              <Flame className="w-5 h-5 fill-current text-[var(--as-text)] shrink-0" />
+              <h3 className="font-display text-lg sm:text-xl font-extrabold text-[var(--as-text)]">
                 Populaire
               </h3>
             </div>
             <button
               type="button"
               onClick={() => onChangeFilter('popular')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-white/80 hover:text-[#EAB84B] cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--as-text)]/80 hover:text-[var(--as-gold)] cursor-pointer"
             >
               <span>Tout voir</span>
               <ChevronRight className="w-4 h-4" />
@@ -675,15 +675,15 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <Sparkles className="w-5 h-5 text-[#EAB84B] shrink-0" />
-              <h3 className="font-display text-lg sm:text-xl font-extrabold text-white">
+              <Sparkles className="w-5 h-5 text-[var(--as-gold)] shrink-0" />
+              <h3 className="font-display text-lg sm:text-xl font-extrabold text-[var(--as-text)]">
                 Nouveautés
               </h3>
             </div>
             <button
               type="button"
               onClick={() => onChangeFilter('newest')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-white/80 hover:text-[#EAB84B] cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--as-text)]/80 hover:text-[var(--as-gold)] cursor-pointer"
             >
               <span>Tout voir</span>
               <ChevronRight className="w-4 h-4" />
@@ -707,19 +707,19 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
       )}
 
       {/* Quick jump to full Catalogue A–Z */}
-      <div className="bg-[#3A2338] border border-white/10 rounded-[28px] p-5 flex flex-wrap items-center justify-between gap-4 shadow-md">
+      <div className="bg-[var(--as-surface)] text-[var(--as-surface-text)] border border-white/10 rounded-[28px] p-5 flex flex-wrap items-center justify-between gap-4 shadow-md">
         <div>
-          <h3 className="font-display text-base sm:text-lg font-extrabold text-white">
+          <h3 className="font-display text-base sm:text-lg font-extrabold text-[var(--as-surface-text)]">
             Catalogue complet A–Z
           </h3>
-          <p className="text-xs text-white/80 tabular-nums mt-0.5">
+          <p className="text-xs text-[var(--as-surface-text)]/80 tabular-nums mt-0.5">
             {works.length.toLocaleString('fr-FR')} animés classés par ordre alphabétique
           </p>
         </div>
         <button
           type="button"
           onClick={() => onChangeFilter('catalog')}
-          className="min-h-[42px] px-5 rounded-full bg-[#5F222A] hover:bg-[#7A2B36] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          className="min-h-[42px] px-5 rounded-full bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
         >
           <span>Explorer tout</span>
           <ChevronRight className="w-4 h-4" />
@@ -750,9 +750,9 @@ const AtoZCatalogList: React.FC<{
 }) => {
   if (works.length === 0) {
     return (
-      <div className="text-center py-14 bg-[#3A2338] rounded-[28px] border border-white/10">
-        <p className="font-display text-white font-semibold">Aucun animé trouvé</p>
-        <p className="text-white/75 text-xs mt-1">Essayez un autre mot-clé ou une autre lettre.</p>
+      <div className="text-center py-14 bg-[var(--as-surface)] text-[var(--as-surface-text)] rounded-[28px] border border-white/10">
+        <p className="font-display font-semibold">Aucun animé trouvé</p>
+        <p className="opacity-75 text-xs mt-1">Essayez un autre mot-clé ou une autre lettre.</p>
       </div>
     );
   }
@@ -762,7 +762,7 @@ const AtoZCatalogList: React.FC<{
       {viewMode === 'list' ? (
         <div
           data-testid="catalog-list"
-          className="divide-y divide-white/10 bg-[#3A2338] border border-white/10 rounded-[28px] overflow-hidden shadow-lg"
+          className="divide-y divide-white/10 bg-[var(--as-surface)] text-[var(--as-surface-text)] border border-white/10 rounded-[28px] overflow-hidden shadow-lg"
         >
           {works.map(work => {
             const initial = work.titre_serie.trim().charAt(0).toUpperCase() || 'A';
@@ -792,15 +792,15 @@ const AtoZCatalogList: React.FC<{
                   aria-label={`Ouvrir ${work.titre_serie}`}
                   className="flex items-center gap-3.5 min-w-0 flex-1 text-left cursor-pointer"
                 >
-                  <span className="w-10 h-10 rounded-full bg-[#2B192A] border border-white/10 font-display font-bold text-sm text-[#EAB84B] flex items-center justify-center shrink-0">
+                  <span className="w-10 h-10 rounded-full bg-[var(--as-surface-muted)] border border-white/10 font-display font-bold text-sm text-[var(--as-gold)] flex items-center justify-center shrink-0">
                     {initial}
                   </span>
                   <div className="min-w-0 flex-1">
-                    <h4 className="font-display font-semibold text-sm md:text-base text-white truncate">
+                    <h4 className="font-display font-semibold text-sm md:text-base text-[var(--as-surface-text)] truncate">
                       {work.titre_serie}
                     </h4>
                     {meta && (
-                      <p className="text-xs text-white/70 truncate tabular-nums mt-0.5">{meta}</p>
+                      <p className="text-xs text-[var(--as-surface-text)]/70 truncate tabular-nums mt-0.5">{meta}</p>
                     )}
                   </div>
                 </button>
@@ -818,7 +818,7 @@ const AtoZCatalogList: React.FC<{
                   >
                     <Heart
                       className={`w-4 h-4 ${
-                        isFav ? 'fill-[#DC2626] text-[#DC2626]' : 'text-white/65'
+                        isFav ? 'fill-[#DC2626] text-[#DC2626]' : 'text-[var(--as-surface-text)]/65'
                       }`}
                     />
                   </button>
@@ -826,7 +826,7 @@ const AtoZCatalogList: React.FC<{
                     type="button"
                     onClick={() => onSelectWork(work)}
                     aria-label={`Voir ${work.titre_serie}`}
-                    className="w-9 h-9 rounded-full flex items-center justify-center text-white/65 hover:text-white cursor-pointer"
+                    className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--as-surface-text)]/65 hover:text-[var(--as-surface-text)] cursor-pointer"
                   >
                     <ChevronRight className="w-4 h-4" />
                   </button>
@@ -858,7 +858,7 @@ const AtoZCatalogList: React.FC<{
           <button
             type="button"
             onClick={onLoadMore}
-            className="px-6 py-2.5 rounded-full bg-[#3A2338] hover:bg-[#4B2D47] border border-white/15 text-xs font-semibold text-white cursor-pointer transition-colors"
+            className="px-6 py-2.5 rounded-full bg-[var(--as-surface)] hover:bg-[var(--as-pill-hover)] border border-white/15 text-xs font-semibold text-[var(--as-surface-text)] cursor-pointer transition-colors"
           >
             {loadMoreLabel ||
               `Afficher plus (${(totalCount - works.length).toLocaleString('fr-FR')} restants)`}

@@ -23,13 +23,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.cineflow.app.data.repository.MonetizationConfig
 import com.cineflow.app.ui.icons.CineFlowIcons
-
-private val DonSurface = Color(0xFF3A2338)
-private val DonBg = Color(0xFF2B192A)
-private val DonBorder = Color(0x26FFFFFF)
-private val DonCrimson = Color(0xFF5F222A)
-private val DonCrimsonBright = Color(0xFFEAB84B)
-private val DonMuted = Color(0xFFDCD9EA)
+import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 
 private fun copyTextToClipboard(context: Context, label: String, value: String) {
     runCatching {
@@ -53,17 +47,20 @@ fun SupportCreatorDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
+    val mutedText = theme.textOnSurface.copy(alpha = 0.78f)
     val bodyMessage = config.supportMessage.ifBlank {
         "Animstream est 100% gratuit et sans publicité. Si l'application vous plaît, votre soutien aide à financer les serveurs et les mises à jour."
     }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            color = DonSurface,
+            color = theme.surface,
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, DonBorder, RoundedCornerShape(20.dp))
+                .border(1.dp, borderCol, RoundedCornerShape(20.dp))
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
@@ -74,14 +71,14 @@ fun SupportCreatorDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Surface(
-                        color = Color(0x445F222A),
+                        color = theme.accent.copy(alpha = 0.28f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Box(modifier = Modifier.padding(10.dp)) {
                             Icon(
                                 imageVector = CineFlowIcons.Favorite,
                                 contentDescription = null,
-                                tint = DonCrimsonBright,
+                                tint = theme.gold,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -89,13 +86,13 @@ fun SupportCreatorDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Soutenir Animstream",
-                            color = Color.White,
+                            color = theme.textOnSurface,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
                             text = "100% sans pub · don libre",
-                            color = DonMuted,
+                            color = mutedText,
                             fontSize = 11.sp
                         )
                     }
@@ -103,18 +100,18 @@ fun SupportCreatorDialog(
 
                 Text(
                     text = bodyMessage,
-                    color = Color(0xFFE2E8F0),
+                    color = theme.textOnSurface.copy(alpha = 0.88f),
                     fontSize = 12.sp,
                     lineHeight = 18.sp
                 )
 
                 if (config.binancePayId.isNotBlank()) {
                     Surface(
-                        color = DonBg,
+                        color = theme.surfaceMuted,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, DonBorder, RoundedCornerShape(12.dp))
+                            .border(1.dp, borderCol, RoundedCornerShape(12.dp))
                             .clickable {
                                 copyTextToClipboard(context, "Binance Pay ID", config.binancePayId)
                             }
@@ -133,14 +130,14 @@ fun SupportCreatorDialog(
                                 )
                                 Text(
                                     text = config.binancePayId,
-                                    color = Color.White,
+                                    color = theme.textOnSurface,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                             Text(
                                 text = "Copier",
-                                color = DonCrimsonBright,
+                                color = theme.gold,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -150,11 +147,11 @@ fun SupportCreatorDialog(
 
                 if (config.usdtAddress.isNotBlank()) {
                     Surface(
-                        color = DonBg,
+                        color = theme.surfaceMuted,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, DonBorder, RoundedCornerShape(12.dp))
+                            .border(1.dp, borderCol, RoundedCornerShape(12.dp))
                             .clickable {
                                 copyTextToClipboard(context, "Adresse USDT", config.usdtAddress)
                             }
@@ -173,7 +170,7 @@ fun SupportCreatorDialog(
                                 )
                                 Text(
                                     text = config.usdtAddress,
-                                    color = Color.White,
+                                    color = theme.textOnSurface,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 2,
@@ -183,7 +180,7 @@ fun SupportCreatorDialog(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = "Copier",
-                                color = DonCrimsonBright,
+                                color = theme.gold,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -194,13 +191,15 @@ fun SupportCreatorDialog(
                 if (config.donateLinkUrl.startsWith("https://")) {
                     Button(
                         onClick = { openHttpsExternally(context, config.donateLinkUrl) },
-                        colors = ButtonDefaults.buttonColors(containerColor = DonCrimson),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = theme.accent,
+                            contentColor = theme.textOnAccent
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = config.donateLinkLabel.ifBlank { "Soutenir en ligne" },
-                            color = Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -208,7 +207,6 @@ fun SupportCreatorDialog(
                         Icon(
                             imageVector = CineFlowIcons.OpenInNew,
                             contentDescription = null,
-                            tint = Color.White,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -219,7 +217,7 @@ fun SupportCreatorDialog(
                     horizontalArrangement = Arrangement.End
                 ) {
                     TextButton(onClick = onDismiss) {
-                        Text("Fermer", color = DonMuted, fontWeight = FontWeight.SemiBold)
+                        Text("Fermer", color = mutedText, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
