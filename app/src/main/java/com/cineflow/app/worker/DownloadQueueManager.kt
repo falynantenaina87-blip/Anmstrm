@@ -67,11 +67,7 @@ class DownloadQueueManager(private val context: Context) {
                     scopedServers.firstOrNull() ?: return@runCatching
                 }
 
-                val finalServers = if (scopedServers.any { it.id == chosenLecteur.id }) {
-                    scopedServers
-                } else {
-                    listOf(chosenLecteur) + scopedServers
-                }
+                val finalServers = listOf(chosenLecteur) + scopedServers.filter { it.id != chosenLecteur.id }
 
                 val existing = dao.getDownloadById(episode.key)
                 val existingLang = existing?.let {
@@ -91,6 +87,7 @@ class DownloadQueueManager(private val context: Context) {
 
                 val cachedStream = if (!isQualitySwitch) {
                     StreamFreshnessStore.getFreshCachedStream(context, episode.key, targetLang.label)
+                        ?.takeIf { it.lecteurId == chosenLecteur.id }
                 } else null
 
                 val waitingWifiMsg = if (DownloadPreferences.isWifiOnly(context) && !DownloadPreferences.isWifiConnected(context)) {
@@ -177,12 +174,9 @@ class DownloadQueueManager(private val context: Context) {
                         }
                     }
 
+                    val chosen = langFiltered.first()
                     val cachedStream = StreamFreshnessStore.getFreshCachedStream(context, ep.key, targetLang.label)
-                    val chosen = cachedStream?.let { cs ->
-                        langFiltered.firstOrNull { it.id == cs.lecteurId }
-                    } ?: (if (targetQuality != DownloadQuality.AUTO) {
-                        langFiltered.firstOrNull { it.qualite.contains(targetQuality.label, ignoreCase = true) }
-                    } else null) ?: langFiltered.first()
+                        ?.takeIf { it.lecteurId == chosen.id }
 
                     val scopedServersJson = runCatching { Json.encodeToString(langFiltered) }.getOrDefault("[]")
 

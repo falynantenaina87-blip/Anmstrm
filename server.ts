@@ -852,31 +852,53 @@ async function inspectUrlWithRobot(
     }
   }
 
-  for (const candidateStream of extracted.streamUrls) {
+  let primaryDiscovered: DiscoveredMedia | null = null;
+  const collectedQualities: CanonicalQuality[] = [...mergedQualities];
+
+  for (const candidateStream of extracted.streamUrls.slice(0, 3)) {
     if (isAdaptiveStream(candidateStream)) {
       const hlsQ = await parseHlsMasterQualities(candidateStream, finalUrl);
-      const finalQ = hlsQ.length > 0 ? hlsQ : mergedQualities;
-      return {
-        url: candidateStream,
-        qualities: finalQ.length > 0 ? finalQ : ['1080p', '720p', '480p'],
-        isDirectFile: false,
-        isAdaptive: true,
-        referer: finalUrl
-      };
+      const urlQ = extractQualitiesFromText(candidateStream);
+      collectedQualities.push(...hlsQ, ...urlQ);
+      if (!primaryDiscovered) {
+        primaryDiscovered = {
+          url: candidateStream,
+          qualities: sortQualitiesDesc(collectedQualities),
+          isDirectFile: false,
+          isAdaptive: true,
+          referer: finalUrl
+        };
+      }
+      continue;
     }
     const probe = await probeDirectStream(candidateStream, finalUrl);
     if (probe.reachable) {
       const urlQ = extractQualitiesFromText(candidateStream);
-      const finalQ = sortQualitiesDesc([...urlQ, ...mergedQualities]);
-      return {
-        url: candidateStream,
-        qualities: finalQ.length > 0 ? finalQ : ['720p', '480p'],
-        isDirectFile: true,
-        isAdaptive: false,
-        contentLength: probe.contentLength,
-        referer: finalUrl
-      };
+      collectedQualities.push(...urlQ);
+      if (!primaryDiscovered) {
+        primaryDiscovered = {
+          url: candidateStream,
+          qualities: sortQualitiesDesc(collectedQualities),
+          isDirectFile: true,
+          isAdaptive: false,
+          contentLength: probe.contentLength,
+          referer: finalUrl
+        };
+      }
     }
+  }
+
+  if (primaryDiscovered) {
+    const finalMerged = sortQualitiesDesc(collectedQualities);
+    return {
+      ...primaryDiscovered,
+      qualities:
+        finalMerged.length > 0
+          ? finalMerged
+          : primaryDiscovered.isAdaptive
+          ? ['1080p', '720p', '480p']
+          : ['720p', '480p']
+    };
   }
 
   // Recursive 2-hop nested iframe robot
@@ -975,27 +997,9 @@ async function startServer() {
       });
     }
 
-    const isVoeCandidate = (c: RobotCandidateInput): boolean => {
-      const s = (c.nom_serveur || '').toLowerCase();
-      const u = (c.url_iframe || '').toLowerCase();
-      return (
-        s.includes('voe') ||
-        s.includes('voembed') ||
-        u.includes('voe.') ||
-        u.includes('voe-') ||
-        u.includes('voembed') ||
-        u.includes('/embed-')
-      );
-    };
-
-    const orderedCandidates = [...candidates].sort((a, b) => {
-      const aVoe = isVoeCandidate(a) ? 0 : 1;
-      const bVoe = isVoeCandidate(b) ? 0 : 1;
-      return aVoe - bVoe;
-    });
-
+    // Conserver strictement l'ordre reçu : le 1er lecteur reste toujours #1
     const robotResults = await runRobotPool<RobotCandidateInput, RobotResult | null>(
-      orderedCandidates,
+      candidates,
       maxRobots,
       async cand => {
         const cleanIframe = normalizeUrl(cand.url_iframe || '');

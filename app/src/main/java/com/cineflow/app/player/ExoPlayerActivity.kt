@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -11,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -23,6 +25,7 @@ import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -92,6 +95,7 @@ import com.cineflow.app.data.local.PlaybackProgressEntity
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.ui.icons.CineFlowIcons
 import com.cineflow.app.worker.CineFlowDownloadService
+import com.cineflow.app.worker.CloudflareSessionStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -135,6 +139,7 @@ class ExoPlayerActivity : ComponentActivity() {
         var isOffline = false
         var hasNextEpisode = false
         var activeServerId = ""
+        var initialReferer = ""
         var availableServers: List<ResolvedLecteur> = emptyList()
         var player: ExoPlayer? = null
 
@@ -144,6 +149,7 @@ class ExoPlayerActivity : ComponentActivity() {
             val videoUrl = intent?.getStringExtra("EXTRA_VIDEO_URL").orEmpty()
             iframeUrl = intent?.getStringExtra("EXTRA_IFRAME_URL").orEmpty()
             val referer = intent?.getStringExtra("EXTRA_REFERER").orEmpty()
+            initialReferer = referer
             val userAgent = intent?.getStringExtra("EXTRA_USER_AGENT")
                 ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
             val origin = intent?.getStringExtra("EXTRA_ORIGIN").orEmpty()
@@ -263,6 +269,7 @@ class ExoPlayerActivity : ComponentActivity() {
                         title = title,
                         player = player,
                         initialIframeUrl = iframeUrl,
+                        initialReferer = initialReferer,
                         initialWebMode = startInWebMode || (!isOffline && player == null),
                         isOffline = isOffline,
                         trackSelector = trackSelector,
@@ -520,6 +527,7 @@ private fun NativePlayerOverlayScreen(
     title: String,
     player: ExoPlayer?,
     initialIframeUrl: String,
+    initialReferer: String = "",
     initialWebMode: Boolean,
     isOffline: Boolean,
     trackSelector: DefaultTrackSelector?,
@@ -689,6 +697,7 @@ private fun NativePlayerOverlayScreen(
         if (useWebMode && currentIframeUrl.isNotBlank() && !isOffline) {
             LockedVideoWebPlayer(
                 url = currentIframeUrl,
+                initialReferer = initialReferer,
                 reloadKey = reloadNonce,
                 onLoadingChanged = { isWebLoading = it },
                 onFullscreenChanged = { isVideoFullscreen = it },
@@ -1356,6 +1365,7 @@ private fun extractRegistrableDomain(host: String): String {
 @Composable
 private fun LockedVideoWebPlayer(
     url: String,
+    initialReferer: String = "",
     reloadKey: Int,
     onLoadingChanged: (Boolean) -> Unit,
     onFullscreenChanged: (Boolean) -> Unit,
@@ -1410,6 +1420,14 @@ private fun LockedVideoWebPlayer(
         )
     }
 
+    val adUrlKeywords = remember {
+        listOf(
+            "doubleclick", "googlesyndication", "popads", "popcash", "adsterra", "exoclick",
+            "propellerads", "juicyads", "trafficjunky", "onclickalgo", "acscdn", "tsyndicate",
+            "hilltopads", "monetag", "admaven", "/afu.php", "casino", "1xbet"
+        )
+    }
+
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var webInitError by remember(url, reloadKey) { mutableStateOf<String?>(null) }
     var customFullscreenView by remember(url, reloadKey) { mutableStateOf<View?>(null) }
@@ -1419,10 +1437,38 @@ private fun LockedVideoWebPlayer(
         """
         (function() {
           try {
-            window.open = function() { return null; };
+            try {
+              Object.defineProperty(navigator, 'webdriver', { get: function() { return false; }, configurable: true });
+            } catch (e) {}
+            try {
+              if (!window.chrome) { window.chrome = { runtime: {} }; }
+            } catch (e) {}
+            window.open = function() {
+              return {
+                closed: false,
+                focus: function() {},
+                blur: function() {},
+                close: function() {},
+                location: { href: '' },
+                document: { write: function() {}, close: function() {} }
+              };
+            };
             var anchors = document.querySelectorAll('a[target="_blank"]');
             for (var i = 0; i < anchors.length; i++) {
               anchors[i].removeAttribute('target');
+            }
+            var videos = document.querySelectorAll('video');
+            for (var j = 0; j < videos.length; j++) {
+              var v = videos[j];
+              v.setAttribute('playsinline', 'true');
+              v.setAttribute('webkit-playsinline', 'true');
+              if (document.body && document.body.children.length <= 2 && v.parentElement === document.body) {
+                v.style.width = '100%';
+                v.style.height = '100%';
+                v.style.maxWidth = '100vw';
+                v.style.maxHeight = '100vh';
+                v.style.objectFit = 'contain';
+              }
             }
           } catch (e) {}
         })();
@@ -1483,7 +1529,9 @@ private fun LockedVideoWebPlayer(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     try {
-                        val parsedHost = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
+                        val initialUrl = url
+                        val loadStartedAt = SystemClock.uptimeMillis()
+                        val parsedHost = runCatching { Uri.parse(initialUrl).host.orEmpty() }.getOrDefault("")
                         val initialDomain = extractRegistrableDomain(parsedHost)
                         var initialPageLoaded = false
                         val allowedDomains = mutableSetOf<String>().apply {
@@ -1497,10 +1545,12 @@ private fun LockedVideoWebPlayer(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
+                            setLayerType(View.LAYER_TYPE_HARDWARE, null)
                             setBackgroundColor(android.graphics.Color.BLACK)
                             settings.apply {
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
+                                databaseEnabled = true
                                 mediaPlaybackRequiresUserGesture = false
                                 setSupportMultipleWindows(false)
                                 javaScriptCanOpenWindowsAutomatically = false
@@ -1519,17 +1569,41 @@ private fun LockedVideoWebPlayer(
                                 }
                                 loadWithOverviewMode = true
                                 useWideViewPort = true
-                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                                 val rawUa = userAgentString.orEmpty()
                                 if (rawUa.isNotBlank()) {
                                     userAgentString = rawUa.replace("; wv)", ")").replace("Version/4.0 ", "")
                                 }
                             }
                             runCatching {
-                                CookieManager.getInstance().setAcceptCookie(true)
-                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                val cm = CookieManager.getInstance()
+                                cm.setAcceptCookie(true)
+                                cm.setAcceptThirdPartyCookies(this, true)
+                                val savedCookie = CloudflareSessionStore.getCookie(ctx.applicationContext, initialUrl)
+                                if (savedCookie.isNotBlank()) {
+                                    savedCookie.split(";").map { it.trim() }.filter { it.contains("=") }.forEach { pair ->
+                                        cm.setCookie(initialUrl, pair)
+                                    }
+                                    cm.flush()
+                                }
                             }
                             webChromeClient = object : WebChromeClient() {
+                                override fun getDefaultVideoPoster(): Bitmap {
+                                    return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                                }
+
+                                override fun onPermissionRequest(request: PermissionRequest?) {
+                                    if (request == null) return
+                                    val protectedMediaOnly = request.resources?.filter {
+                                        it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                                    }.orEmpty()
+                                    if (protectedMediaOnly.isNotEmpty()) {
+                                        request.grant(protectedMediaOnly.toTypedArray())
+                                    } else {
+                                        request.deny()
+                                    }
+                                }
+
                                 override fun onCreateWindow(
                                     view: WebView?,
                                     isDialog: Boolean,
@@ -1581,14 +1655,26 @@ private fun LockedVideoWebPlayer(
                                     view: WebView?,
                                     request: WebResourceRequest?
                                 ): Boolean {
+                                    val targetUrlStr = request?.url?.toString().orEmpty()
                                     val scheme = request?.url?.scheme?.lowercase().orEmpty()
                                     val host = request?.url?.host.orEmpty()
                                     if (scheme != "http" && scheme != "https") return true
                                     if (adDomains.any { host.contains(it, ignoreCase = true) }) return true
+                                    val lowerTarget = targetUrlStr.lowercase()
+                                    if (adUrlKeywords.any { lowerTarget.contains(it) }) return true
 
                                     if (request?.isForMainFrame == true) {
                                         val targetDomain = extractRegistrableDomain(host)
-                                        if (!initialPageLoaded && targetDomain.isNotBlank()) {
+                                        val withinBootWindow = (SystemClock.uptimeMillis() - loadStartedAt) < 8_000L
+                                        val isRedirect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && request.isRedirect
+                                        val looksLikePlayerStep = lowerTarget.contains("/embed") ||
+                                            lowerTarget.contains("/e/") ||
+                                            lowerTarget.contains("/v/") ||
+                                            lowerTarget.contains(".m3u8") ||
+                                            lowerTarget.contains(".mp4")
+                                        if ((!initialPageLoaded || isRedirect || withinBootWindow || looksLikePlayerStep) &&
+                                            targetDomain.isNotBlank()
+                                        ) {
                                             allowedDomains.add(targetDomain)
                                             return false
                                         }
@@ -1599,9 +1685,10 @@ private fun LockedVideoWebPlayer(
                                     return false
                                 }
 
-                                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                     super.onPageStarted(view, url, favicon)
                                     mainHandler.post { onLoadingChanged(true) }
+                                    runCatching { view?.evaluateJavascript(antiPopupJs, null) }
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -1609,6 +1696,20 @@ private fun LockedVideoWebPlayer(
                                     initialPageLoaded = true
                                     mainHandler.post { onLoadingChanged(false) }
                                     runCatching { view?.evaluateJavascript(antiPopupJs, null) }
+                                    runCatching {
+                                        val cm = CookieManager.getInstance()
+                                        val c1 = url?.let { cm.getCookie(it) }.orEmpty()
+                                        val c2 = cm.getCookie(initialUrl).orEmpty()
+                                        val combined = listOf(c1, c2).filter { it.isNotBlank() }.distinct().joinToString("; ")
+                                        val ua = view?.settings?.userAgentString.orEmpty()
+                                        if (combined.isNotBlank()) {
+                                            if (!url.isNullOrBlank()) {
+                                                CloudflareSessionStore.saveSession(ctx.applicationContext, url, combined, ua)
+                                            }
+                                            CloudflareSessionStore.saveSession(ctx.applicationContext, initialUrl, combined, ua)
+                                            cm.flush()
+                                        }
+                                    }
                                 }
 
                                 override fun onReceivedError(
@@ -1651,7 +1752,14 @@ private fun LockedVideoWebPlayer(
                             post {
                                 val cleanScheme = runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull()
                                 if (cleanScheme == "http" || cleanScheme == "https") {
-                                    runCatching { loadUrl(url) }
+                                    val extraHeaders = mutableMapOf<String, String>()
+                                    val safeRef = initialReferer.trim()
+                                    if (safeRef.startsWith("http://") || safeRef.startsWith("https://")) {
+                                        extraHeaders["Referer"] = safeRef
+                                    }
+                                    runCatching {
+                                        if (extraHeaders.isNotEmpty()) loadUrl(url, extraHeaders) else loadUrl(url)
+                                    }
                                 } else {
                                     webInitError = "URL de lecteur invalide."
                                     onLoadingChanged(false)

@@ -247,8 +247,7 @@ export function isVoeLecteur(lecteur: {
  * Tri strict des lecteurs d'un épisode :
  * 1. Statut : 'actif' avant 'mort'
  * 2. Langue : VF > MULTI > VFF > VFQ > VOSTFR > VO > Inconnue
- * 3. Priorité hébergeur : VOE / voembed en priorité
- * 4. Nom du serveur : tri naturel sur nom_serveur (ex: Serveur 2 avant Serveur 10)
+ * 3. Ordre naturel du nom de serveur : Serveur 1 reste strictement #1 (ex: Serveur 2 avant Serveur 10)
  */
 export function sortLecteurs(lecteurs: MergedLecteur[]): MergedLecteur[] {
   return [...lecteurs].sort((a, b) => {
@@ -258,10 +257,6 @@ export function sortLecteurs(lecteurs: MergedLecteur[]): MergedLecteur[] {
 
     const langDiff = getLanguagePriority(a.langue) - getLanguagePriority(b.langue);
     if (langDiff !== 0) return langDiff;
-
-    const aVoe = isVoeLecteur(a) ? 0 : 1;
-    const bVoe = isVoeLecteur(b) ? 0 : 1;
-    if (aVoe !== bVoe) return aVoe - bVoe;
 
     return naturalCompare(a.nom_serveur, b.nom_serveur);
   });

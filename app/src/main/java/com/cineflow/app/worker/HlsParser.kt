@@ -392,4 +392,102 @@ object HlsParser {
         }
         return mergeQualityDetails(rawDetails)
     }
+
+    private fun probeRemoteFileSizeBytes(
+        context: Context,
+        url: String,
+        headers: VideoHttpHeaders
+    ): Long {
+        return runCatching {
+            val baseReq = Http.buildRequest(context, url, headers)
+            val rangeReq = baseReq.newBuilder()
+                .header("Range", "bytes=0-0")
+                .build()
+            Http.client.newCall(rangeReq).execute().use { resp ->
+                if (resp.code !in 200..299 && resp.code != 206) return@use 0L
+                val cr = resp.header("Content-Range").orEmpty()
+                val totalFromRange = cr.substringAfterLast('/', "").toLongOrNull() ?: 0L
+                if (totalFromRange > 0L) return@use totalFromRange
+                val cl = resp.header("Content-Length")?.toLongOrNull() ?: 0L
+                if (cl > 1L) cl else 0L
+            }
+        }.getOrDefault(0L)
+    }
+
+    fun estimateDirectFileSize(
+        context: Context,
+        fileUrl: String,
+        headers: VideoHttpHeaders
+    ): Long = probeRemoteFileSizeBytes(context, fileUrl, headers)
+
+    fun inspectPlaylistQualityWithSize(
+        context: Context,
+        m3u8Url: String,
+        headers: VideoHttpHeaders
+    ): List<DetectedQualityInfo> {
+        val text = fetchPlaylistText(context, m3u8Url, headers) ?: return emptyList()
+        if (isMasterPlaylist(text)) {
+            val variants = parseMaster(text, m3u8Url)
+            if (variants.isEmpty()) return emptyList()
+
+            var totalDurationSeconds = 0.0
+            val probeVariant = variants.firstOrNull()
+            if (probeVariant != null) {
+                val mediaText = fetchPlaylistText(context, probeVariant.url, headers)
+                if (mediaText != null) {
+                    if (isMasterPlaylist(mediaText)) {
+                        val sub = parseMaster(mediaText, probeVariant.url).firstOrNull()
+                        if (sub != null) {
+                            val subText = fetchPlaylistText(context, sub.url, headers)
+                            if (subText != null && !isMasterPlaylist(subText)) {
+                                totalDurationSeconds = runCatching {
+                                    parseMedia(subText, sub.url).totalDurationSeconds
+                                }.getOrDefault(0.0)
+                            }
+                        }
+                    } else {
+                        totalDurationSeconds = runCatching {
+                            parseMedia(mediaText, probeVariant.url).totalDurationSeconds
+                        }.getOrDefault(0.0)
+                    }
+                }
+            }
+
+            val rawDetails = variants.mapNotNull { v ->
+                val h = when {
+                    v.height > 0 -> v.height
+                    else -> parseHeightFromText(v.name) ?: parseHeightFromText(v.url) ?: 0
+                }
+                if (h <= 0) return@mapNotNull null
+                val label = mapHeightToLabel(h)
+                val estBytes = estimateVariantSizeBytes(v.bandwidth, totalDurationSeconds)
+                DetectedQualityInfo(
+                    label = label,
+                    height = h,
+                    estimatedSizeBytes = estBytes,
+                    sizeLabel = formatEstimatedSize(estBytes)
+                )
+            }
+            return mergeQualityDetails(rawDetails)
+        }
+
+        val height = parseHeightFromText(m3u8Url) ?: return emptyList()
+        if (height <= 0) return emptyList()
+        val media = runCatching { parseMedia(text, m3u8Url) }.getOrNull()
+        val firstSegUrl = media?.segments?.firstOrNull()?.url
+        val segCount = media?.segments?.size ?: 0
+        val estBytes = if (!firstSegUrl.isNullOrBlank() && segCount > 0) {
+            val segSize = probeRemoteFileSizeBytes(context, firstSegUrl, headers)
+            if (segSize > 0L) segSize * segCount.toLong() else 0L
+        } else 0L
+
+        return listOf(
+            DetectedQualityInfo(
+                label = mapHeightToLabel(height),
+                height = height,
+                estimatedSizeBytes = estBytes,
+                sizeLabel = formatEstimatedSize(estBytes)
+            )
+        )
+    }
 }

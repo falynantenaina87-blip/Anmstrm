@@ -50,9 +50,13 @@ fun DownloadQualityDialog(
     availableLanguages: List<LangueCode> = LangueCode.DOWNLOAD_LANGUAGES,
     initialLanguage: LangueCode = LangueCode.VF,
     initialQuality: DownloadQuality = DownloadQuality.Q480,
+    episode: GroupedEpisode? = null,
+    preferredLecteurId: String? = null,
+    initialQualityDetails: List<DetectedQualityInfo> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (LangueCode, DownloadQuality) -> Unit
 ) {
+    val context = LocalContext.current
     val normalizedAvailable = remember(availableLanguages) {
         availableLanguages.mapNotNull { it.toDownloadLanguageOrNull() }.distinct()
     }
@@ -66,6 +70,89 @@ fun DownloadQualityDialog(
     }
     var pickedLanguage by remember(resolvedDefaultLang) { mutableStateOf(resolvedDefaultLang) }
     var pickedQuality by remember { mutableStateOf(initialQuality) }
+    var userPickedQuality by remember { mutableStateOf(false) }
+    var probeNonce by remember { mutableIntStateOf(0) }
+
+    val targetLecteurForProbe = remember(episode, pickedLanguage, preferredLecteurId) {
+        if (episode == null) null
+        else {
+            val langScoped = episode.lecteurs.filter { it.langue.matchesDownloadLanguage(pickedLanguage) }
+            val activePool = langScoped
+                .filter { it.statut == StatutLecteur.ACTIF && it.urlIframe.isNotBlank() }
+                .ifEmpty { langScoped.filter { it.urlIframe.isNotBlank() } }
+            val preferred = if (!preferredLecteurId.isNullOrBlank()) {
+                activePool.firstOrNull { it.id == preferredLecteurId }
+            } else null
+            preferred ?: activePool.firstOrNull()
+        }
+    }
+
+    var isDetecting by remember(episode?.key, pickedLanguage) {
+        mutableStateOf(episode != null && targetLecteurForProbe != null)
+    }
+    var detectedDetails by remember(episode?.key, pickedLanguage) {
+        mutableStateOf(initialQualityDetails)
+    }
+    var detectedLabels by remember(episode?.key, pickedLanguage) {
+        mutableStateOf(initialQualityDetails.map { it.label })
+    }
+    var detectedServerName by remember(episode?.key, pickedLanguage) {
+        mutableStateOf<String?>(null)
+    }
+
+    LaunchedEffect(episode?.key, pickedLanguage, preferredLecteurId, probeNonce) {
+        val ep = episode ?: return@LaunchedEffect
+        val targetId = targetLecteurForProbe?.id ?: preferredLecteurId
+        isDetecting = true
+        val res = runCatching {
+            WebViewStreamExtractor(context).detectAvailableQualities(
+                episode = ep,
+                maxRobots = 8,
+                languageFilter = pickedLanguage,
+                preferredLecteurId = targetId,
+                forcePlayProbe = probeNonce > 0
+            )
+        }.getOrNull()
+        if (res != null) {
+            detectedDetails = res.qualityDetails
+            detectedLabels = res.qualities
+            detectedServerName = res.bestStream?.usedLecteur?.nomServeur ?: targetLecteurForProbe?.nomServeur
+            if (!userPickedQuality && res.qualities.isNotEmpty() && pickedQuality != DownloadQuality.AUTO) {
+                val labelSet = res.qualities.toSet()
+                if (!labelSet.contains(pickedQuality.label)) {
+                    val matching = DownloadQuality.entries.filter {
+                        it != DownloadQuality.AUTO && labelSet.contains(it.label)
+                    }
+                    if (matching.isNotEmpty()) {
+                        pickedQuality = matching.minByOrNull {
+                            kotlin.math.abs(it.maxHeight - pickedQuality.maxHeight)
+                        } ?: DownloadQuality.AUTO
+                    }
+                }
+            }
+        }
+        isDetecting = false
+    }
+
+    val detectedLabelSet = remember(detectedLabels, detectedDetails) {
+        (detectedLabels + detectedDetails.map { it.label }).toSet()
+    }
+    val detailsByLabel = remember(detectedDetails) {
+        detectedDetails.associateBy { it.label.lowercase() }
+    }
+    val selectableQualities = remember(isDetecting, detectedLabelSet, pickedQuality, userPickedQuality) {
+        if (isDetecting || detectedLabelSet.isEmpty()) {
+            DownloadQuality.entries
+        } else {
+            val matching = DownloadQuality.entries.filter { q ->
+                q == DownloadQuality.AUTO ||
+                    detectedLabelSet.contains(q.label) ||
+                    (userPickedQuality && q == pickedQuality)
+            }
+            if (matching.size > 1) matching else DownloadQuality.entries
+        }
+    }
+
     val theme = LocalAnimstreamTheme.current
     val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
     val mutedOnSurface = theme.textOnSurface.copy(alpha = 0.78f)
@@ -132,15 +219,68 @@ fun DownloadQualityDialog(
                     }
                 }
 
-                Text(
-                    text = "Qualité vidéo",
-                    color = mutedOnSurface,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Qualité vidéo",
+                        color = mutedOnSurface,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (episode != null) {
+                        val serverLabel = detectedServerName ?: targetLecteurForProbe?.nomServeur ?: "1er lecteur"
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (isDetecting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 1.6.dp,
+                                    color = theme.gold
+                                )
+                                Text(
+                                    text = "Play sur $serverLabel…",
+                                    color = theme.gold,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            } else {
+                                Text(
+                                    text = if (detectedLabelSet.isNotEmpty()) "Détecté · $serverLabel" else serverLabel,
+                                    color = if (detectedLabelSet.isNotEmpty()) Color(0xFF34D399) else subtleOnSurface,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                IconButton(
+                                    onClick = { probeNonce++ },
+                                    modifier = Modifier.size(22.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Relancer la détection",
+                                        tint = mutedOnSurface,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DownloadQuality.entries.forEach { quality ->
+                    selectableQualities.forEach { quality ->
                         val selected = pickedQuality == quality
+                        val detail = detailsByLabel[quality.label.lowercase()]
+                        val isDetected = quality != DownloadQuality.AUTO && detectedLabelSet.contains(quality.label)
+                        val sizeText = detail?.sizeLabel?.takeIf { it.isNotBlank() }
+                        val hintLine = when {
+                            sizeText != null -> "${quality.hint} · ~$sizeText"
+                            isDetected -> "${quality.hint} · Disponible"
+                            else -> quality.hint
+                        }
                         Surface(
                             color = if (selected) theme.pillHover else theme.surfaceMuted,
                             shape = RoundedCornerShape(12.dp),
@@ -151,7 +291,10 @@ fun DownloadQualityDialog(
                                     color = if (selected) theme.accent else borderCol,
                                     shape = RoundedCornerShape(12.dp)
                                 )
-                                .clickable { pickedQuality = quality }
+                                .clickable {
+                                    userPickedQuality = true
+                                    pickedQuality = quality
+                                }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -159,21 +302,43 @@ fun DownloadQualityDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = quality.label,
+                                            color = theme.textOnSurface,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        if (isDetected) {
+                                            Surface(
+                                                color = Color(0xFF34D399).copy(alpha = 0.16f),
+                                                shape = RoundedCornerShape(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = sizeText ?: "Détectée",
+                                                    color = Color(0xFF34D399),
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
-                                        text = quality.label,
-                                        color = theme.textOnSurface,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = quality.hint,
+                                        text = hintLine,
                                         color = mutedOnSurface,
                                         fontSize = 11.sp
                                     )
                                 }
                                 RadioButton(
                                     selected = selected,
-                                    onClick = { pickedQuality = quality },
+                                    onClick = {
+                                        userPickedQuality = true
+                                        pickedQuality = quality
+                                    },
                                     colors = RadioButtonDefaults.colors(selectedColor = theme.accent)
                                 )
                             }
@@ -288,7 +453,7 @@ fun EpisodeDownloadSelectionDialog(
 
     LaunchedEffect(sortedEpisodes, selectedLang) {
         val extractor = WebViewStreamExtractor(context)
-        val semaphore = Semaphore(3)
+        val semaphore = Semaphore(2)
         sortedEpisodes.forEach { ep ->
             val cacheKey = "${selectedLang.name}::${ep.key}"
             if (!qualityMap.containsKey(cacheKey) && ep.lecteurs.any { it.langue.matchesDownloadLanguage(selectedLang) }) {
@@ -419,8 +584,12 @@ fun EpisodeDownloadSelectionDialog(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Sélection d’épisodes à télécharger",
-                    color = mutedOnSurface,
+                    text = if (anyDetecting) {
+                        "Sélection d’épisodes · Détection Play sur le 1er lecteur…"
+                    } else {
+                        "Sélection d’épisodes à télécharger"
+                    },
+                    color = if (anyDetecting) theme.gold else mutedOnSurface,
                     fontSize = 12.sp
                 )
                 Spacer(modifier = Modifier.height(10.dp))
@@ -782,6 +951,8 @@ fun ServerSelectionScreen(
             subtitle = "${episode.titreSerie} • S${episode.saison} Ép.${episode.episode}",
             availableLanguages = epDownloadLangs,
             initialLanguage = initialDlLang,
+            episode = episode,
+            preferredLecteurId = selectedLecteur?.id,
             onDismiss = { pendingSingleQualityLecteur = null },
             onConfirm = { chosenLang, quality ->
                 pendingSingleQualityLecteur = null

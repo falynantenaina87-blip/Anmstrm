@@ -142,6 +142,7 @@ import com.cineflow.app.ui.theme.AppThemeManager
 import com.cineflow.app.ui.theme.LocalAnimstreamTheme
 import com.cineflow.app.worker.CineFlowDownloadService
 import com.cineflow.app.worker.DownloadQueueManager
+import com.cineflow.app.worker.StreamFreshnessStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -550,6 +551,7 @@ private fun AnimstreamApp() {
         isExtracting = false
         pendingWebContext = null
         val cleanUrl = extractor.normalizeUrl(lecteur.urlIframe)
+        val chromeUa = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
         if (cleanUrl.isBlank()) {
             Toast.makeText(
                 context,
@@ -563,25 +565,73 @@ private fun AnimstreamApp() {
                 streamUrl = cleanUrl,
                 iframeUrl = cleanUrl,
                 referer = cleanUrl,
-                userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+                userAgent = chromeUa,
                 origin = "",
                 cookie = "",
                 useWebPlayer = false,
                 activeServerId = lecteur.id
             )
         } else {
-            openPlayerIntent(
-                work = work,
-                episode = episode,
-                streamUrl = "",
-                iframeUrl = cleanUrl,
-                referer = cleanUrl,
-                userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
-                origin = "",
-                cookie = "",
-                useWebPlayer = true,
-                activeServerId = lecteur.id
-            )
+            val langLabel = lecteur.langue.toDownloadLanguageOrNull()?.label ?: lecteur.langue.label
+            val cached = StreamFreshnessStore.getFreshCachedStream(context, episode.key, langLabel)
+                ?.takeIf { it.lecteurId == lecteur.id && it.streamUrl.isNotBlank() }
+            if (cached != null) {
+                openPlayerIntent(
+                    work = work,
+                    episode = episode,
+                    streamUrl = cached.streamUrl,
+                    iframeUrl = cleanUrl,
+                    referer = cached.referer.ifBlank { cleanUrl },
+                    userAgent = cached.userAgent.ifBlank { chromeUa },
+                    origin = cached.origin,
+                    cookie = cached.cookie,
+                    useWebPlayer = false,
+                    activeServerId = lecteur.id
+                )
+            } else {
+                isExtracting = true
+                pendingWebContext = Triple(work, episode, lecteur)
+                extractionJob = scope.launch {
+                    val extracted = runCatching {
+                        extractor.extractWithFallback(
+                            episode = episode,
+                            primaryLecteur = lecteur,
+                            timeoutPerServerMs = 8_000L,
+                            maxCandidates = 4,
+                            strictLanguage = lecteur.langue
+                        )
+                    }.getOrNull()
+                    isExtracting = false
+                    pendingWebContext = null
+                    if (extracted != null && extracted.streamUrl.isNotBlank()) {
+                        openPlayerIntent(
+                            work = work,
+                            episode = episode,
+                            streamUrl = extracted.streamUrl,
+                            iframeUrl = extractor.normalizeUrl(extracted.usedLecteur.urlIframe).ifBlank { cleanUrl },
+                            referer = extracted.referer.ifBlank { cleanUrl },
+                            userAgent = extracted.userAgent.ifBlank { chromeUa },
+                            origin = extracted.origin,
+                            cookie = extracted.cookie,
+                            useWebPlayer = false,
+                            activeServerId = extracted.usedLecteur.id
+                        )
+                    } else {
+                        openPlayerIntent(
+                            work = work,
+                            episode = episode,
+                            streamUrl = "",
+                            iframeUrl = cleanUrl,
+                            referer = cleanUrl,
+                            userAgent = chromeUa,
+                            origin = "",
+                            cookie = "",
+                            useWebPlayer = true,
+                            activeServerId = lecteur.id
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -1573,10 +1623,11 @@ private fun AnimstreamApp() {
                                                     streamUrl = "",
                                                     iframeUrl = directIframe,
                                                     referer = directIframe,
-                                                    userAgent = "Animstream-Android/1.0",
+                                                    userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
                                                     origin = "",
                                                     cookie = "",
-                                                    useWebPlayer = true
+                                                    useWebPlayer = true,
+                                                    activeServerId = lec.id
                                                 )
                                             },
                                             colors = ButtonDefaults.buttonColors(

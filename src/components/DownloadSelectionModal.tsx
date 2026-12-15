@@ -200,6 +200,26 @@ export const DownloadSelectionModal: React.FC<DownloadSelectionModalProps> = ({
     return sortedEpisodes.filter(ep => !excluded.has(ep.key)).length;
   }, [sortedEpisodes, downloadedSet, selectedLang]);
 
+  const anyDetecting = useMemo(
+    () =>
+      sortedEpisodes.some(ep => {
+        if (!episodeSupportsLang(ep, selectedLang)) return false;
+        const st = langQualityMap[`${selectedLang}::${ep.key}`] || externalQualityMap?.[ep.key];
+        return !st || st.status === 'detecting' || st.status === 'idle';
+      }),
+    [sortedEpisodes, selectedLang, langQualityMap, externalQualityMap]
+  );
+
+  const detectedQualitySet = useMemo(() => {
+    const set = new Set<DownloadQuality>();
+    for (const ep of sortedEpisodes) {
+      if (!episodeSupportsLang(ep, selectedLang)) continue;
+      const st = langQualityMap[`${selectedLang}::${ep.key}`] || externalQualityMap?.[ep.key];
+      st?.qualities?.forEach(q => set.add(q));
+    }
+    return set;
+  }, [sortedEpisodes, selectedLang, langQualityMap, externalQualityMap]);
+
   return (
     <div
       role="dialog"
@@ -213,7 +233,10 @@ export const DownloadSelectionModal: React.FC<DownloadSelectionModalProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-xs font-semibold text-rose-400">
               <Layers className="w-3.5 h-3.5" />
-              <span>Saison {season} · Sélection d’épisodes</span>
+              <span>
+                Saison {season} ·{' '}
+                {anyDetecting ? 'Détection sur le 1er lecteur…' : 'Sélection d’épisodes'}
+              </span>
             </div>
             <h3 className="font-display text-base md:text-lg font-bold text-white truncate mt-0.5">
               {work.titre_serie}
@@ -319,20 +342,25 @@ export const DownloadSelectionModal: React.FC<DownloadSelectionModalProps> = ({
 
             <div className="flex items-center gap-1 flex-wrap">
               <span className="text-[11px] font-semibold text-zinc-400 mr-1">Qualité :</span>
-              {QUALITY_OPTIONS.map(q => (
-                <button
-                  key={q}
-                  type="button"
-                  onClick={() => setSelectedQuality(q)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
-                    selectedQuality === q
-                      ? 'bg-rose-600 text-white'
-                      : 'bg-[#181B26] text-zinc-300 border border-white/[0.06] hover:text-white'
-                  }`}
-                >
-                  {q}
-                </button>
-              ))}
+              {QUALITY_OPTIONS.map(q => {
+                const isDetected = q === 'Auto' || detectedQualitySet.has(q);
+                return (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => setSelectedQuality(q)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                      selectedQuality === q
+                        ? 'bg-rose-600 text-white'
+                        : isDetected
+                        ? 'bg-[#181B26] text-emerald-300 border border-emerald-500/30 hover:text-white'
+                        : 'bg-[#181B26] text-zinc-400 border border-white/[0.06] hover:text-white'
+                    }`}
+                  >
+                    {q}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>

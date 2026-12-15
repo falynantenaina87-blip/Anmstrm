@@ -1,12 +1,25 @@
-import React, { useMemo, useState } from 'react';
-import { DownloadLanguage, DownloadQuality } from '../types';
-import { DOWNLOAD_LANGUAGES } from '../utils/streamExtractor';
-import { Download, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { DownloadLanguage, DownloadQuality, GroupedEpisode } from '../types';
+import {
+  DOWNLOAD_LANGUAGES,
+  detectStreamsFromLecteurs,
+  lecteurMatchesDownloadLanguage
+} from '../utils/streamExtractor';
+import { Download, Loader2, RotateCcw, X } from 'lucide-react';
 
 interface DownloadQualityOption {
   value: DownloadQuality;
   hint: string;
 }
+
+const QUALITY_HEIGHT: Record<DownloadQuality, number> = {
+  Auto: 0,
+  '1080p': 1080,
+  '720p': 720,
+  '480p': 480,
+  '360p': 360,
+  '240p': 240
+};
 
 export const DOWNLOAD_QUALITY_OPTIONS: DownloadQualityOption[] = [
   { value: 'Auto', hint: "Qualité d'origine / maximale" },
@@ -23,6 +36,10 @@ interface DownloadQualityModalProps {
   availableLanguages?: DownloadLanguage[];
   initialLanguage?: DownloadLanguage;
   initialQuality?: DownloadQuality;
+  episode?: GroupedEpisode;
+  preferredLecteurId?: string;
+  initialQualities?: DownloadQuality[];
+  onHydrateEpisodeLecteurs?: (ep: GroupedEpisode) => Promise<GroupedEpisode>;
   onClose: () => void;
   onConfirm: (quality: DownloadQuality, language: DownloadLanguage) => void;
 }
@@ -33,6 +50,10 @@ export const DownloadQualityModal: React.FC<DownloadQualityModalProps> = ({
   availableLanguages = DOWNLOAD_LANGUAGES,
   initialLanguage,
   initialQuality = '480p',
+  episode,
+  preferredLecteurId,
+  initialQualities,
+  onHydrateEpisodeLecteurs,
   onClose,
   onConfirm
 }) => {
@@ -47,6 +68,101 @@ export const DownloadQualityModal: React.FC<DownloadQualityModalProps> = ({
     return allowedLangs[0] || 'VOSTFR';
   });
   const [selected, setSelected] = useState<DownloadQuality>(initialQuality);
+  const [userPickedQuality, setUserPickedQuality] = useState(false);
+  const [probeNonce, setProbeNonce] = useState(0);
+
+  const targetLecteur = useMemo(() => {
+    if (!episode) return null;
+    const langPool = episode.lecteurs.filter(l =>
+      lecteurMatchesDownloadLanguage(l.langue, selectedLang)
+    );
+    const activePool = langPool.filter(l => l.statut === 'actif' && l.url_iframe.trim());
+    const pool = activePool.length > 0 ? activePool : langPool.filter(l => l.url_iframe.trim());
+    const pref = preferredLecteurId ? pool.find(l => l.id === preferredLecteurId) : undefined;
+    return pref || pool[0] || null;
+  }, [episode, selectedLang, preferredLecteurId]);
+
+  const [isDetecting, setIsDetecting] = useState<boolean>(Boolean(episode));
+  const [detectedQualities, setDetectedQualities] = useState<DownloadQuality[]>(
+    () => initialQualities || []
+  );
+  const [detectedServerName, setDetectedServerName] = useState<string | null>(
+    () => targetLecteur?.nom_serveur || null
+  );
+
+  useEffect(() => {
+    if (!episode) {
+      setIsDetecting(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setIsDetecting(true);
+
+    void (async () => {
+      try {
+        let ep = episode;
+        if (!ep.lecteursLoaded && ep.lecteurs.length === 0 && onHydrateEpisodeLecteurs) {
+          ep = await onHydrateEpisodeLecteurs(ep);
+        }
+        if (controller.signal.aborted) return;
+
+        let orderedLecteurs = ep.lecteurs;
+        if (preferredLecteurId) {
+          const pref = ep.lecteurs.find(l => l.id === preferredLecteurId);
+          if (pref) {
+            orderedLecteurs = [pref, ...ep.lecteurs.filter(l => l.id !== preferredLecteurId)];
+          }
+        }
+
+        const res = await detectStreamsFromLecteurs(ep.key, orderedLecteurs, {
+          languageFilter: selectedLang,
+          maxRobots: 8,
+          signal: controller.signal,
+          forceRefresh: probeNonce > 0
+        });
+        if (controller.signal.aborted) return;
+
+        setDetectedQualities(res.qualities);
+        setDetectedServerName(res.bestStream?.serverName || targetLecteur?.nom_serveur || null);
+
+        if (!userPickedQuality && res.qualities.length > 0 && selected !== 'Auto') {
+          if (!res.qualities.includes(selected)) {
+            const targetH = QUALITY_HEIGHT[selected] || 480;
+            const closest = [...res.qualities].sort(
+              (a, b) => Math.abs((QUALITY_HEIGHT[a] || 0) - targetH) - Math.abs((QUALITY_HEIGHT[b] || 0) - targetH)
+            )[0];
+            if (closest) setSelected(closest);
+          }
+        }
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') return;
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsDetecting(false);
+        }
+      }
+    })();
+
+    return () => controller.abort();
+  }, [episode?.key, selectedLang, preferredLecteurId, probeNonce]);
+
+  const detectedSet = useMemo(() => new Set(detectedQualities), [detectedQualities]);
+
+  const visibleOptions = useMemo(() => {
+    if (isDetecting || detectedQualities.length === 0) {
+      return DOWNLOAD_QUALITY_OPTIONS;
+    }
+    const filtered = DOWNLOAD_QUALITY_OPTIONS.filter(
+      opt =>
+        opt.value === 'Auto' ||
+        detectedSet.has(opt.value) ||
+        (userPickedQuality && opt.value === selected)
+    );
+    return filtered.length > 1 ? filtered : DOWNLOAD_QUALITY_OPTIONS;
+  }, [isDetecting, detectedQualities.length, detectedSet, userPickedQuality, selected]);
+
+  const serverLabel = detectedServerName || targetLecteur?.nom_serveur || '1er lecteur';
 
   return (
     <div
@@ -102,14 +218,53 @@ export const DownloadQualityModal: React.FC<DownloadQualityModalProps> = ({
           </div>
         </div>
 
-        <div className="p-5 space-y-2 max-h-[52vh] overflow-y-auto">
-          {DOWNLOAD_QUALITY_OPTIONS.map(opt => {
+        <div className="px-5 pt-3 pb-5 space-y-2 max-h-[52vh] overflow-y-auto">
+          <div className="flex items-center justify-between gap-2 pb-1">
+            <span className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
+              Qualité vidéo
+            </span>
+            {episode && (
+              <div className="flex items-center gap-1.5">
+                {isDetecting ? (
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>Détection sur {serverLabel}…</span>
+                  </span>
+                ) : (
+                  <>
+                    <span
+                      className={`text-[11px] font-semibold ${
+                        detectedQualities.length > 0 ? 'text-emerald-400' : 'text-zinc-400'
+                      }`}
+                    >
+                      {detectedQualities.length > 0 ? `Détecté · ${serverLabel}` : serverLabel}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setProbeNonce(n => n + 1)}
+                      aria-label="Relancer la détection des qualités"
+                      title="Relancer la détection"
+                      className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {visibleOptions.map(opt => {
             const isSelected = selected === opt.value;
+            const isDetected = opt.value !== 'Auto' && detectedSet.has(opt.value);
             return (
               <button
                 key={opt.value}
                 type="button"
-                onClick={() => setSelected(opt.value)}
+                onClick={() => {
+                  setUserPickedQuality(true);
+                  setSelected(opt.value);
+                }}
                 className={`w-full text-left px-4 py-3 rounded-2xl border transition-all flex items-center justify-between gap-3 cursor-pointer ${
                   isSelected
                     ? 'bg-zinc-800 border-red-500'
@@ -117,7 +272,14 @@ export const DownloadQualityModal: React.FC<DownloadQualityModalProps> = ({
                 }`}
               >
                 <div>
-                  <div className="text-sm font-bold text-white">{opt.value}</div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-bold text-white">{opt.value}</span>
+                    {isDetected && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold text-emerald-300">
+                        Détectée
+                      </span>
+                    )}
+                  </div>
                   <div className="text-xs text-zinc-400">{opt.hint}</div>
                 </div>
                 <span

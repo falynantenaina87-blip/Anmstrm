@@ -121,12 +121,6 @@ class SupabaseCatalogRepository {
         if (statusCmp != 0) return@Comparator statusCmp
         val langCmp = a.langue.priority.compareTo(b.langue.priority)
         if (langCmp != 0) return@Comparator langCmp
-        val aVoe = isVoeLecteur(a.nomServeur, a.fournisseur, a.urlIframe)
-        val bVoe = isVoeLecteur(b.nomServeur, b.fournisseur, b.urlIframe)
-        if (aVoe != bVoe) return@Comparator if (aVoe) -1 else 1
-        val qualCmp = CatalogNormalization.qualityPriority(a.qualite)
-            .compareTo(CatalogNormalization.qualityPriority(b.qualite))
-        if (qualCmp != 0) return@Comparator qualCmp
         naturalCompare(a.nomServeur, b.nomServeur)
     }
 

@@ -6,7 +6,6 @@ import {
   LanguageCode,
   MergedLecteur
 } from '../types';
-import { isVoeLecteur } from './catalogLogic';
 
 export const DOWNLOAD_LANGUAGES: DownloadLanguage[] = ['VF', 'VOSTFR'];
 
@@ -335,7 +334,7 @@ function buildFallbackFromLecteurs(
     active.length > 0
       ? active
       : lecteurs.filter(l => l.url_iframe.trim() && matchesStrictLanguage(l.langue, languageFilter));
-  const candidates = [...candidatesRaw].sort((a, b) => (isVoeLecteur(a) ? 0 : 1) - (isVoeLecteur(b) ? 0 : 1));
+  const candidates = candidatesRaw;
 
   const results: RobotDetectedStream[] = candidates
     .filter(l => !isLikelyDecoyUrl(l.url_iframe))
@@ -469,9 +468,7 @@ export async function detectStreamsFromLecteurs(
     return { qualities: [], results: [], bestStream: null, robotsUsed: 0 };
   }
 
-  // Priorité absolue à VOE / voembed pour les robots et les qualités (en conservant les autres)
-  fallbackPool = [...fallbackPool].sort((a, b) => (isVoeLecteur(a) ? 0 : 1) - (isVoeLecteur(b) ? 0 : 1));
-
+  // Conserver strictement l'ordre naturel des lecteurs : le 1er lecteur reste toujours en position 0
   const runDetection = async (): Promise<EpisodeDetectionResult> => {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -576,6 +573,7 @@ export async function detectEpisodeStreamsAndQualities(
     languageFilter?: LanguageCode | DownloadLanguage | null;
     maxRobots?: number;
     signal?: AbortSignal;
+    forceRefresh?: boolean;
     hydrateLecteurs?: (ep: GroupedEpisode) => Promise<GroupedEpisode>;
   } = {}
 ): Promise<EpisodeDetectionResult> {

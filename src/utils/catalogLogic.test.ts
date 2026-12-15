@@ -896,18 +896,62 @@ test('isVoeLecteur detects VOE, voembed, and embed variants', () => {
   assert.equal(isVoeLecteur({ nom_serveur: 'MOON', url_iframe: 'https://moon.to/1' }), false);
 });
 
-test('sortLecteurs orders VOE / voembed lecteur before other servers within same language', () => {
+test('sortLecteurs preserves first natural server order ahead of later VOE server within same language', () => {
   const lecteurs: MergedLecteur[] = [
-    { id: '1', film_id: '10', nom_serveur: 'LECTEUR Stape', url_iframe: 'https://stape.to/1', langue: 'VOSTFR', statut: 'actif', qualite: 'HD' },
-    { id: '2', film_id: '10', nom_serveur: 'LECTEUR myTV', url_iframe: 'https://mytv.to/1', langue: 'VOSTFR', statut: 'actif', qualite: 'HD' },
-    { id: '3', film_id: '10', nom_serveur: 'LECTEUR VOE', url_iframe: 'https://embed1-voe.test/embed-jbcd9nkbexbz.html', langue: 'VOSTFR', statut: 'actif', qualite: 'HD' },
-    { id: '4', film_id: '10', nom_serveur: 'LECTEUR MOON', url_iframe: 'https://moon.to/1', langue: 'VOSTFR', statut: 'actif', qualite: 'HD' }
+    { id: '1', film_id: '10', nom_serveur: 'Serveur 1', url_iframe: 'https://stape.to/1', langue: 'VOSTFR', statut: 'actif', qualite: 'HD' },
+    { id: '2', film_id: '10', nom_serveur: 'Serveur 2', url_iframe: 'https://mytv.to/1', langue: 'VOSTFR', statut: 'actif', qualite: 'HD' },
+    { id: '3', film_id: '10', nom_serveur: 'Serveur 3 VOE', url_iframe: 'https://embed1-voe.test/embed-jbcd9nkbexbz.html', langue: 'VOSTFR', statut: 'actif', qualite: 'HD' },
+    { id: '4', film_id: '10', nom_serveur: 'Serveur 4', url_iframe: 'https://moon.to/1', langue: 'VOSTFR', statut: 'actif', qualite: 'HD' }
   ];
 
   const sorted = sortLecteurs(lecteurs);
-  assert.equal(sorted[0].id, '3'); // VOE is prioritized first!
-  assert.equal(sorted[0].nom_serveur, 'LECTEUR VOE');
-  assert.equal(sorted.length, 4); // Other active readers remain present
+  assert.equal(sorted[0].id, '1'); // 1er lecteur stays strictly #1
+  assert.equal(sorted[0].nom_serveur, 'Serveur 1');
+  assert.equal(sorted.length, 4);
+});
+
+test('detectStreamsFromLecteurs sends literally the first active lecteur at index 0 before VOE', async () => {
+  const epKey = 'first-lecteur-order-check';
+  clearDetectionCacheForEpisode(epKey);
+  const lecteurs: MergedLecteur[] = [
+    { id: 's1', film_id: '20', nom_serveur: 'Serveur 1', url_iframe: 'https://host1.example/embed-1', langue: 'VF', statut: 'actif', qualite: 'HD' },
+    { id: 's2', film_id: '20', nom_serveur: 'VOE', url_iframe: 'https://voe.example/embed-2', langue: 'VF', statut: 'actif', qualite: 'HD' }
+  ];
+
+  const originalFetch = globalThis.fetch;
+  let sentIds: string[] = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body || '{}')) as {
+      candidates?: Array<{ id: string; nom_serveur: string; url_iframe: string; langue: string }>;
+    };
+    const cands = body.candidates || [];
+    sentIds = cands.map(c => c.id);
+    const results = cands.map(c => ({
+      lecteurId: c.id,
+      serverName: c.nom_serveur,
+      language: c.langue,
+      iframeUrl: c.url_iframe,
+      streamUrl: `https://cdn.example/${c.id}/master.m3u8`,
+      qualities: ['1080p', '720p', '480p'],
+      isDirectFile: false,
+      isAdaptive: true,
+      reachable: true
+    }));
+    return new Response(JSON.stringify({ results }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }) as typeof fetch;
+
+  try {
+    const res = await detectStreamsFromLecteurs(epKey, lecteurs, { languageFilter: 'VF' });
+    assert.deepEqual(sentIds, ['s1', 's2']);
+    assert.equal(res.bestStream?.lecteurId, 's1');
+    assert.deepEqual(res.qualities, ['1080p', '720p', '480p']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearDetectionCacheForEpisode(epKey);
+  }
 });
 
 test('adjustVoeStreamQualityUrl and extractQualitiesFromLabel map VOE 1080p and 480p streams accurately', () => {

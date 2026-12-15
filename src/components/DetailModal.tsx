@@ -448,6 +448,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           title="Télécharger l’épisode"
           subtitle={`${work.titre_serie} • S${quickDownloadEpisode.saison} Ép.${quickDownloadEpisode.episode}`}
           availableLanguages={getEpisodeAvailableDownloadLanguages(quickDownloadEpisode)}
+          episode={quickDownloadEpisode}
+          initialQualities={episodeQualityMap[quickDownloadEpisode.key]?.qualities}
+          onHydrateEpisodeLecteurs={
+            onHydrateEpisodeLecteurs ? ep => onHydrateEpisodeLecteurs(work.id, ep) : undefined
+          }
           onClose={() => setQuickDownloadEpisode(null)}
           onConfirm={(quality, chosenLang) => {
             const targetEp = quickDownloadEpisode;

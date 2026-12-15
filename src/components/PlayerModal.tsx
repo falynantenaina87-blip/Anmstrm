@@ -859,6 +859,12 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             getEpisodeAvailableDownloadLanguages(episode)[0] ||
             'VF'
           }
+          episode={episode}
+          preferredLecteurId={pendingDownloadLecteur.id}
+          initialQualities={episodeDetectedQualities.qualities}
+          onHydrateEpisodeLecteurs={
+            onHydrateEpisodeLecteurs ? ep => onHydrateEpisodeLecteurs(work.id, ep) : undefined
+          }
           onClose={() => setPendingDownloadLecteur(null)}
           onConfirm={(quality, chosenLang) => {
             const current = pendingDownloadLecteur;

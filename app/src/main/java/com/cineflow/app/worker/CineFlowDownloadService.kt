@@ -173,6 +173,30 @@ object StreamFreshnessStore {
         }
     }
 
+    private fun encodeQualityDetails(details: List<DetectedQualityInfo>): String {
+        return details.joinToString(";;") { d ->
+            "${d.label.replace("|", "")}|${d.height}|${d.estimatedSizeBytes}|${d.sizeLabel.replace("|", "")}"
+        }
+    }
+
+    private fun decodeQualityDetails(raw: String): List<DetectedQualityInfo> {
+        if (raw.isBlank()) return emptyList()
+        return raw.split(";;").mapNotNull { chunk ->
+            val parts = chunk.split("|")
+            val label = parts.getOrNull(0)?.trim().orEmpty()
+            val height = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            val estBytes = parts.getOrNull(2)?.toLongOrNull() ?: 0L
+            val sizeLabel = parts.getOrNull(3)?.trim().orEmpty()
+            if (label.isBlank() || height <= 0) null
+            else DetectedQualityInfo(
+                label = label,
+                height = height,
+                estimatedSizeBytes = estBytes,
+                sizeLabel = sizeLabel
+            )
+        }
+    }
+
     fun saveCachedStream(
         context: Context,
         episodeKey: String,
@@ -194,6 +218,7 @@ object StreamFreshnessStore {
                 .putString("lid_$key", entry.lecteurId)
                 .putString("lng_$key", entry.language)
                 .putString("qs_$key", entry.detectedQualities.joinToString(","))
+                .putString("qd_$key", encodeQualityDetails(entry.qualityDetails))
                 .putLong("cts_$key", entry.timestampMs)
                 .apply()
         }
@@ -228,6 +253,7 @@ object StreamFreshnessStore {
             language = prefs.getString("lng_$key", "").orEmpty(),
             detectedQualities = prefs.getString("qs_$key", "").orEmpty()
                 .split(",").map { it.trim() }.filter { it.isNotEmpty() },
+            qualityDetails = decodeQualityDetails(prefs.getString("qd_$key", "").orEmpty()),
             timestampMs = ts
         )
         memCachedStreams[key] = restored
@@ -252,6 +278,7 @@ object StreamFreshnessStore {
                 .remove("lid_$k")
                 .remove("lng_$k")
                 .remove("qs_$k")
+                .remove("qd_$k")
                 .remove("cts_$k")
         }
         editor.apply()
