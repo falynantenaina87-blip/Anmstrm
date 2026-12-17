@@ -111,7 +111,8 @@ object SearchAliasResolver {
     )
 
     fun normalizeKey(raw: String): String {
-        val decomposed = Normalizer.normalize(raw.trim().lowercase(), Normalizer.Form.NFD)
+        val normalizedQuotes = CatalogNormalization.normalizeTypography(raw).lowercase()
+        val decomposed = Normalizer.normalize(normalizedQuotes, Normalizer.Form.NFD)
         return decomposed
             .replace(Regex("[\\p{InCombiningDiacriticalMarks}]"), "")
             .replace(Regex("[^a-z0-9]+"), " ")

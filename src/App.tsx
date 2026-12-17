@@ -11,13 +11,18 @@ import {
 } from './types';
 import {
   fetchAnimeDiscoverySpotlight,
-  fetchFullCatalogAtoZ,
+  fetchFullCatalogWithWatermark,
+  fetchIncrementalCatalogUpdates,
   fetchLecteursForFilmIds,
   fetchSingleWorkTmdbPoster,
   hydrateWorkEpisodesOnly,
   isDirectMediaUrl
 } from './services/supabaseService';
-import { mergeLecteursIntoEpisode } from './utils/catalogLogic';
+import {
+  mergeGroupedWorks,
+  mergeLecteursIntoEpisode,
+  normalizeSeriesGroupingKey
+} from './utils/catalogLogic';
 import {
   clearCachedCatalog,
   loadCachedCatalog,
@@ -352,10 +357,83 @@ export default function App() {
 
       if (!forceResync) {
         const cached = await loadCachedCatalog();
-        if (cached && cached.synced && cached.works.length > 0) {
+        const urlChanged = Boolean(
+          cached?.supabaseUrl && SUPABASE_URL && cached.supabaseUrl !== SUPABASE_URL
+        );
+        if (urlChanged) {
+          await clearCachedCatalog();
+        } else if (cached && cached.synced && cached.works.length > 0) {
           const sorted = sortWorksAtoZ(cached.works.map(stripVisualAssetsForHome));
           setGroupedWorks(sorted);
           void loadDiscovery(sorted);
+
+          if (SUPABASE_URL && SUPABASE_KEY) {
+            void (async () => {
+              try {
+                if (cached.lastSyncedFilmId || cached.lastSyncedDateAjout) {
+                  const delta = await fetchIncrementalCatalogUpdates(SUPABASE_URL, SUPABASE_KEY, {
+                    lastFilmId: cached.lastSyncedFilmId,
+                    lastDateAjout: cached.lastSyncedDateAjout
+                  });
+                  const nextFilmId = delta.maxFilmId ?? cached.lastSyncedFilmId;
+                  const nextDate = delta.maxDateAjout ?? cached.lastSyncedDateAjout;
+                  if (delta.works.length > 0) {
+                    const merged = sortWorksAtoZ(
+                      mergeGroupedWorks(sorted, delta.works).map(stripVisualAssetsForHome)
+                    );
+                    await saveCachedCatalog(merged, true, {
+                      lastSyncedFilmId: nextFilmId,
+                      lastSyncedDateAjout: nextDate,
+                      supabaseUrl: SUPABASE_URL
+                    });
+                    setGroupedWorks(merged);
+                    void loadDiscovery(merged);
+                    if (selectedWorkIdRef.current) {
+                      const activeMatch = merged.find(w => w.id === selectedWorkIdRef.current);
+                      if (activeMatch) {
+                        setSelectedWork(prev =>
+                          prev
+                            ? {
+                                ...activeMatch,
+                                poster_url: prev.poster_url || activeMatch.poster_url,
+                                backdrop_url: prev.backdrop_url || activeMatch.backdrop_url,
+                                synopsis: prev.synopsis || activeMatch.synopsis
+                              }
+                            : prev
+                        );
+                      }
+                    }
+                  } else if (
+                    nextFilmId !== cached.lastSyncedFilmId ||
+                    nextDate !== cached.lastSyncedDateAjout ||
+                    !cached.supabaseUrl
+                  ) {
+                    await saveCachedCatalog(sorted, true, {
+                      lastSyncedFilmId: nextFilmId,
+                      lastSyncedDateAjout: nextDate,
+                      supabaseUrl: SUPABASE_URL
+                    });
+                  }
+                } else {
+                  const refreshed = await fetchFullCatalogWithWatermark(SUPABASE_URL, SUPABASE_KEY);
+                  if (refreshed.works.length > 0) {
+                    const merged = sortWorksAtoZ(
+                      mergeGroupedWorks(sorted, refreshed.works).map(stripVisualAssetsForHome)
+                    );
+                    await saveCachedCatalog(merged, true, {
+                      lastSyncedFilmId: refreshed.lastFilmId,
+                      lastSyncedDateAjout: refreshed.lastDateAjout,
+                      supabaseUrl: SUPABASE_URL
+                    });
+                    setGroupedWorks(merged);
+                    void loadDiscovery(merged);
+                  }
+                }
+              } catch {
+                // Conserver le cache local en cas d'erreur réseau
+              }
+            })();
+          }
           return;
         }
       }
@@ -372,10 +450,10 @@ export default function App() {
       setIsLoadingCatalog(true);
       setSyncStatusText('Préparation du catalogue…');
       try {
-        const allWorks = await fetchFullCatalogAtoZ(SUPABASE_URL, SUPABASE_KEY, count => {
+        const result = await fetchFullCatalogWithWatermark(SUPABASE_URL, SUPABASE_KEY, count => {
           setSyncStatusText(`Chargement du catalogue… (${count} animés)`);
         });
-        if (allWorks.length === 0) {
+        if (result.works.length === 0) {
           await clearCachedCatalog();
           setGroupedWorks([]);
           setPopularWorks([]);
@@ -383,8 +461,12 @@ export default function App() {
           setCatalogError('Aucun animé disponible dans la base Supabase.');
           return;
         }
-        const cleanHomeWorks = sortWorksAtoZ(allWorks.map(stripVisualAssetsForHome));
-        await saveCachedCatalog(cleanHomeWorks, true);
+        const cleanHomeWorks = sortWorksAtoZ(result.works.map(stripVisualAssetsForHome));
+        await saveCachedCatalog(cleanHomeWorks, true, {
+          lastSyncedFilmId: result.lastFilmId,
+          lastSyncedDateAjout: result.lastDateAjout,
+          supabaseUrl: SUPABASE_URL
+        });
         setGroupedWorks(cleanHomeWorks);
         void loadDiscovery(cleanHomeWorks);
       } catch (err) {
@@ -424,24 +506,49 @@ export default function App() {
 
       let workWithEpisodes = cleanStart;
 
+      const syncEpisodesFromSupabase = async (base: GroupedWork) => {
+        const hydrated = await hydrateWorkEpisodesOnly(SUPABASE_URL, SUPABASE_KEY, base);
+        const existingByKey = new Map(base.episodes.map(ep => [ep.key, ep]));
+        const mergedEpisodes = hydrated.episodes.map(ep => {
+          const prevEp = existingByKey.get(ep.key);
+          if (prevEp && prevEp.lecteursLoaded && !ep.lecteursLoaded) {
+            return {
+              ...ep,
+              lecteurs: prevEp.lecteurs,
+              lecteursLoaded: true,
+              languages: Array.from(new Set([...prevEp.languages, ...ep.languages]))
+            };
+          }
+          return ep;
+        });
+        const mergedWork = stripVisualAssetsForHome({
+          ...hydrated,
+          episodes: mergedEpisodes.length > 0 ? mergedEpisodes : base.episodes,
+          episodesCached: true
+        });
+        await updateCachedWorkEpisodes(mergedWork);
+        setGroupedWorks(prev =>
+          sortWorksAtoZ(mergeGroupedWorks(prev, [mergedWork]).map(stripVisualAssetsForHome))
+        );
+        if (selectedWorkIdRef.current === mergedWork.id) {
+          setSelectedWork(prev => ({
+            ...mergedWork,
+            poster_url: prev?.poster_url || work.poster_url || '',
+            backdrop_url: prev?.backdrop_url || work.backdrop_url || '',
+            synopsis: mergedWork.synopsis || prev?.synopsis || ''
+          }));
+        }
+        return mergedWork;
+      };
+
       if (!work.episodesCached || work.episodes.length === 0) {
         try {
-          const hydrated = await hydrateWorkEpisodesOnly(SUPABASE_URL, SUPABASE_KEY, cleanStart);
-          workWithEpisodes = stripVisualAssetsForHome({ ...hydrated, episodesCached: true });
-          await updateCachedWorkEpisodes(workWithEpisodes);
-          setGroupedWorks(prev =>
-            prev.map(w => (w.id === workWithEpisodes.id ? workWithEpisodes : w))
-          );
-          if (selectedWorkIdRef.current === workWithEpisodes.id) {
-            setSelectedWork({
-              ...workWithEpisodes,
-              poster_url: work.poster_url || '',
-              backdrop_url: work.backdrop_url || ''
-            });
-          }
+          workWithEpisodes = await syncEpisodesFromSupabase(cleanStart);
         } catch {
           // Conserver les données locales
         }
+      } else if (SUPABASE_URL && SUPABASE_KEY) {
+        void syncEpisodesFromSupabase(cleanStart).catch(() => undefined);
       }
 
       try {
@@ -453,7 +560,26 @@ export default function App() {
           },
           TMDB_API_KEY
         );
-        if (selectedWorkIdRef.current === withDetailPoster.id) {
+        if (withDetailPoster.tmdb_id || withDetailPoster.titre_serie !== workWithEpisodes.titre_serie) {
+          const strippedUpdate = stripVisualAssetsForHome(withDetailPoster);
+          setGroupedWorks(prev => {
+            const next = sortWorksAtoZ(
+              mergeGroupedWorks(prev, [strippedUpdate]).map(stripVisualAssetsForHome)
+            );
+            if (next.length !== prev.length) {
+              void updateCachedWorkEpisodes(strippedUpdate);
+            }
+            return next;
+          });
+        }
+        if (
+          selectedWorkIdRef.current === withDetailPoster.id ||
+          selectedWorkIdRef.current === workWithEpisodes.id ||
+          (selectedWorkIdRef.current &&
+            normalizeSeriesGroupingKey(withDetailPoster.titre_serie) ===
+              normalizeSeriesGroupingKey(workWithEpisodes.titre_serie))
+        ) {
+          selectedWorkIdRef.current = withDetailPoster.id;
           setSelectedWork(withDetailPoster);
         }
         if (withDetailPoster.poster_url || withDetailPoster.backdrop_url) {

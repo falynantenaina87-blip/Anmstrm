@@ -717,21 +717,35 @@ private fun AnimstreamApp() {
             val currentSupaUrl = SupabaseManager.supabaseUrl.trim()
             val prevSupaUrl = prefs.getString("last_supabase_url", "").orEmpty()
             val dbChanged = currentSupaUrl.isNotBlank() && prevSupaUrl.isNotBlank() && prevSupaUrl != currentSupaUrl
-            if (dbChanged) {
-                runCatching { AppDatabase.getDatabase(context).cachedWorkDao().clearAll() }
-                runCatching { AppDatabase.getDatabase(context).cachedEpisodeDao().clearAll() }
+
+            val cacheSchemaVersion = 3
+            val currentVersionCode = BuildConfig.VERSION_CODE
+            val prevVersionCode = prefs.getInt("last_cache_app_version_code", 0)
+            val prevSchemaVersion = prefs.getInt("catalog_cache_schema_version", 0)
+            val appUpdatedOrSchemaChanged =
+                prevVersionCode < currentVersionCode || prevSchemaVersion < cacheSchemaVersion
+            val needsFullCacheReset = dbChanged || appUpdatedOrSchemaChanged
+
+            if (needsFullCacheReset) {
+                repository.clearCatalogCachesPreservingUserData(context)
+                lastWorkBgCheckMs.clear()
                 prefs.edit()
                     .putBoolean("catalog_synced_v1", false)
+                    .putInt("last_cache_app_version_code", currentVersionCode)
+                    .putInt("catalog_cache_schema_version", cacheSchemaVersion)
                     .remove("last_catalog_sync_iso")
+                    .remove("last_synced_film_id")
                     .remove("last_delta_check_ms")
+                    .remove("last_manual_refresh_ms")
+                    .remove("catalog_norm_migration_v2")
                     .apply()
             }
 
-            val alreadySynced = !dbChanged && prefs.getBoolean("catalog_synced_v1", false)
-            if (!dbChanged) {
+            val alreadySynced = !needsFullCacheReset && prefs.getBoolean("catalog_synced_v1", false)
+            if (!needsFullCacheReset) {
                 repository.migrateCachedCatalogIfNeeded(context)
             }
-            val cached = if (dbChanged) emptyList() else repository.loadAllFromRoomAtoZ(context, "tout")
+            val cached = if (needsFullCacheReset) emptyList() else repository.loadAllFromRoomAtoZ(context, "tout")
             if (cached.isNotEmpty() && alreadySynced) {
                 val distinctCached = cached.distinctBy { it.id }
                 catalog = distinctCached
@@ -746,15 +760,20 @@ private fun AnimstreamApp() {
                     prefs.edit().putString("last_supabase_url", currentSupaUrl).apply()
                 }
                 val nowMs = System.currentTimeMillis()
-                val lastCheckMs = prefs.getLong("last_delta_check_ms", 0L)
                 var lastSyncIso = prefs.getString("last_catalog_sync_iso", "").orEmpty()
-                if (lastSyncIso.isBlank()) {
-                    lastSyncIso = repository.fetchLatestServerDateAjout() ?: java.time.Instant.now().toString()
-                    prefs.edit().putString("last_catalog_sync_iso", lastSyncIso).apply()
+                var lastSyncedFilmId = prefs.getLong("last_synced_film_id", 0L)
+                if (lastSyncIso.isBlank() && lastSyncedFilmId <= 0L) {
+                    val (srvMaxId, srvMaxDate) = repository.fetchLatestServerWatermark()
+                    lastSyncIso = srvMaxDate ?: java.time.Instant.now().toString()
+                    lastSyncedFilmId = srvMaxId
+                    prefs.edit()
+                        .putString("last_catalog_sync_iso", lastSyncIso)
+                        .putLong("last_synced_film_id", lastSyncedFilmId)
+                        .apply()
                     if (!forceResync) return@launch
                 }
 
-                // Cooldown 30s sur le bouton Actualiser pour éviter le spam et économiser 100% de la bande passante
+                // Cooldown 30s sur le bouton Actualiser pour éviter le spam
                 val lastManualRefreshMs = prefs.getLong("last_manual_refresh_ms", 0L)
                 if (forceResync && nowMs - lastManualRefreshMs < 30_000L) {
                     val remainingSec = ((30_000L - (nowMs - lastManualRefreshMs)) / 1000L).coerceAtLeast(1)
@@ -765,17 +784,22 @@ private fun AnimstreamApp() {
                     prefs.edit().putLong("last_manual_refresh_ms", nowMs).apply()
                 }
 
-                // Cooldown 15 min au démarrage pour économiser la bande passante; bouton Actualiser force un delta immédiat
-                if (!forceResync && nowMs - lastCheckMs < 15L * 60L * 1000L) {
-                    return@launch
-                }
-
-                val delta = repository.syncIncrementalCatalogDelta(context, lastSyncIso)
+                val delta = repository.syncIncrementalCatalogDelta(
+                    context = context,
+                    sinceIso = lastSyncIso,
+                    lastSyncedFilmId = lastSyncedFilmId
+                )
                 if (delta != null) {
-                    prefs.edit()
+                    val editor = prefs.edit()
                         .putLong("last_delta_check_ms", nowMs)
-                        .putString("last_catalog_sync_iso", delta.latestTimestamp)
-                        .apply()
+                    if (delta.latestTimestamp.isNotBlank()) {
+                        editor.putString("last_catalog_sync_iso", delta.latestTimestamp)
+                    }
+                    if (delta.latestFilmId > 0L) {
+                        editor.putLong("last_synced_film_id", delta.latestFilmId)
+                    }
+                    editor.apply()
+
                     if (delta.addedOrUpdatedCount > 0) {
                         delta.updatedWorkIds.forEach { updatedId ->
                             lastWorkBgCheckMs.remove(updatedId)
@@ -793,6 +817,16 @@ private fun AnimstreamApp() {
                         if (updatedRoom.isNotEmpty()) {
                             catalog = updatedRoom
                             loadSpotlight(updatedRoom, forceRefresh = true)
+                            val activeWork = selectedWork
+                            if (activeWork != null && delta.updatedWorkIds.contains(activeWork.id)) {
+                                val updatedTarget = updatedRoom.firstOrNull { it.id == activeWork.id }
+                                if (updatedTarget != null) {
+                                    val refreshedFast = repository.loadWorkEpisodesFromFastCache(updatedTarget, context)
+                                    if (refreshedFast != null && selectedWork?.id == activeWork.id) {
+                                        selectedWork = refreshedFast.first
+                                    }
+                                }
+                            }
                         }
                     }
                     if (forceResync) {
@@ -830,11 +864,13 @@ private fun AnimstreamApp() {
                     syncStatusMessage = "Chargement des animés… ($count titres)"
                 }
             }.onSuccess { synced ->
-                val serverLatestIso = repository.fetchLatestServerDateAjout() ?: java.time.Instant.now().toString()
+                val (serverMaxId, serverLatestDate) = repository.fetchLatestServerWatermark()
+                val serverLatestIso = serverLatestDate ?: java.time.Instant.now().toString()
                 prefs.edit()
                     .putBoolean("catalog_synced_v1", true)
                     .putString("last_supabase_url", currentSupaUrl)
                     .putString("last_catalog_sync_iso", serverLatestIso)
+                    .putLong("last_synced_film_id", serverMaxId)
                     .putLong("last_delta_check_ms", System.currentTimeMillis())
                     .apply()
                 val distinctSynced = synced.distinctBy { it.id }
@@ -937,10 +973,10 @@ private fun AnimstreamApp() {
                     }
                 }
 
-                // Mise à jour automatique en arrière-plan depuis Supabase (cooldown 15 min par animé)
+                // Mise à jour automatique en arrière-plan depuis Supabase (cooldown 60s par animé)
                 val nowCheckMs = System.currentTimeMillis()
                 val lastCheckForWork = lastWorkBgCheckMs[displayedWork.id] ?: 0L
-                if (nowCheckMs - lastCheckForWork < 15L * 60L * 1000L) {
+                if (nowCheckMs - lastCheckForWork < 60_000L) {
                     return@launch
                 }
                 lastWorkBgCheckMs[displayedWork.id] = nowCheckMs

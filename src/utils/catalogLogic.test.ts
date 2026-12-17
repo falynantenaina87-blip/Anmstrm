@@ -12,8 +12,22 @@ import {
   deriveSeriesTitle,
   extractSeasonEpisodeFromTitle,
   mergeLecteursIntoEpisode,
-  mergeGroupedWorks
+  mergeGroupedWorks,
+  normalizeSeriesGroupingKey,
+  normalizeTextForSearch,
+  stripTrailingSeasonNumber,
+  buildSupabaseIlikeWildcardPattern
 } from './catalogLogic';
+import {
+  CATALOG_CACHE_SCHEMA_VERSION,
+  isCatalogCacheSnapshotCompatible
+} from './catalogCache';
+import {
+  buildIncrementalFilmsQueryUrl,
+  extractMaxWatermarkFromRows,
+  fetchIncrementalCatalogUpdates,
+  fetchTmdbMetadataWithFallback
+} from '../services/supabaseService';
 import {
   getNextPreDetectCandidates,
   groupDownloadsByAnimePlaylists,
@@ -969,4 +983,343 @@ test('adjustVoeStreamQualityUrl and extractQualitiesFromLabel map VOE 1080p and 
   const adjusted1080 = adjustVoeStreamQualityUrl(voe480Url, '1080p');
   assert.equal(adjusted1080, voe1080Url);
 });
+
+test('typographic normalization merges curly apostrophes, accents, spacing, and prioritizes tmdb_id', () => {
+  assert.equal(normalizeTextForSearch('L’Épée  Sacrée'), "l'epee sacree");
+  assert.equal(normalizeSeriesGroupingKey('L’Épée  Sacrée'), 'l epee sacree');
+  assert.equal(buildSupabaseIlikeWildcardPattern("A Returner’s  Magic"), 'A*Returner*s*Magic');
+
+  const rawFilms: RawFilmRow[] = [
+    {
+      id: 1,
+      media_type: 'anime',
+      titre_serie: 'L’Épée Sacrée',
+      titre: 'L’Épée Sacrée — S01E10',
+      saison: 1,
+      episode: 10,
+      langue: 'VOSTFR',
+      tmdb_id: 77701
+    },
+    {
+      id: 2,
+      media_type: 'anime',
+      titre_serie: "l'epee   sacree",
+      titre: "l'epee   sacree — S01E11",
+      saison: 1,
+      episode: 11,
+      langue: 'VOSTFR',
+      tmdb_id: null
+    },
+    // Different spelling/romaji title sharing the exact same tmdb_id
+    {
+      id: 3,
+      media_type: 'anime',
+      titre_serie: 'Sacred Blade Chronicles',
+      titre: 'Sacred Blade Chronicles — S01E12',
+      saison: 1,
+      episode: 12,
+      langue: 'VF',
+      tmdb_id: 77701
+    }
+  ];
+
+  const works = groupSupabaseCatalog(rawFilms, []);
+  assert.equal(works.length, 1);
+  assert.deepEqual(
+    works[0].episodes.map(e => e.episode),
+    [10, 11, 12]
+  );
+
+  const searchHits = smartSearchWorks(works, "l'epee sacree");
+  assert.equal(searchHits.length, 1);
+  assert.equal(searchHits[0].episodes.length, 3);
+});
+
+test('mergeGroupedWorks merges Episode 11 incrementally by tmdb_id or normalized typography', () => {
+  const existing = groupSupabaseCatalog(
+    [
+      {
+        id: 10,
+        media_type: 'anime',
+        titre_serie: 'A Returner’s Magic Should Be Special',
+        titre: 'Épisode 10',
+        saison: 1,
+        episode: 10,
+        tmdb_id: 204832
+      }
+    ],
+    []
+  );
+
+  const delta = groupSupabaseCatalog(
+    [
+      {
+        id: 11,
+        media_type: 'anime',
+        titre_serie: "A Returner's  Magic Should Be Special",
+        titre: 'Épisode 11',
+        saison: 1,
+        episode: 11,
+        tmdb_id: 204832
+      }
+    ],
+    []
+  );
+
+  const merged = mergeGroupedWorks(existing, delta);
+  assert.equal(merged.length, 1);
+  assert.deepEqual(merged[0].episodes.map(e => e.episode), [10, 11]);
+});
+
+test('incremental public.films query builder, watermark tracking, and lecteur hydration capture new episode 11', async () => {
+  const urlWithBoth = buildIncrementalFilmsQueryUrl('https://demo.supabase.co', {
+    lastFilmId: 100,
+    lastDateAjout: '2026-12-15T10:00:00Z',
+    offset: 0,
+    limit: 1000
+  });
+  assert.equal(urlWithBoth.includes('/rest/v1/films?'), true);
+  assert.equal(urlWithBoth.includes('order=date_ajout.asc.nullslast,id.asc'), true);
+  assert.equal(urlWithBoth.includes('id.gt.100'), true);
+
+  const wm = extractMaxWatermarkFromRows([
+    { id: 101, date_ajout: '2026-12-15T11:00:00Z' },
+    { id: 105, date_ajout: '2026-12-16T08:30:00Z' }
+  ]);
+  assert.equal(wm.maxFilmId, 105);
+  assert.equal(wm.maxDateAjout, '2026-12-16T08:30:00Z');
+
+  const originalFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    if (url.includes('/rest/v1/films?') && url.includes('date_ajout')) {
+      // Simulate schema without date_ajout filter or HTTP 400 to test automatic id.gt fallback
+      return new Response('column date_ajout does not exist', { status: 400 });
+    }
+    if (url.includes('/rest/v1/films?') && url.includes('id=gt.100')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 101,
+            media_type: 'anime',
+            titre_serie: "A Returner's Magic Should Be Special",
+            titre: 'Épisode 11',
+            saison: 1,
+            episode: 11,
+            code_episode: 'S01E11',
+            tmdb_id: 204832
+          }
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/rest/v1/lecteurs?') && url.includes('101')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 5001,
+            film_id: 101,
+            nom_serveur: 'LECTEUR 1',
+            url_iframe: 'https://cdn.example/embed/101',
+            langue: 'VOSTFR',
+            statut: 'actif'
+          }
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    const delta = await fetchIncrementalCatalogUpdates('https://demo.supabase.co', 'anon-key', {
+      lastFilmId: 100,
+      lastDateAjout: '2026-12-15T10:00:00Z'
+    });
+    assert.equal(requestedUrls.some(u => u.includes('/rest/v1/films?') && u.includes('id=gt.100&order=id.asc')), true);
+    assert.equal(requestedUrls.some(u => u.includes('/rest/v1/lecteurs?')), true);
+    assert.equal(delta.maxFilmId, 101);
+    assert.equal(delta.works.length, 1);
+    assert.equal(delta.works[0].episodes[0].episode, 11);
+    assert.equal(delta.works[0].episodes[0].lecteurs.length, 1);
+    assert.equal(delta.works[0].episodes[0].lecteurs[0].url_iframe, 'https://cdn.example/embed/101');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('trailing season number groups to Season 2 and TMDB fallback retries without trailing digit', async () => {
+  assert.deepEqual(stripTrailingSeasonNumber("A Returner's Magic Should Be Special 2"), {
+    baseTitle: "A Returner's Magic Should Be Special",
+    seasonNumber: 2
+  });
+  // Protected numbers must NOT be stripped
+  assert.deepEqual(stripTrailingSeasonNumber('Mob Psycho 100'), {
+    baseTitle: 'Mob Psycho 100',
+    seasonNumber: null
+  });
+  assert.deepEqual(stripTrailingSeasonNumber('Kaiju No. 8'), {
+    baseTitle: 'Kaiju No. 8',
+    seasonNumber: null
+  });
+
+  const works = groupSupabaseCatalog(
+    [
+      {
+        id: 200,
+        media_type: 'anime',
+        titre_serie: "A Returner's Magic Should Be Special 2",
+        titre: 'Épisode 1',
+        saison: 1,
+        episode: 1,
+        langue: 'VOSTFR'
+      }
+    ],
+    []
+  );
+  assert.equal(works.length, 1);
+  assert.equal(works[0].titre_serie, "A Returner's Magic Should Be Special");
+  assert.equal(works[0].episodes[0].saison, 2);
+  assert.equal(works[0].episodes[0].code_episode, 'S02E01');
+
+  // Test TMDB fallback: query with "2" fails or creates a separate duplicate/movie, retry without "2" succeeds cleanly
+  const tmdbQueries: string[] = [];
+  const meta = await fetchTmdbMetadataWithFallback(
+    {
+      titre_serie: "A Returner's Magic Should Be Special 2",
+      type: 'anime',
+      has_explicit_year: true,
+      release_year: 2025
+    },
+    'test-key',
+    async (pathWithParams: string) => {
+      tmdbQueries.push(pathWithParams);
+      const qMatch = /[?&]query=([^&]+)/.exec(pathWithParams);
+      const decodedQ = qMatch ? decodeURIComponent(qMatch[1]) : '';
+      if (decodedQ.endsWith(' 2')) {
+        // Return empty or wrong duplicate entry so fallback retries without " 2"
+        return { status: 200, data: { results: [] } };
+      }
+      if (decodedQ === "A Returner's Magic Should Be Special" && !pathWithParams.includes('first_air_date_year')) {
+        return {
+          status: 200,
+          data: {
+            results: [
+              {
+                id: 204832,
+                name: "A Returner's Magic Should Be Special",
+                poster_path: '/returner.jpg',
+                backdrop_path: '/returner_bg.jpg',
+                overview: 'Desir Arman...',
+                media_type: 'tv'
+              }
+            ]
+          }
+        };
+      }
+      return { status: 200, data: { results: [] } };
+    }
+  );
+
+  assert.ok(meta);
+  assert.equal(meta.tmdb_id, 204832);
+  assert.equal(meta.impliedSeason, 2);
+  assert.equal(meta.poster_url, 'https://image.tmdb.org/t/p/w500/returner.jpg');
+  assert.equal(
+    tmdbQueries.some(q => decodeURIComponent(q).includes("query=A Returner's Magic Should Be Special&")),
+    true
+  );
+});
+
+test('comma/period titles like Tantei wa mou, Shindeiru. build wildcard pattern and merge Season 2 variants cleanly', () => {
+  assert.equal(
+    buildSupabaseIlikeWildcardPattern('Tantei wa mou, Shindeiru.'),
+    'Tantei*wa*mou*Shindeiru'
+  );
+
+  const works = groupSupabaseCatalog(
+    [
+      {
+        id: 301,
+        media_type: 'anime',
+        titre_serie: 'Tantei wa mou, Shindeiru.',
+        titre: 'Épisode 1',
+        saison: 1,
+        episode: 1,
+        code_episode: 'S01E01',
+        langue: 'VOSTFR'
+      },
+      {
+        id: 302,
+        media_type: 'anime',
+        titre_serie: 'Tantei wa mou, Shindeiru. (VF)',
+        titre: 'Épisode 1',
+        saison: 1,
+        episode: 1,
+        code_episode: 'S01E01',
+        langue: 'VF'
+      },
+      {
+        id: 303,
+        media_type: 'anime',
+        titre_serie: 'Tantei wa mou, Shindeiru. 2',
+        titre: 'Épisode 6',
+        saison: 1,
+        episode: 6,
+        code_episode: 'S01E06',
+        langue: 'VOSTFR'
+      },
+      {
+        id: 304,
+        media_type: 'anime',
+        titre_serie: 'Tantei wa mou, Shindeiru. 2 - Tantei wa mou, Shindeiru. 2',
+        titre: 'Épisode 11',
+        saison: 1,
+        episode: 11,
+        code_episode: 'S01E11',
+        langue: 'VOSTFR'
+      }
+    ],
+    []
+  );
+
+  assert.equal(works.length, 1);
+  assert.equal(works[0].titre_serie, 'Tantei wa mou, Shindeiru.');
+  assert.deepEqual(works[0].seasons, [1, 2]);
+  assert.deepEqual(
+    works[0].episodes.map(e => ({ s: e.saison, e: e.episode, langs: e.languages })),
+    [
+      { s: 1, e: 1, langs: ['VF', 'VOSTFR'] },
+      { s: 2, e: 6, langs: ['VOSTFR'] },
+      { s: 2, e: 11, langs: ['VOSTFR'] }
+    ]
+  );
+});
+
+test('isCatalogCacheSnapshotCompatible rejects stale pre-update catalog caches and accepts current schema', () => {
+  assert.equal(isCatalogCacheSnapshotCompatible(null), false);
+  assert.equal(isCatalogCacheSnapshotCompatible({ works: [], synced: true, syncedAt: 1 }), false);
+  assert.equal(
+    isCatalogCacheSnapshotCompatible({
+      works: [],
+      synced: true,
+      syncedAt: 1,
+      schemaVersion: CATALOG_CACHE_SCHEMA_VERSION - 1
+    }),
+    false
+  );
+  assert.equal(
+    isCatalogCacheSnapshotCompatible({
+      works: [],
+      synced: true,
+      syncedAt: 1,
+      schemaVersion: CATALOG_CACHE_SCHEMA_VERSION
+    }),
+    true
+  );
+});
+
+
 

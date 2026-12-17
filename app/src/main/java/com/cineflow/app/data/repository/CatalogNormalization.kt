@@ -70,13 +70,26 @@ object CatalogNormalization {
 
     private val SEPARATOR_SPLIT_REGEX = Regex("\\s+(?:—|–|−|-|:|\\|)\\s+")
 
-    fun cleanTitleNoise(raw: String): String {
-        var clean = raw
+    fun normalizeTypography(raw: String): String {
+        return raw
             .replace('\u00A0', ' ')
+            .replace('\u2018', '\'')
+            .replace('\u2019', '\'')
+            .replace('\u02BC', '\'')
+            .replace('\u2032', '\'')
+            .replace('`', '\'')
+            .replace('´', '\'')
+            .replace('\u201C', '"')
+            .replace('\u201D', '"')
             .replace("—", "-")
             .replace("–", "-")
             .replace("−", "-")
+            .replace(Regex("\\s+"), " ")
             .trim()
+    }
+
+    fun cleanTitleNoise(raw: String): String {
+        var clean = normalizeTypography(raw)
         if (clean.isEmpty()) return ""
 
         clean = clean.replace(SCRAPER_PREFIX_REGEX, "").trim()
@@ -101,7 +114,7 @@ object CatalogNormalization {
      * ou "The Apothecary Diaries 3 - The Apothecary Diaries 3".
      */
     fun deduplicateRepeatedTitle(raw: String): String {
-        var clean = raw.trim()
+        var clean = normalizeTypography(raw)
         if (clean.isEmpty()) return ""
 
         val parts = clean.split(SEPARATOR_SPLIT_REGEX)
@@ -126,7 +139,8 @@ object CatalogNormalization {
     }
 
     fun normalizeSeriesGroupingKey(raw: String): String {
-        val decomposed = Normalizer.normalize(raw.trim().lowercase(), Normalizer.Form.NFD)
+        val normalizedQuotes = normalizeTypography(raw).lowercase()
+        val decomposed = Normalizer.normalize(normalizedQuotes, Normalizer.Form.NFD)
         return decomposed
             .replace(Regex("[\\p{InCombiningDiacriticalMarks}]"), "")
             .replace(Regex("[^a-z0-9]+"), " ")
@@ -303,37 +317,83 @@ object CatalogNormalization {
         return cleaned.ifBlank { "Épisode $episode" }
     }
 
-    fun buildTmdbSearchCandidates(titreSerie: String, originalTitle: String?): List<String> {
-        val rawCandidates = listOfNotNull(
-            titreSerie.takeIf { it.isNotBlank() },
-            originalTitle?.takeIf { it.isNotBlank() }
-        )
+    fun stripTrailingSeasonNumber(title: String): Pair<String, Int?> {
+        val cleaned = normalizeTypography(title)
+        if (cleaned.isEmpty()) return "" to null
+
+        val explicitMatch = EXPLICIT_SEASON_SUFFIX_REGEX.find(cleaned)
+        if (explicitMatch != null) {
+            val foundS = explicitMatch.groupValues[1].toIntOrNull()
+            if (foundS != null && foundS in 1..25) {
+                val stripped = cleaned.removeRange(explicitMatch.range)
+                    .replace(Regex("[\\-:|]+\\s*$"), "")
+                    .trim()
+                if (stripped.length >= 2) return stripped to foundS
+            }
+        }
+
+        val numMatch = TRAILING_NUMBER_REGEX.find(cleaned)
+        if (numMatch != null) {
+            val prefix = numMatch.groupValues[1].replace(Regex("[\\-:|]+\\s*$"), "").trim()
+            val num = numMatch.groupValues[2].toIntOrNull()
+            if (num != null && num in 2..20 && prefix.length >= 3 && !PROTECTED_NUMBER_PREFIX_REGEX.containsMatchIn(prefix)) {
+                return prefix to num
+            }
+        }
+
+        val romanMatch = ROMAN_SEASON_SUFFIX_RE_VAL.find(cleaned)
+        if (romanMatch != null) {
+            val prefix = romanMatch.groupValues[1].replace(Regex("[\\-:|]+\\s*$"), "").trim()
+            val seasonNum = when (romanMatch.groupValues[2]) {
+                "II" -> 2
+                "III" -> 3
+                "IV" -> 4
+                "V" -> 5
+                else -> null
+            }
+            if (prefix.length >= 3 && seasonNum != null) return prefix to seasonNum
+        }
+
+        return cleaned to null
+    }
+
+    private val ROMAN_SEASON_SUFFIX_RE_VAL get() = ROMAN_SEASON_SUFFIX_REGEX
+
+    fun buildSupabaseIlikeWildcardPattern(rawTitle: String): String {
+        val cleaned = normalizeTypography(rawTitle)
+        if (cleaned.isEmpty()) return ""
+        val decomposed = Normalizer.normalize(cleaned, Normalizer.Form.NFD)
+        return decomposed
+            .replace(Regex("[\\p{InCombiningDiacriticalMarks}]"), "*")
+            .replace(Regex("['’‘ʼ`´:;,!?.()\\[\\]*]+"), "*")
+            .replace(Regex("\\s+"), "*")
+            .replace(Regex("\\*+"), "*")
+            .trim('*')
+    }
+
+    fun buildTmdbSearchCandidates(
+        titreSerie: String,
+        originalTitle: String?,
+        aliases: List<String> = emptyList()
+    ): List<String> {
+        val rawCandidates = buildList {
+            if (titreSerie.isNotBlank()) add(titreSerie)
+            if (!originalTitle.isNullOrBlank()) add(originalTitle)
+            aliases.filter { it.isNotBlank() }.take(3).forEach(::add)
+        }
         val expanded = mutableListOf<String>()
         for (raw in rawCandidates) {
             val cleaned = cleanTitleNoise(raw)
             if (cleaned.isNotBlank()) expanded.add(cleaned)
 
-            val explicitStripped = cleaned.replace(EXPLICIT_SEASON_SUFFIX_REGEX, "").trim()
-            if (explicitStripped.length >= 3 && explicitStripped != cleaned) {
-                expanded.add(explicitStripped)
+            val (strippedBase, seasonNum) = stripTrailingSeasonNumber(cleaned)
+            if (seasonNum != null && strippedBase.length >= 3 && strippedBase != cleaned) {
+                expanded.add(strippedBase)
             }
 
-            val numMatch = TRAILING_NUMBER_REGEX.find(explicitStripped.ifBlank { cleaned })
-            if (numMatch != null) {
-                val prefix = numMatch.groupValues[1].trim()
-                val num = numMatch.groupValues[2].toIntOrNull()
-                if (num != null && num in 2..20 && !PROTECTED_NUMBER_PREFIX_REGEX.containsMatchIn(prefix)) {
-                    expanded.add(prefix)
-                }
-            }
-
-            val romanMatch = ROMAN_SEASON_SUFFIX_REGEX.find(explicitStripped.ifBlank { cleaned })
-            if (romanMatch != null) {
-                expanded.add(romanMatch.groupValues[1].trim())
-            }
-
-            val beforeColon = cleaned.substringBefore(":").substringBefore(" - ").trim()
-            if (beforeColon.length >= 3 && beforeColon != cleaned) {
+            val sourceForColon = if (strippedBase.length >= 3) strippedBase else cleaned
+            val beforeColon = sourceForColon.substringBefore(":").substringBefore(" - ").trim()
+            if (beforeColon.length >= 3 && beforeColon != cleaned && beforeColon != strippedBase) {
                 expanded.add(beforeColon)
             }
         }
@@ -356,7 +416,7 @@ object CatalogNormalization {
     }
 
     /**
-     * Fusionne les fiches partageant le même ID canonique ou le même `tmdbId` (> 0).
+     * Fusionne les fiches partageant le même ID canonique, la même clé normalisée ou le même `tmdbId` (> 0).
      */
     fun mergeWorksByIdentity(
         works: List<GroupedWork>,
@@ -366,25 +426,62 @@ object CatalogNormalization {
 
         val byIdentity = LinkedHashMap<String, GroupedWork>()
         val keyByTmdb = HashMap<String, String>()
+        val keyByRawId = HashMap<String, String>()
+        val keyByNormTitle = HashMap<String, String>()
+
+        fun register(work: GroupedWork, survivorKey: String, normKey: String) {
+            keyByRawId[work.id] = survivorKey
+            keyByNormTitle[normKey] = survivorKey
+            work.tmdbId?.takeIf { it > 0 }?.let { keyByTmdb["${work.type}::tmdb::$it"] = survivorKey }
+        }
 
         for (w in works) {
+            val titleInfo = extractSeriesTitleAndImpliedSeason(w.titreSerie, null, w.type)
+            val normKey = buildCanonicalWorkId(w.type, titleInfo.canonicalTitle)
             val tmdbKey = w.tmdbId?.takeIf { it > 0 }?.let { "${w.type}::tmdb::$it" }
-            val existingKey = tmdbKey?.let { keyByTmdb[it] } ?: w.id
+            val existingKey = tmdbKey?.let { keyByTmdb[it] }
+                ?: keyByRawId[w.id]
+                ?: keyByNormTitle[normKey]
+                ?: w.id
+
+            val impliedS = titleInfo.impliedSeason
+            val remappedEpisodes = if (impliedS != null && impliedS >= 2 && w.type != "film") {
+                w.episodes.map { ep ->
+                    if (ep.saison > 1) ep
+                    else ep.copy(
+                        saison = impliedS,
+                        key = "${normKey}::S${impliedS}E${ep.episode}",
+                        codeEpisode = if (ep.codeEpisode == null || ep.codeEpisode.startsWith("S01", ignoreCase = true)) {
+                            "S${impliedS.toString().padStart(2, '0')}E${ep.episode.toString().padStart(2, '0')}"
+                        } else {
+                            ep.codeEpisode
+                        }
+                    )
+                }
+            } else {
+                w.episodes
+            }
+
             val prev = byIdentity[existingKey]
             if (prev == null) {
-                byIdentity[existingKey] = w
-                if (tmdbKey != null) keyByTmdb[tmdbKey] = existingKey
+                val stored = if (remappedEpisodes === w.episodes) w else w.copy(
+                    episodes = remappedEpisodes,
+                    seasons = remappedEpisodes.map { it.saison }.filter { it > 0 }.distinct().sorted().ifEmpty { w.seasons }
+                )
+                byIdentity[existingKey] = stored
+                register(stored, existingKey, normKey)
             } else {
-                val mergedEps = episodeMerger(prev.episodes, w.episodes)
+                val mergedEps = episodeMerger(prev.episodes, remappedEpisodes)
                 val mergedSeasons = (prev.seasons + w.seasons + mergedEps.map { it.saison })
                     .filter { it > 0 }
                     .distinct()
                     .sorted()
                     .ifEmpty { listOf(1) }
-                val preferredTitle = if (prev.titreSerie.length <= w.titreSerie.length && !prev.titreSerie.contains(" - ")) {
-                    prev.titreSerie
+                val prevInfo = extractSeriesTitleAndImpliedSeason(prev.titreSerie, null, prev.type)
+                val preferredTitle = if (prevInfo.canonicalTitle.length <= titleInfo.canonicalTitle.length && !prevInfo.canonicalTitle.contains(" - ")) {
+                    prevInfo.canonicalTitle
                 } else {
-                    w.titreSerie
+                    titleInfo.canonicalTitle
                 }
                 val mergedWork = prev.copy(
                     titreSerie = preferredTitle,
@@ -399,7 +496,7 @@ object CatalogNormalization {
                     genres = prev.genres.ifEmpty { w.genres },
                     seasons = mergedSeasons,
                     episodes = mergedEps,
-                    episodesCached = prev.episodesCached && w.episodesCached,
+                    episodesCached = prev.episodesCached || w.episodesCached,
                     cachedEpisodesCount = maxOf(prev.cachedEpisodesCount, maxOf(w.cachedEpisodesCount, mergedEps.size)),
                     aliases = (prev.aliases + w.aliases + listOf(prev.titreSerie, w.titreSerie))
                         .map { it.trim() }
@@ -407,7 +504,8 @@ object CatalogNormalization {
                         .distinct()
                 )
                 byIdentity[existingKey] = mergedWork
-                if (tmdbKey != null) keyByTmdb[tmdbKey] = existingKey
+                register(w, existingKey, normKey)
+                register(mergedWork, existingKey, normKey)
             }
         }
         return byIdentity.values.toList()

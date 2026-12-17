@@ -72,22 +72,193 @@ function normalizeStreamUrl(raw?: string | null): string {
   return clean;
 }
 
+const TRAILING_EPISODE_BLOCK_RE = /(?:\s*[—–\-:|]+\s*|\s+)S\d{1,2}\s*E\d{1,4}.*$/i;
+const EXPLICIT_SEASON_SUFFIX_RE =
+  /(?:\s*[—–\-:|]+\s*|\s+)(?:Saison|Season|Part|Partie|Cours|Cour|S)\s*(\d{1,2})\s*$/i;
+const TRAILING_NUMBER_RE = /^(.{3,}?)\s+(\d{1,2})\s*$/;
+const ROMAN_SEASON_SUFFIX_RE = /^(.{3,}?)\s+(II|III|IV|V)\s*$/;
+const PROTECTED_NUMBER_PREFIX_RE =
+  /(?:no\.?|n°|num(?:ero|éro)?|vol\.?|tome|chap(?:itre)?|type|code|area|zone|#)\s*$/i;
+const SCRAPER_PREFIX_RE =
+  /^(?:regarder\s+gratuitement(?:\s+en\s+streaming)?|regarder(?:\s+en\s+streaming)?|voir(?:\s+en\s+streaming)?|streaming(?:\s+vf|\s+vostfr)?|telecharger|télécharger)\s*[:\-–—]?\s*/i;
+const SEPARATOR_SPLIT_RE = /\s+(?:—|–|−|-|:|\|)\s+/;
+
+export function normalizeTypography(raw: string): string {
+  return raw
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u2018\u2019\u02BC\u2032`´]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[—–−]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeTextForSearch(raw: string): string {
+  return normalizeTypography(raw)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeSeriesGroupingKey(raw: string): string {
+  return normalizeTextForSearch(raw)
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function deduplicateRepeatedTitle(raw: string): string {
+  let clean = normalizeTypography(raw);
+  if (!clean) return '';
+
+  const parts = clean
+    .split(SEPARATOR_SPLIT_RE)
+    .map(p => p.trim())
+    .filter(Boolean);
+
+  if (parts.length >= 2) {
+    const firstNorm = normalizeSeriesGroupingKey(parts[0]);
+    const secondNorm = normalizeSeriesGroupingKey(parts[1]);
+    if (
+      firstNorm &&
+      secondNorm &&
+      (firstNorm === secondNorm ||
+        secondNorm.startsWith(firstNorm) ||
+        firstNorm.startsWith(secondNorm))
+    ) {
+      const best = parts[0].length >= parts[1].length ? parts[0] : parts[1];
+      const rest = parts.slice(2);
+      clean = rest.length === 0 ? best : `${best} - ${rest.join(' - ')}`;
+    }
+  }
+  return clean.trim();
+}
+
 export function cleanTitleForSearch(title: string): string {
-  let cleaned = title.trim();
+  let cleaned = normalizeTypography(title);
   if (!cleaned.includes(' ') && (cleaned.includes('-') || cleaned.includes('_'))) {
     cleaned = cleaned.replace(/-/g, ' ').replace(/_/g, ' ');
   }
-  return cleaned
-    .replace(/\[(VF|VOSTFR|VO|MULTI|VFF|VFQ|SUB|DUB|HD|1080P|720P|\d{4})\]/gi, '')
-    .replace(/\((VF|VOSTFR|VO|MULTI|VFF|VFQ|SUB|DUB|HD|1080P|720P|\d{4})\)/gi, '')
-    .replace(/(?:^|\s)(VF|VOSTFR|MULTI|VFF|VFQ)\s*$/gi, '')
+  cleaned = cleaned
+    .replace(SCRAPER_PREFIX_RE, '')
+    .replace(/\[(VF|VOSTFR|VO|MULTI|VFF|VFQ|SUB|DUB|HD|FHD|4K|1080P|720P|480P|STREAMING|ANIME|ANIMÉ|\d{4})\]/gi, ' ')
+    .replace(/\((VF|VOSTFR|VO|MULTI|VFF|VFQ|SUB|DUB|HD|FHD|4K|1080P|720P|480P|STREAMING|ANIME|ANIMÉ|\d{4})\)/gi, ' ')
+    .replace(TRAILING_EPISODE_BLOCK_RE, '')
+    .replace(/(?:^|\s)(VF|VOSTFR|MULTI|VFF|VFQ|VO)\s*$/gi, '')
     .replace(/(?:^|\s)(Saison|Season|Part|Partie|Cours|Cour)\s*\d+(?=\s|$)/gi, '')
     .replace(/(?:^|\s)(Episode|Épisode|Ep|Ép)\.?\s*\d+(?=\s|$)/gi, '')
     .replace(/(?:^|\s)S\d{1,2}(?:E\d{1,4})?(?=\s|$)/gi, '')
-    .replace(/(?:^|\s)(VF|VOSTFR|MULTI|VFF|VFQ)\s*$/gi, '')
+    .replace(/(?:^|\s)(VF|VOSTFR|MULTI|VFF|VFQ|VO)\s*$/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  cleaned = deduplicateRepeatedTitle(cleaned);
+  return cleaned
+    .replace(/(?:^|\s)(VF|VOSTFR|MULTI|VFF|VFQ|VO)\s*$/gi, '')
     .replace(/[\-:|—–]+\s*$/, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function stripTrailingSeasonNumber(title: string): {
+  baseTitle: string;
+  seasonNumber: number | null;
+} {
+  const cleaned = normalizeTypography(title);
+  if (!cleaned) return { baseTitle: '', seasonNumber: null };
+
+  const explicitMatch = cleaned.match(EXPLICIT_SEASON_SUFFIX_RE);
+  if (explicitMatch) {
+    const foundS = parseInt(explicitMatch[1], 10);
+    if (Number.isFinite(foundS) && foundS >= 1 && foundS <= 25) {
+      const stripped = cleaned.slice(0, explicitMatch.index).replace(/[\-:|]+\s*$/, '').trim();
+      if (stripped.length >= 2) {
+        return { baseTitle: stripped, seasonNumber: foundS };
+      }
+    }
+  }
+
+  const numMatch = cleaned.match(TRAILING_NUMBER_RE);
+  if (numMatch) {
+    const prefix = numMatch[1].replace(/[\-:|]+\s*$/, '').trim();
+    const num = parseInt(numMatch[2], 10);
+    if (
+      Number.isFinite(num) &&
+      num >= 2 &&
+      num <= 20 &&
+      prefix.length >= 3 &&
+      !PROTECTED_NUMBER_PREFIX_RE.test(prefix)
+    ) {
+      return { baseTitle: prefix, seasonNumber: num };
+    }
+  }
+
+  const romanMatch = cleaned.match(ROMAN_SEASON_SUFFIX_RE);
+  if (romanMatch) {
+    const prefix = romanMatch[1].replace(/[\-:|]+\s*$/, '').trim();
+    const romanMap: Record<string, number> = { II: 2, III: 3, IV: 4, V: 5 };
+    const seasonNum = romanMap[romanMatch[2]] ?? null;
+    if (prefix.length >= 3 && seasonNum) {
+      return { baseTitle: prefix, seasonNumber: seasonNum };
+    }
+  }
+
+  return { baseTitle: cleaned, seasonNumber: null };
+}
+
+export function extractSeriesTitleAndImpliedSeason(
+  titreSerieRaw?: string | null,
+  titreRaw?: string | null,
+  mediaType?: string | null
+): { canonicalTitle: string; impliedSeason: number | null; rawVariants: string[] } {
+  const rawVariants = new Set<string>();
+  const sTrim = normalizeTypography(titreSerieRaw || '');
+  if (sTrim) rawVariants.add(sTrim);
+
+  const cleanNoise = (raw: string) => {
+    let clean = normalizeTypography(raw);
+    if (!clean) return '';
+    clean = clean
+      .replace(SCRAPER_PREFIX_RE, '')
+      .replace(/\[(VF|VOSTFR|VO|MULTI|VFF|VFQ|SUB|DUB|HD|FHD|4K|1080P|720P|480P|STREAMING|ANIME|ANIMÉ|\d{4})\]/gi, ' ')
+      .replace(/\((VF|VOSTFR|VO|MULTI|VFF|VFQ|SUB|DUB|HD|FHD|4K|1080P|720P|480P|STREAMING|ANIME|ANIMÉ|\d{4})\)/gi, ' ')
+      .replace(TRAILING_EPISODE_BLOCK_RE, '')
+      .replace(/(?:^|\s)(VF|VOSTFR|MULTI|VFF|VFQ|VO)\s*$/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    clean = deduplicateRepeatedTitle(clean);
+    return clean
+      .replace(/(?:^|\s)(VF|VOSTFR|MULTI|VFF|VFQ|VO)\s*$/gi, '')
+      .replace(/[\-:|]+\s*$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  };
+
+  const cleanedBase =
+    cleanNoise(titreSerieRaw || '') || cleanNoise(titreRaw || '') || 'Œuvre sans titre';
+  rawVariants.add(cleanedBase);
+
+  const typeNorm = (mediaType || '').trim().toLowerCase();
+  const isFilm = typeNorm === 'film' || typeNorm === 'movie';
+  if (isFilm) {
+    return {
+      canonicalTitle: cleanedBase,
+      impliedSeason: null,
+      rawVariants: Array.from(rawVariants)
+    };
+  }
+
+  const { baseTitle, seasonNumber } = stripTrailingSeasonNumber(cleanedBase);
+  const canonicalTitle = (baseTitle || cleanedBase).replace(/[\-:|]+\s*$/, '').trim() || cleanedBase;
+  rawVariants.add(canonicalTitle);
+
+  return {
+    canonicalTitle,
+    impliedSeason: seasonNumber,
+    rawVariants: Array.from(rawVariants)
+  };
 }
 
 export function buildTitleSearchCandidates(
@@ -101,21 +272,41 @@ export function buildTitleSearchCandidates(
   for (const raw of rawCandidates) {
     const cleaned = cleanTitleForSearch(raw);
     if (cleaned) expanded.push(cleaned);
-    const beforeColon = cleaned.split(':')[0].split(' - ')[0].trim();
-    if (beforeColon.length >= 3 && beforeColon !== cleaned) {
+
+    const { baseTitle, seasonNumber } = stripTrailingSeasonNumber(cleaned);
+    if (seasonNumber && baseTitle.length >= 3 && baseTitle !== cleaned) {
+      expanded.push(baseTitle);
+    }
+
+    const sourceForColon = baseTitle.length >= 3 ? baseTitle : cleaned;
+    const beforeColon = sourceForColon.split(':')[0].split(' - ')[0].trim();
+    if (beforeColon.length >= 3 && beforeColon !== cleaned && beforeColon !== baseTitle) {
       expanded.push(beforeColon);
     }
   }
   return Array.from(new Set(expanded));
 }
 
+export function buildSupabaseIlikeWildcardPattern(rawTitle: string): string {
+  const cleaned = normalizeTypography(rawTitle);
+  if (!cleaned) return '';
+  const wildcarded = cleaned
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '*')
+    .replace(/['’‘ʼ`´:;,!?.()\[\]*]+/g, '*')
+    .replace(/\s+/g, '*')
+    .replace(/\*+/g, '*')
+    .replace(/^\*+|\*+$/g, '');
+  return wildcarded;
+}
+
 export function deriveSeriesTitle(titreSerieRaw?: string | null, titreRaw?: string | null): string {
-  const base = (titreSerieRaw || '').trim();
+  const base = normalizeTypography(titreSerieRaw || '');
   if (base) {
     const stripped = base.replace(/\s*[—–\-:|]+\s*S\d{1,2}\s*E\d{1,4}.*$/i, '').trim();
     return stripped || base;
   }
-  const ep = (titreRaw || '').trim();
+  const ep = normalizeTypography(titreRaw || '');
   if (!ep) return 'Œuvre sans titre';
   const stripped = ep
     .replace(/\s*[—–\-:|]+\s*S\d{1,2}\s*E\d{1,4}.*$/i, '')
@@ -127,8 +318,10 @@ export function deriveSeriesTitle(titreSerieRaw?: string | null, titreRaw?: stri
 export function extractSeasonEpisodeFromTitle(
   codeOrTitre?: string | null,
   explicitSeason?: number | string | null,
-  explicitEpisode?: number | string | null
-): { saison: number; episode: number } {
+  explicitEpisode?: number | string | null,
+  impliedSeasonFromSeries?: number | null,
+  isFilm = false
+): { saison: number; episode: number; isParentEntry?: boolean } {
   const parsedS =
     typeof explicitSeason === 'number'
       ? explicitSeason
@@ -151,6 +344,36 @@ export function extractSeasonEpisodeFromTitle(
     if (titleE > 0 && (episode === 0 || (episode === 1 && titleE > 1))) {
       episode = titleE;
     }
+  }
+
+  if (episode === 0 && codeOrTitre) {
+    const epMatch = codeOrTitre.match(
+      /(?:\b(?:Episode|Épisode|Ep|Ép)\.?\s*|-\s*)(\d{1,4})(?=\s*(?:$|VF|VOSTFR|MULTI|VFF|VFQ|VO|\[|\(|-))/i
+    );
+    const parsedEp = epMatch ? parseInt(epMatch[1], 10) : 0;
+    if (parsedEp >= 1 && parsedEp <= 2500) {
+      episode = parsedEp;
+    }
+  }
+
+  if (
+    !isFilm &&
+    impliedSeasonFromSeries != null &&
+    impliedSeasonFromSeries >= 2 &&
+    impliedSeasonFromSeries <= 25 &&
+    saison <= 1
+  ) {
+    saison = impliedSeasonFromSeries;
+  }
+
+  const isParentEntry =
+    !isFilm &&
+    parsedS === 0 &&
+    parsedE === 0 &&
+    episode === 0;
+
+  if (isParentEntry) {
+    return { saison: 0, episode: 0, isParentEntry: true };
   }
 
   return {
@@ -275,8 +498,8 @@ export function sortEpisodes(episodes: GroupedEpisode[]): GroupedEpisode[] {
 }
 
 /**
- * Regroupe les lignes brutes de `public.films` par `(media_type, COALESCE(titre_serie, titre))`
- * puis par `(saison, episode)` pour n'afficher qu'une seule fiche par œuvre.
+ * Regroupe les lignes brutes de `public.films` en priorisant `tmdb_id` si résolu,
+ * sinon par `(media_type, clé_normalisée_sans_accents_ni_apostrophes_courbes)` puis par `(saison, episode)`.
  */
 export function groupSupabaseCatalog(
   filmRows: RawFilmRow[],
@@ -336,22 +559,64 @@ export function groupSupabaseCatalog(
     }
   >();
 
+  const workKeyByTmdbId = new Map<string, string>();
+  const workKeyByCanonId = new Map<string, string>();
+
   for (const film of filmRows) {
     const rawRec = film as unknown as Record<string, unknown>;
     const rawEpTitle = pickString(rawRec, ['titre', 'title', 'nom', 'episode_title']);
     const rawCodeEp = pickString(rawRec, ['code_episode']) || undefined;
-    const rawSeriesTitle = deriveSeriesTitle(
-      pickString(rawRec, ['titre_serie', 'series_title', 'nom_serie', 'anime_title']),
-      rawEpTitle
-    );
+    const rawSerieField = pickString(rawRec, ['titre_serie', 'series_title', 'nom_serie', 'anime_title']);
     const workType = normalizeWorkType(film.media_type ?? film.type);
-    const workGroupKey = `${workType}::${rawSeriesTitle.toLowerCase()}`;
+    const isFilm = workType === 'film';
+    const titleInfo = extractSeriesTitleAndImpliedSeason(
+      rawSerieField || deriveSeriesTitle(rawSerieField, rawEpTitle),
+      rawEpTitle,
+      workType
+    );
+    const rawSeriesTitle = titleInfo.canonicalTitle;
+    const normSeriesKey =
+      normalizeSeriesGroupingKey(rawSeriesTitle) || normalizeTextForSearch(rawSeriesTitle);
+    const canonicalGroupKey = `${workType}::${normSeriesKey}`;
 
-    const { saison: saisonNum, episode: episodeNum } = extractSeasonEpisodeFromTitle(
+    const parsedTmdbId = pickNumber(rawRec, ['tmdb_id', 'id_tmdb', 'tmdb']);
+    const validTmdbId = parsedTmdbId && parsedTmdbId > 0 ? Math.floor(parsedTmdbId) : undefined;
+    const tmdbLookupKey = validTmdbId ? `${workType}::tmdb::${validTmdbId}` : undefined;
+
+    const workGroupKey =
+      (tmdbLookupKey ? workKeyByTmdbId.get(tmdbLookupKey) : undefined) ||
+      workKeyByCanonId.get(canonicalGroupKey) ||
+      canonicalGroupKey;
+
+    workKeyByCanonId.set(canonicalGroupKey, workGroupKey);
+    if (tmdbLookupKey) {
+      workKeyByTmdbId.set(tmdbLookupKey, workGroupKey);
+    }
+
+    const epInfo = extractSeasonEpisodeFromTitle(
       rawCodeEp || rawEpTitle,
       film.saison,
-      film.episode
+      film.episode,
+      titleInfo.impliedSeason,
+      isFilm
     );
+    if (epInfo.isParentEntry && filmRows.some(other => {
+      const oRec = other as unknown as Record<string, unknown>;
+      const oType = normalizeWorkType(other.media_type ?? other.type);
+      const oTmdb = pickNumber(oRec, ['tmdb_id', 'id_tmdb', 'tmdb']);
+      const oValidTmdb = oTmdb && oTmdb > 0 ? Math.floor(oTmdb) : undefined;
+      if (validTmdbId && oValidTmdb === validTmdbId && oType === workType) {
+        const oParsedE = pickNumber(oRec, ['episode']);
+        return oParsedE === undefined || oParsedE > 0;
+      }
+      return false;
+    })) {
+      // Ne pas insérer une fiche parente S0E0 si des épisodes existent
+      continue;
+    }
+
+    const saisonNum = epInfo.isParentEntry ? 1 : epInfo.saison;
+    const episodeNum = epInfo.isParentEntry ? 1 : epInfo.episode;
 
     const parsedRating =
       typeof film.rating === 'number' ? film.rating : parseFloat(String(film.rating ?? '0'));
@@ -381,8 +646,6 @@ export function groupSupabaseCatalog(
     const backdropUrl = normalizeImageUrl(rawBackdrop || rawPoster, true);
     const synopsisText = pickString(rawRec, ['synopsis', 'description', 'overview', 'resume']);
     const filmIdStr = String(film.id ?? '').trim();
-    const parsedTmdbId = pickNumber(rawRec, ['tmdb_id', 'id_tmdb', 'tmdb']);
-    const validTmdbId = parsedTmdbId && parsedTmdbId > 0 ? Math.floor(parsedTmdbId) : undefined;
     const origTitle = pickString(rawRec, ['original_title', 'titre_original']) || undefined;
 
     if (!worksMap.has(workGroupKey)) {
@@ -405,8 +668,13 @@ export function groupSupabaseCatalog(
       });
     } else {
       const workEntry = worksMap.get(workGroupKey)!;
+      const preferredSeriesTitle =
+        workEntry.meta.titre_serie.length <= rawSeriesTitle.length
+          ? workEntry.meta.titre_serie
+          : rawSeriesTitle;
       workEntry.meta = {
         ...workEntry.meta,
+        titre_serie: preferredSeriesTitle,
         original_title: workEntry.meta.original_title || origTitle,
         rating: Math.max(workEntry.meta.rating, ratingVal),
         release_year:
@@ -419,6 +687,9 @@ export function groupSupabaseCatalog(
         duration: workEntry.meta.duration || film.duration || undefined,
         tmdb_id: workEntry.meta.tmdb_id ?? validTmdbId
       };
+      if (workEntry.meta.tmdb_id && workEntry.meta.tmdb_id > 0) {
+        workKeyByTmdbId.set(`${workType}::tmdb::${workEntry.meta.tmdb_id}`, workGroupKey);
+      }
     }
 
     const workEntry = worksMap.get(workGroupKey)!;
@@ -428,16 +699,19 @@ export function groupSupabaseCatalog(
       film.cle_tri != null && String(film.cle_tri).trim() !== ''
         ? String(film.cle_tri).trim()
         : defaultCleTri;
+    const defaultCodeEp = `S${String(saisonNum).padStart(2, '0')}E${String(episodeNum).padStart(2, '0')}`;
+    const resolvedCodeEp =
+      saisonNum > 1 && (!rawCodeEp || /^S01/i.test(rawCodeEp)) ? defaultCodeEp : rawCodeEp;
 
     if (!workEntry.episodesMap.has(epKey)) {
       workEntry.episodesMap.set(epKey, {
-        titre_serie: rawSeriesTitle,
+        titre_serie: workEntry.meta.titre_serie,
         saison: saisonNum,
         episode: episodeNum,
-        code_episode: rawCodeEp,
+        code_episode: resolvedCodeEp,
         cle_tri: cleTriVal,
         episode_title:
-          rawEpTitle || (workType === 'film' ? rawSeriesTitle : `Épisode ${episodeNum}`),
+          rawEpTitle || (workType === 'film' ? workEntry.meta.titre_serie : `Épisode ${episodeNum}`),
         synopsis: synopsisText,
         duration: (film.duration || '').trim() || (workType === 'film' ? 'Film' : '24 min'),
         lecteurs: [],
@@ -535,26 +809,49 @@ export function groupSupabaseCatalog(
     });
   }
 
-  return works;
+  return mergeGroupedWorks([], works);
 }
 
 export function smartSearchWorks(works: GroupedWork[], rawQuery: string): GroupedWork[] {
-  const query = rawQuery.trim().toLowerCase();
+  const query = normalizeTextForSearch(rawQuery);
+  const normQueryKey = normalizeSeriesGroupingKey(rawQuery);
   if (!query) return works;
 
   const getScore = (work: GroupedWork): number => {
-    const title = (work.titre_serie || '').toLowerCase();
-    const orig = (work.original_title || '').toLowerCase();
+    const title = normalizeTextForSearch(work.titre_serie || '');
+    const orig = normalizeTextForSearch(work.original_title || '');
+    const titleKey = normalizeSeriesGroupingKey(work.titre_serie || '');
+    const origKey = normalizeSeriesGroupingKey(work.original_title || '');
 
-    if (title === query || orig === query) return 100;
-    if (title.startsWith(query) || orig.startsWith(query)) return 80;
+    if (
+      title === query ||
+      orig === query ||
+      (normQueryKey && (titleKey === normQueryKey || origKey === normQueryKey))
+    ) {
+      return 100;
+    }
+    if (
+      title.startsWith(query) ||
+      orig.startsWith(query) ||
+      (normQueryKey && (titleKey.startsWith(normQueryKey) || origKey.startsWith(normQueryKey)))
+    ) {
+      return 80;
+    }
 
-    const words = `${title} ${orig}`.split(/[\s:,\-!?]+/);
-    if (words.some(w => w.startsWith(query))) return 60;
+    const words = `${title} ${orig} ${titleKey} ${origKey}`.split(/[\s:,\-!?]+/);
+    if (words.some(w => w.startsWith(query) || (normQueryKey && w.startsWith(normQueryKey)))) {
+      return 60;
+    }
 
-    if (title.includes(query) || orig.includes(query)) return 40;
-    if ((work.genres || []).some(g => g.toLowerCase().includes(query))) return 20;
-    if ((work.synopsis || '').toLowerCase().includes(query)) return 10;
+    if (
+      title.includes(query) ||
+      orig.includes(query) ||
+      (normQueryKey && (titleKey.includes(normQueryKey) || origKey.includes(normQueryKey)))
+    ) {
+      return 40;
+    }
+    if ((work.genres || []).some(g => normalizeTextForSearch(g).includes(query))) return 20;
+    if (normalizeTextForSearch(work.synopsis || '').includes(query)) return 10;
 
     return 0;
   };
@@ -627,31 +924,87 @@ export function mergeLecteursIntoEpisode(
   };
 }
 
+function getWorkCanonicalIdentity(work: GroupedWork): {
+  normKey: string;
+  impliedSeason: number | null;
+} {
+  const info = extractSeriesTitleAndImpliedSeason(work.titre_serie, null, work.type);
+  const normKey = `${work.type}::${normalizeSeriesGroupingKey(info.canonicalTitle) || normalizeTextForSearch(info.canonicalTitle)}`;
+  return { normKey, impliedSeason: info.impliedSeason };
+}
+
 export function mergeGroupedWorks(
   existing: GroupedWork[],
   incoming: GroupedWork[]
 ): GroupedWork[] {
-  const byId = new Map<string, GroupedWork>();
-  for (const w of existing) {
-    byId.set(w.id, w);
-  }
+  const bySurvivorId = new Map<string, GroupedWork>();
+  const survivorByTmdb = new Map<string, string>();
+  const survivorByNormKey = new Map<string, string>();
+  const survivorByRawId = new Map<string, string>();
 
-  for (const next of incoming) {
-    const prev = byId.get(next.id);
-    if (!prev) {
-      byId.set(next.id, next);
-      continue;
+  const registerKeys = (work: GroupedWork, survivorId: string, normKey: string) => {
+    survivorByRawId.set(work.id, survivorId);
+    survivorByNormKey.set(normKey, survivorId);
+    if (work.tmdb_id && work.tmdb_id > 0) {
+      survivorByTmdb.set(`${work.type}::tmdb::${work.tmdb_id}`, survivorId);
+    }
+  };
+
+  const absorb = (next: GroupedWork) => {
+    const { normKey, impliedSeason } = getWorkCanonicalIdentity(next);
+    const tmdbLookup = next.tmdb_id && next.tmdb_id > 0 ? `${next.type}::tmdb::${next.tmdb_id}` : undefined;
+
+    const existingSurvivorId =
+      (tmdbLookup ? survivorByTmdb.get(tmdbLookup) : undefined) ||
+      survivorByRawId.get(next.id) ||
+      survivorByNormKey.get(normKey);
+
+    const normalizedNextEpisodes =
+      impliedSeason && impliedSeason >= 2 && next.type !== 'film'
+        ? next.episodes.map(ep => {
+            if (ep.saison > 1) return ep;
+            const newSeason = impliedSeason;
+            return {
+              ...ep,
+              saison: newSeason,
+              key: `${normKey}::S${newSeason}E${ep.episode}`,
+              code_episode:
+                ep.code_episode && !/^S01/i.test(ep.code_episode)
+                  ? ep.code_episode
+                  : `S${String(newSeason).padStart(2, '0')}E${String(ep.episode).padStart(2, '0')}`
+            };
+          })
+        : next.episodes;
+
+    if (!existingSurvivorId) {
+      const targetId = next.id;
+      const storedWork: GroupedWork =
+        normalizedNextEpisodes === next.episodes
+          ? next
+          : {
+              ...next,
+              episodes: sortEpisodes(normalizedNextEpisodes),
+              seasons: Array.from(new Set(normalizedNextEpisodes.map(e => e.saison))).sort((a, b) => a - b)
+            };
+      bySurvivorId.set(targetId, storedWork);
+      registerKeys(storedWork, targetId, normKey);
+      return;
     }
 
+    const prev = bySurvivorId.get(existingSurvivorId)!;
     const epMap = new Map<string, GroupedEpisode>();
+    const epBySeasonNum = new Map<string, string>();
     for (const ep of prev.episodes) {
       epMap.set(ep.key, ep);
+      epBySeasonNum.set(`S${ep.saison}E${ep.episode}`, ep.key);
     }
 
-    for (const ep of next.episodes) {
-      const prevEp = epMap.get(ep.key);
+    for (const ep of normalizedNextEpisodes) {
+      const matchingKey = epMap.has(ep.key) ? ep.key : epBySeasonNum.get(`S${ep.saison}E${ep.episode}`) || ep.key;
+      const prevEp = epMap.get(matchingKey);
       if (!prevEp) {
-        epMap.set(ep.key, ep);
+        epMap.set(matchingKey, { ...ep, key: matchingKey });
+        epBySeasonNum.set(`S${ep.saison}E${ep.episode}`, matchingKey);
       } else {
         const mergedSourceIds = Array.from(new Set([...prevEp.sourceFilmIds, ...ep.sourceFilmIds]));
         const mergedLangs = Array.from(new Set([...prevEp.languages, ...ep.languages])).sort(
@@ -661,7 +1014,7 @@ export function mergeGroupedWorks(
         for (const l of [...prevEp.lecteurs, ...ep.lecteurs]) {
           lecteursMap.set(`${l.nom_serveur.toLowerCase()}::${l.url_iframe}`, l);
         }
-        epMap.set(ep.key, {
+        epMap.set(matchingKey, {
           ...prevEp,
           code_episode: prevEp.code_episode || ep.code_episode,
           synopsis: prevEp.synopsis || ep.synopsis,
@@ -674,29 +1027,52 @@ export function mergeGroupedWorks(
     }
 
     const mergedEpisodes = sortEpisodes(Array.from(epMap.values()));
-    const mergedSeasons = Array.from(new Set(mergedEpisodes.map(e => e.saison))).sort(
-      (a, b) => a - b
-    );
+    const mergedSeasons = Array.from(
+      new Set([...prev.seasons, ...next.seasons, ...mergedEpisodes.map(e => e.saison)])
+    )
+      .filter(s => s > 0)
+      .sort((a, b) => a - b);
     const mergedLangs = Array.from(
       new Set([...prev.availableLanguages, ...next.availableLanguages])
     ).sort((a, b) => getLanguagePriority(a) - getLanguagePriority(b));
 
-    byId.set(next.id, {
+    const prevInfo = extractSeriesTitleAndImpliedSeason(prev.titre_serie, null, prev.type);
+    const nextInfo = extractSeriesTitleAndImpliedSeason(next.titre_serie, null, next.type);
+    const preferredTitle =
+      prevInfo.canonicalTitle.length <= nextInfo.canonicalTitle.length
+        ? prevInfo.canonicalTitle
+        : nextInfo.canonicalTitle;
+
+    const merged: GroupedWork = {
       ...prev,
-      original_title: prev.original_title || next.original_title,
+      titre_serie: preferredTitle,
+      original_title:
+        prev.original_title ||
+        next.original_title ||
+        (next.titre_serie !== preferredTitle ? next.titre_serie : undefined),
       poster_url: prev.poster_url || next.poster_url,
       backdrop_url: prev.backdrop_url || next.backdrop_url,
       synopsis: prev.synopsis || next.synopsis,
-      release_year: prev.has_explicit_year || !next.has_explicit_year ? prev.release_year : next.release_year,
+      release_year:
+        prev.has_explicit_year || !next.has_explicit_year ? prev.release_year : next.release_year,
       has_explicit_year: Boolean(prev.has_explicit_year || next.has_explicit_year),
       rating: Math.max(prev.rating, next.rating),
       tmdb_id: prev.tmdb_id ?? next.tmdb_id,
       genres: prev.genres.length > 0 ? prev.genres : next.genres,
-      seasons: mergedSeasons,
+      seasons: mergedSeasons.length > 0 ? mergedSeasons : [1],
       episodes: mergedEpisodes,
-      availableLanguages: mergedLangs
-    });
-  }
+      availableLanguages: mergedLangs,
+      episodesCached: Boolean(prev.episodesCached || next.episodesCached)
+    };
 
-  return Array.from(byId.values());
+    bySurvivorId.set(existingSurvivorId, merged);
+    registerKeys(next, existingSurvivorId, normKey);
+    registerKeys(merged, existingSurvivorId, normKey);
+  };
+
+  for (const w of existing) absorb(w);
+  for (const w of incoming) absorb(w);
+
+  return Array.from(bySurvivorId.values());
 }
+

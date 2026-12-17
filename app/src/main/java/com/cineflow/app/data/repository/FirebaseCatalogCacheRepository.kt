@@ -78,6 +78,16 @@ object FirebaseCatalogCacheRepository {
     private const val KEY_LAST_SPOTLIGHT_PUSH_MS = "last_spotlight_push_ms_v1"
     private const val SPOTLIGHT_FIRESTORE_TTL_MS = 20L * 60L * 1000L
     private const val SPOTLIGHT_WRITE_COOLDOWN_MS = 5L * 60L * 1000L
+    private const val SPOTLIGHT_CACHE_SCHEMA_VERSION = 3
+    private const val EPISODE_CACHE_SCHEMA_VERSION = 3
+
+    fun clearLocalSpotlightSnapshot(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_LOCAL_SPOTLIGHT_JSON)
+            .remove(KEY_LAST_SPOTLIGHT_PUSH_MS)
+            .apply()
+    }
 
     private val localJson = Json { ignoreUnknownKeys = true }
 
@@ -232,6 +242,8 @@ object FirebaseCatalogCacheRepository {
                 .get()
                 .awaitCacheTask()
             if (!doc.exists()) return@withContext null
+            val schemaVersion = (doc.getLong("schemaVersion") ?: 0L).toInt()
+            if (schemaVersion < SPOTLIGHT_CACHE_SCHEMA_VERSION) return@withContext null
             val byId = localCatalog.associateBy { it.id }
             val popular = parseSpotlightList(doc.get("popular"), byId)
             val newest = parseSpotlightList(doc.get("newest"), byId)
@@ -273,6 +285,7 @@ object FirebaseCatalogCacheRepository {
         val identity = VisitorIdentityManager.getOrCreateIdentity(context)
         val payload = hashMapOf<String, Any>(
             "cacheId" to DOC_HOME_SPOTLIGHT,
+            "schemaVersion" to SPOTLIGHT_CACHE_SCHEMA_VERSION,
             "popular" to spotlight.popular.take(20).map(::toFirestoreSpotlightMap),
             "newest" to spotlight.newest.take(20).map(::toFirestoreSpotlightMap),
             "updatedByVisitorId" to identity.visitorId,
@@ -304,6 +317,8 @@ object FirebaseCatalogCacheRepository {
                 .get()
                 .awaitCacheTask()
             if (!doc.exists()) return@withContext null
+            val schemaVersion = (doc.getLong("schemaVersion") ?: 0L).toInt()
+            if (schemaVersion < EPISODE_CACHE_SCHEMA_VERSION) return@withContext null
 
             val canonicalId = doc.getString("canonicalWorkId").orEmpty()
             if (canonicalId.isNotBlank() &&
@@ -407,6 +422,7 @@ object FirebaseCatalogCacheRepository {
         val safeSeasons = work.seasons.filter { it > 0 }.distinct().sorted().take(100).ifEmpty { listOf(1) }
         val payload = hashMapOf<String, Any>(
             "workId" to safeWorkId,
+            "schemaVersion" to EPISODE_CACHE_SCHEMA_VERSION,
             "canonicalWorkId" to work.id.take(160),
             "workTitle" to work.titreSerie.trim().take(180).ifBlank { "Animé" },
             "mediaType" to normalizeMediaType(work.type),

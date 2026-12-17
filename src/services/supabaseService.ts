@@ -10,7 +10,12 @@ import {
   mergeGroupedWorks,
   cleanTitleForSearch,
   buildTitleSearchCandidates,
-  smartSearchWorks
+  smartSearchWorks,
+  normalizeSeriesGroupingKey,
+  normalizeTextForSearch,
+  stripTrailingSeasonNumber,
+  buildSupabaseIlikeWildcardPattern,
+  extractSeriesTitleAndImpliedSeason
 } from '../utils/catalogLogic';
 import { sortWorksAtoZ, stripVisualAssetsForHome } from '../utils/catalogCache';
 
@@ -18,6 +23,8 @@ const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p';
 
 const LIGHTWEIGHT_FILM_FIELDS =
   'id,media_type,titre,titre_serie,saison,episode,code_episode,annee,cle_tri,tmdb_id,slug';
+
+const LIGHTWEIGHT_FILM_FIELDS_WITH_DATE = `${LIGHTWEIGHT_FILM_FIELDS},date_ajout`;
 
 const LIGHTWEIGHT_LECTEUR_FIELDS =
   'id,film_id,nom_serveur,fournisseur,url_iframe,langue,statut,qualite';
@@ -58,12 +65,7 @@ function formatInFilterList(ids: string[]): string {
 }
 
 function normalizeMatchKey(raw: string): string {
-  return cleanTitleForSearch(raw)
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
+  return normalizeSeriesGroupingKey(cleanTitleForSearch(raw));
 }
 
 async function tmdbFetchJson(
@@ -135,14 +137,21 @@ export async function checkConnectionStatus(
   return { supabase, tmdb };
 }
 
-async function fetchTmdbMetadata(
-  work: GroupedWork,
-  apiKey: string
-): Promise<{ poster_url: string; backdrop_url: string; synopsis: string; tmdb_id?: number } | null> {
-  const preferredType = 'tv';
-  const fallbackType = 'movie';
+export async function fetchTmdbMetadataWithFallback(
+  work: Pick<GroupedWork, 'titre_serie' | 'original_title' | 'type' | 'tmdb_id' | 'has_explicit_year' | 'release_year'>,
+  apiKey: string,
+  fetcher: typeof tmdbFetchJson = tmdbFetchJson
+): Promise<{
+  poster_url: string;
+  backdrop_url: string;
+  synopsis: string;
+  tmdb_id?: number;
+  impliedSeason?: number;
+} | null> {
+  const preferredType = work.type === 'film' ? 'movie' : 'tv';
+  const fallbackType = preferredType === 'movie' ? 'tv' : 'movie';
 
-  const extract = (data: Record<string, unknown>) => {
+  const extract = (data: Record<string, unknown>, impliedSeason?: number) => {
     const posterPath = typeof data.poster_path === 'string' ? data.poster_path : '';
     const backdropPath = typeof data.backdrop_path === 'string' ? data.backdrop_path : '';
     const overview = typeof data.overview === 'string' ? data.overview : '';
@@ -151,26 +160,38 @@ async function fetchTmdbMetadata(
       poster_url: posterPath ? `${TMDB_IMAGE_BASE}/w500${posterPath}` : '',
       backdrop_url: backdropPath ? `${TMDB_IMAGE_BASE}/w1280${backdropPath}` : '',
       synopsis: overview,
-      tmdb_id: id
+      tmdb_id: id,
+      impliedSeason
     };
   };
 
   if (work.tmdb_id) {
-    const byPreferred = await tmdbFetchJson(`/${preferredType}/${work.tmdb_id}?language=fr-FR`, apiKey);
+    const byPreferred = await fetcher(`/${preferredType}/${work.tmdb_id}?language=fr-FR`, apiKey);
     const data =
       byPreferred.data ||
-      (await tmdbFetchJson(`/${fallbackType}/${work.tmdb_id}?language=fr-FR`, apiKey)).data;
+      (await fetcher(`/${fallbackType}/${work.tmdb_id}?language=fr-FR`, apiKey)).data;
     if (data) return extract(data);
   }
 
-  const candidates = buildTitleSearchCandidates(work.titre_serie, work.original_title);
-  const yearParam =
-    work.has_explicit_year && work.release_year > 1900
-      ? `&first_air_date_year=${work.release_year}`
-      : '';
+  const cleanedPrimary = cleanTitleForSearch(work.titre_serie);
+  const trailingInfo =
+    work.type === 'film'
+      ? { baseTitle: cleanedPrimary, seasonNumber: null }
+      : stripTrailingSeasonNumber(cleanedPrimary);
+  const impliedSeason = trailingInfo.seasonNumber ?? undefined;
 
-  for (const title of candidates) {
-    const encoded = encodeURIComponent(title);
+  const searchOneTitle = async (
+    queryTitle: string,
+    allowYearFilter: boolean
+  ): Promise<Record<string, unknown> | null> => {
+    const encoded = encodeURIComponent(queryTitle);
+    const yearParam =
+      allowYearFilter && work.has_explicit_year && work.release_year > 1900
+        ? preferredType === 'movie'
+          ? `&year=${work.release_year}`
+          : `&first_air_date_year=${work.release_year}`
+        : '';
+
     const endpoints: string[] = [];
     if (yearParam) {
       endpoints.push(`/search/${preferredType}?query=${encoded}${yearParam}&language=fr-FR&include_adult=false`);
@@ -182,17 +203,79 @@ async function fetchTmdbMetadata(
     );
 
     for (const ep of endpoints) {
-      const { data: res } = await tmdbFetchJson(ep, apiKey);
+      const { data: res } = await fetcher(ep, apiKey);
       const results = (
         Array.isArray(res?.results) ? (res?.results as Record<string, unknown>[]) : []
       ).filter(r => r.media_type !== 'person');
       const best =
         results.find(r => typeof r.poster_path === 'string' && r.poster_path) || results[0];
-      if (best) return extract(best);
+      if (best) return best;
+    }
+    return null;
+  };
+
+  const candidates = buildTitleSearchCandidates(work.titre_serie, work.original_title);
+  let fallbackResult: { item: Record<string, unknown>; impliedSeason?: number } | null = null;
+
+  for (const title of candidates) {
+    const { seasonNumber: candSeason } =
+      work.type === 'film' ? { seasonNumber: null } : stripTrailingSeasonNumber(title);
+    const isStrippedBase =
+      Boolean(impliedSeason) &&
+      normalizeSeriesGroupingKey(title) === normalizeSeriesGroupingKey(trailingInfo.baseTitle);
+
+    // Si on teste le titre SANS chiffre de saison final (fallback), ne pas filtrer par l'année de la saison 2
+    const best = await searchOneTitle(title, candSeason === null && !isStrippedBase);
+    if (!best) continue;
+
+    // Si le titre contenait un chiffre de saison final (ex: "... 2") et que le résultat semble être un doublon/film/autre fiche,
+    // on continue vers le candidat sans chiffre final pour privilégier la série parente !
+    const resultName = normalizeSeriesGroupingKey(
+      String(best.name || best.original_name || best.title || best.original_title || '')
+    );
+    const resultMediaType = String(best.media_type || preferredType);
+    const looksLikeSeparateSequelOrWrongType =
+      candSeason !== null &&
+      (resultMediaType === 'movie' ||
+        resultName.endsWith(` ${candSeason}`) ||
+        !best.poster_path);
+
+    if (looksLikeSeparateSequelOrWrongType && trailingInfo.baseTitle.length >= 3) {
+      if (!fallbackResult) {
+        fallbackResult = { item: best, impliedSeason: candSeason ?? impliedSeason };
+      }
+      continue;
+    }
+
+    return extract(best, impliedSeason ?? candSeason ?? undefined);
+  }
+
+  // Repli explicite sans le chiffre de saison final si tous les essais complets ont échoué ou créé une seconde fiche
+  if (impliedSeason && trailingInfo.baseTitle.length >= 3) {
+    const retried = await searchOneTitle(trailingInfo.baseTitle, false);
+    if (retried) {
+      return extract(retried, impliedSeason);
     }
   }
 
+  if (fallbackResult) {
+    return extract(fallbackResult.item, fallbackResult.impliedSeason);
+  }
+
   return null;
+}
+
+async function fetchTmdbMetadata(
+  work: GroupedWork,
+  apiKey: string
+): Promise<{
+  poster_url: string;
+  backdrop_url: string;
+  synopsis: string;
+  tmdb_id?: number;
+  impliedSeason?: number;
+} | null> {
+  return fetchTmdbMetadataWithFallback(work, apiKey, tmdbFetchJson);
 }
 
 async function fetchAniListMetadata(
@@ -261,6 +344,7 @@ export async function fetchSingleWorkTmdbPoster(
   let synopsis = work.synopsis;
   let tmdbId = work.tmdb_id;
   let rating = work.rating;
+  let impliedSeason: number | undefined;
 
   if (cleanTmdbKey) {
     const tmdb = await fetchTmdbMetadata(work, cleanTmdbKey);
@@ -269,6 +353,7 @@ export async function fetchSingleWorkTmdbPoster(
       backdrop = backdrop || tmdb.backdrop_url;
       synopsis = synopsis || tmdb.synopsis;
       tmdbId = tmdbId || tmdb.tmdb_id;
+      impliedSeason = tmdb.impliedSeason;
     }
   }
 
@@ -282,9 +367,40 @@ export async function fetchSingleWorkTmdbPoster(
     }
   }
 
-  if (!poster && !backdrop && !synopsis) return work;
+  let updatedWork = work;
+  if (impliedSeason && impliedSeason >= 2 && work.type !== 'film') {
+    const info = extractSeriesTitleAndImpliedSeason(work.titre_serie, null, work.type);
+    const hasTrailingSeasonOnTitle = info.impliedSeason === impliedSeason;
+    const updatedEpisodes = hasTrailingSeasonOnTitle
+      ? work.episodes.map(ep =>
+          ep.saison > 1
+            ? ep
+            : {
+                ...ep,
+                saison: impliedSeason!,
+                code_episode:
+                  ep.code_episode && !/^S01/i.test(ep.code_episode)
+                    ? ep.code_episode
+                    : `S${String(impliedSeason).padStart(2, '0')}E${String(ep.episode).padStart(2, '0')}`
+              }
+        )
+      : work.episodes;
+    const updatedSeasons = Array.from(
+      new Set([...work.seasons, ...updatedEpisodes.map(e => e.saison)])
+    )
+      .filter(s => s > 0)
+      .sort((a, b) => a - b);
+    updatedWork = {
+      ...work,
+      titre_serie: info.canonicalTitle || work.titre_serie,
+      episodes: updatedEpisodes,
+      seasons: updatedSeasons.length > 0 ? updatedSeasons : work.seasons
+    };
+  }
+
+  if (!poster && !backdrop && !synopsis && updatedWork === work) return work;
   return {
-    ...work,
+    ...updatedWork,
     poster_url: poster,
     backdrop_url: backdrop || poster,
     synopsis,
@@ -507,26 +623,154 @@ export interface CatalogPageResult {
   totalEstimate?: number;
 }
 
+export interface FullCatalogSyncResult {
+  works: GroupedWork[];
+  lastFilmId?: number;
+  lastDateAjout?: string;
+}
+
+export interface IncrementalCatalogSyncResult {
+  works: GroupedWork[];
+  maxFilmId?: number;
+  maxDateAjout?: string;
+  rawRowCount: number;
+}
+
+export function extractMaxWatermarkFromRows(rows: RawFilmRow[]): {
+  maxFilmId?: number;
+  maxDateAjout?: string;
+} {
+  let maxFilmId: number | undefined;
+  let maxDateAjout: string | undefined;
+
+  for (const row of rows) {
+    const numId = typeof row.id === 'number' ? row.id : Number(String(row.id ?? '').trim());
+    if (Number.isFinite(numId) && numId > 0) {
+      maxFilmId = maxFilmId === undefined ? Math.floor(numId) : Math.max(maxFilmId, Math.floor(numId));
+    }
+    const rawDate = (row.date_ajout || '').trim();
+    if (rawDate && (!maxDateAjout || rawDate > maxDateAjout)) {
+      maxDateAjout = rawDate;
+    }
+  }
+  return { maxFilmId, maxDateAjout };
+}
+
+export function buildIncrementalFilmsQueryUrl(
+  supabaseUrl: string,
+  opts: {
+    lastFilmId?: number;
+    lastDateAjout?: string;
+    includeDateAjout?: boolean;
+    offset?: number;
+    limit?: number;
+  }
+): string {
+  const baseUrl = normalizeSupabaseUrl(supabaseUrl);
+  const useDate = Boolean(opts.includeDateAjout !== false && opts.lastDateAjout?.trim());
+  const hasId = typeof opts.lastFilmId === 'number' && Number.isFinite(opts.lastFilmId) && opts.lastFilmId > 0;
+  const selectFields = opts.includeDateAjout === false ? LIGHTWEIGHT_FILM_FIELDS : LIGHTWEIGHT_FILM_FIELDS_WITH_DATE;
+  const offset = opts.offset ?? 0;
+  const limit = opts.limit ?? 1000;
+
+  let filterPart = '';
+  let orderPart = 'id.asc';
+
+  if (useDate && hasId) {
+    const cleanDate = opts.lastDateAjout!.trim();
+    filterPart = `or=${encodeURIComponent(`(date_ajout.gt.${cleanDate},id.gt.${Math.floor(opts.lastFilmId!)})`)}`;
+    orderPart = 'date_ajout.asc.nullslast,id.asc';
+  } else if (useDate) {
+    filterPart = `date_ajout=gt.${encodeURIComponent(opts.lastDateAjout!.trim())}`;
+    orderPart = 'date_ajout.asc,id.asc';
+  } else if (hasId) {
+    filterPart = `id=gt.${Math.floor(opts.lastFilmId!)}`;
+    orderPart = 'id.asc';
+  }
+
+  const filterSegment = filterPart ? `&${filterPart}` : '';
+  return `${baseUrl}/rest/v1/films?select=${selectFields}${filterSegment}&order=${orderPart}&offset=${offset}&limit=${limit}`;
+}
+
+export async function fetchLatestFilmsWatermark(
+  supabaseUrl: string,
+  supabaseAnonKey: string
+): Promise<{ lastFilmId?: number; lastDateAjout?: string }> {
+  const baseUrl = normalizeSupabaseUrl(supabaseUrl);
+  const anonKey = supabaseAnonKey.trim();
+  if (!baseUrl || !anonKey) return {};
+
+  let lastFilmId: number | undefined;
+  let lastDateAjout: string | undefined;
+
+  try {
+    const idRes = await fetch(
+      `${baseUrl}/rest/v1/films?select=id,date_ajout&order=id.desc&limit=1`,
+      { headers: buildSupabaseHeaders(anonKey) }
+    );
+    if (idRes.ok) {
+      const rows = (await idRes.json()) as RawFilmRow[];
+      const wm = extractMaxWatermarkFromRows(rows);
+      lastFilmId = wm.maxFilmId;
+      lastDateAjout = wm.maxDateAjout;
+    } else {
+      const fallbackRes = await fetch(
+        `${baseUrl}/rest/v1/films?select=id&order=id.desc&limit=1`,
+        { headers: buildSupabaseHeaders(anonKey) }
+      );
+      if (fallbackRes.ok) {
+        const rows = (await fallbackRes.json()) as RawFilmRow[];
+        lastFilmId = extractMaxWatermarkFromRows(rows).maxFilmId;
+      }
+    }
+
+    const dateRes = await fetch(
+      `${baseUrl}/rest/v1/films?select=date_ajout&order=date_ajout.desc.nullslast&limit=1`,
+      { headers: buildSupabaseHeaders(anonKey) }
+    );
+    if (dateRes.ok) {
+      const rows = (await dateRes.json()) as RawFilmRow[];
+      const d = extractMaxWatermarkFromRows(rows).maxDateAjout;
+      if (d && (!lastDateAjout || d > lastDateAjout)) {
+        lastDateAjout = d;
+      }
+    }
+  } catch {
+    // Ignorer erreur réseau ponctuelle
+  }
+
+  return { lastFilmId, lastDateAjout };
+}
+
 /**
- * Synchronise tous les animés disponibles de A à Z depuis Supabase (zéro affiche sur l'accueil).
+ * Synchronise tous les animés disponibles de A à Z depuis Supabase (zéro affiche sur l'accueil)
+ * et retourne aussi le curseur (`lastFilmId`, `lastDateAjout`) pour les futures synchros incrémentales.
  */
-export async function fetchFullCatalogAtoZ(
+export async function fetchFullCatalogWithWatermark(
   supabaseUrl: string,
   supabaseAnonKey: string,
   onProgress?: (loadedTitles: number) => void
-): Promise<GroupedWork[]> {
+): Promise<FullCatalogSyncResult> {
   const baseUrl = normalizeSupabaseUrl(supabaseUrl);
   const anonKey = supabaseAnonKey.trim();
   if (!baseUrl || !anonKey) {
-    return [];
+    return { works: [] };
   }
 
   let accumulated: GroupedWork[] = [];
   const pageSize = 1000;
   let usedView = false;
+  let maxFilmId: number | undefined;
+  let maxDateAjout: string | undefined;
+
+  const trackWatermark = (rows: RawFilmRow[]) => {
+    const wm = extractMaxWatermarkFromRows(rows);
+    if (wm.maxFilmId && (!maxFilmId || wm.maxFilmId > maxFilmId)) maxFilmId = wm.maxFilmId;
+    if (wm.maxDateAjout && (!maxDateAjout || wm.maxDateAjout > maxDateAjout)) maxDateAjout = wm.maxDateAjout;
+  };
 
   try {
-    for (let page = 0; page < 50; page++) {
+    for (let page = 0; page < 250; page++) {
       const offset = page * pageSize;
       const viewRes = await fetch(
         `${baseUrl}/rest/v1/catalogue_series?select=*&order=titre_serie.asc.nullslast,titre.asc&offset=${offset}&limit=${pageSize}`,
@@ -536,6 +780,7 @@ export async function fetchFullCatalogAtoZ(
       const rows = (await viewRes.json()) as RawFilmRow[];
       if (page === 0 && rows.length === 0) break;
       usedView = true;
+      trackWatermark(rows);
       const grouped = groupSupabaseCatalog(rows, []).map(w =>
         stripVisualAssetsForHome({ ...w, type: 'anime' })
       );
@@ -545,7 +790,7 @@ export async function fetchFullCatalogAtoZ(
     }
 
     if (!usedView) {
-      for (let page = 0; page < 60; page++) {
+      for (let page = 0; page < 250; page++) {
         const offset = page * pageSize;
         const res = await fetch(
           `${baseUrl}/rest/v1/films?select=${LIGHTWEIGHT_FILM_FIELDS}&order=titre_serie.asc.nullslast,titre.asc,cle_tri.asc&offset=${offset}&limit=${pageSize}`,
@@ -556,6 +801,7 @@ export async function fetchFullCatalogAtoZ(
         }
         const rows = (await res.json()) as RawFilmRow[];
         if (rows.length === 0) break;
+        trackWatermark(rows);
         const grouped = groupSupabaseCatalog(rows, []).map(w =>
           stripVisualAssetsForHome({ ...w, type: 'anime' })
         );
@@ -566,15 +812,141 @@ export async function fetchFullCatalogAtoZ(
     }
   } catch {
     if (accumulated.length === 0) {
-      return [];
+      return { works: [] };
     }
   }
 
   if (accumulated.length === 0) {
-    return [];
+    return { works: [] };
   }
 
-  return sortWorksAtoZ(accumulated.map(stripVisualAssetsForHome));
+  const latestWm = await fetchLatestFilmsWatermark(baseUrl, anonKey);
+  const finalMaxId =
+    latestWm.lastFilmId && (!maxFilmId || latestWm.lastFilmId > maxFilmId)
+      ? latestWm.lastFilmId
+      : maxFilmId;
+  const finalMaxDate =
+    latestWm.lastDateAjout && (!maxDateAjout || latestWm.lastDateAjout > maxDateAjout)
+      ? latestWm.lastDateAjout
+      : maxDateAjout;
+
+  return {
+    works: sortWorksAtoZ(accumulated.map(stripVisualAssetsForHome)),
+    lastFilmId: finalMaxId,
+    lastDateAjout: finalMaxDate
+  };
+}
+
+export async function fetchFullCatalogAtoZ(
+  supabaseUrl: string,
+  supabaseAnonKey: string,
+  onProgress?: (loadedTitles: number) => void
+): Promise<GroupedWork[]> {
+  const result = await fetchFullCatalogWithWatermark(supabaseUrl, supabaseAnonKey, onProgress);
+  return result.works;
+}
+
+/**
+ * Requête incrémentale directe sur `public.films` triée par `date_ajout` ou `id` croissant
+ * (`WHERE id > dernier_id_local` ou `WHERE date_ajout > dernier_sync`), puis récupération des `lecteurs` par `film_id`.
+ */
+export async function fetchIncrementalCatalogUpdates(
+  supabaseUrl: string,
+  supabaseAnonKey: string,
+  watermark: { lastFilmId?: number; lastDateAjout?: string }
+): Promise<IncrementalCatalogSyncResult> {
+  const baseUrl = normalizeSupabaseUrl(supabaseUrl);
+  const anonKey = supabaseAnonKey.trim();
+  const hasId = Boolean(watermark.lastFilmId && watermark.lastFilmId > 0);
+  const hasDate = Boolean(watermark.lastDateAjout && watermark.lastDateAjout.trim().length > 0);
+
+  if (!baseUrl || !anonKey || (!hasId && !hasDate)) {
+    return { works: [], maxFilmId: watermark.lastFilmId, maxDateAjout: watermark.lastDateAjout, rawRowCount: 0 };
+  }
+
+  const allNewRows: RawFilmRow[] = [];
+  const pageSize = 1000;
+  let useDateColumn = hasDate;
+
+  try {
+    for (let page = 0; page < 250; page++) {
+      const offset = page * pageSize;
+      const url = buildIncrementalFilmsQueryUrl(baseUrl, {
+        lastFilmId: watermark.lastFilmId,
+        lastDateAjout: watermark.lastDateAjout,
+        includeDateAjout: useDateColumn,
+        offset,
+        limit: pageSize
+      });
+      const res = await fetch(url, { headers: buildSupabaseHeaders(anonKey) });
+      if (!res.ok) {
+        if (page === 0 && useDateColumn && hasId) {
+          useDateColumn = false;
+          const fallbackUrl = buildIncrementalFilmsQueryUrl(baseUrl, {
+            lastFilmId: watermark.lastFilmId,
+            includeDateAjout: false,
+            offset: 0,
+            limit: pageSize
+          });
+          const retryRes = await fetch(fallbackUrl, { headers: buildSupabaseHeaders(anonKey) });
+          if (!retryRes.ok) break;
+          const retryRows = (await retryRes.json()) as RawFilmRow[];
+          allNewRows.push(...retryRows);
+          if (retryRows.length < pageSize) break;
+          continue;
+        }
+        break;
+      }
+      const batch = (await res.json()) as RawFilmRow[];
+      if (batch.length === 0) break;
+      allNewRows.push(...batch);
+      if (batch.length < pageSize) break;
+    }
+  } catch {
+    // Garder ce qui a été récupéré
+  }
+
+  const wm = extractMaxWatermarkFromRows(allNewRows);
+  const nextMaxId =
+    wm.maxFilmId && (!watermark.lastFilmId || wm.maxFilmId > watermark.lastFilmId)
+      ? wm.maxFilmId
+      : watermark.lastFilmId;
+  const nextMaxDate =
+    wm.maxDateAjout && (!watermark.lastDateAjout || wm.maxDateAjout > watermark.lastDateAjout)
+      ? wm.maxDateAjout
+      : watermark.lastDateAjout;
+
+  if (allNewRows.length === 0) {
+    return {
+      works: [],
+      maxFilmId: nextMaxId,
+      maxDateAjout: nextMaxDate,
+      rawRowCount: 0
+    };
+  }
+
+  const newFilmIds = Array.from(
+    new Set(allNewRows.map(r => String(r.id ?? '').trim()).filter(Boolean))
+  );
+  const newLecteurs =
+    newFilmIds.length > 0
+      ? await fetchLecteursForFilmIds(baseUrl, anonKey, newFilmIds, true)
+      : [];
+
+  const groupedNewWorks = groupSupabaseCatalog(allNewRows, newLecteurs).map(w =>
+    stripVisualAssetsForHome({
+      ...w,
+      type: 'anime',
+      episodes: w.episodes.map(ep => ({ ...ep, lecteursLoaded: newLecteurs.length > 0 }))
+    })
+  );
+
+  return {
+    works: groupedNewWorks,
+    maxFilmId: nextMaxId,
+    maxDateAjout: nextMaxDate,
+    rawRowCount: allNewRows.length
+  };
 }
 
 export async function searchRemoteCatalog(
@@ -592,7 +964,8 @@ export async function searchRemoteCatalog(
   }
 
   try {
-    const pattern = `*${clean.replace(/[(),*]/g, ' ').trim()}*`;
+    const wildcard = buildSupabaseIlikeWildcardPattern(clean);
+    const pattern = `*${(wildcard.length >= 2 ? wildcard : clean.replace(/[(),*]/g, ' ').trim())}*`;
     const orExpr = encodeURIComponent(`(titre_serie.ilike.${pattern},titre.ilike.${pattern})`);
 
     const res = await fetch(
@@ -626,52 +999,82 @@ export async function hydrateWorkEpisodesOnly(
     return work;
   }
 
-  let rows: RawFilmRow[] = [];
-  const encodedTitle = encodeURIComponent(work.titre_serie);
+  const rows: RawFilmRow[] = [];
+  const seenRowIds = new Set<string>();
+  const baseTitleInfo = extractSeriesTitleAndImpliedSeason(work.titre_serie, null, work.type);
+  const baseTitle = baseTitleInfo.canonicalTitle;
+
+  const orClauses: string[] = [];
+  if (work.tmdb_id && work.tmdb_id > 0) {
+    orClauses.push(`tmdb_id.eq.${work.tmdb_id}`);
+  }
+
+  const wildcardCore = buildSupabaseIlikeWildcardPattern(baseTitle);
+  if (wildcardCore.length >= 3) {
+    orClauses.push(`titre_serie.ilike.*${wildcardCore}*`, `titre.ilike.*${wildcardCore}*`);
+  } else {
+    const cleanExact = baseTitle.replace(/[(),*]/g, ' ').trim();
+    if (cleanExact) {
+      orClauses.push(`titre_serie.eq.${cleanExact}`);
+    }
+  }
+
+  if (work.original_title && work.original_title.trim().length >= 3) {
+    const origWildcard = buildSupabaseIlikeWildcardPattern(work.original_title);
+    if (origWildcard.length >= 3) {
+      orClauses.push(`titre_serie.ilike.*${origWildcard}*`);
+    }
+  }
 
   try {
-    for (let page = 0; page < 5; page++) {
-      const offset = page * 1000;
-      const res = await fetch(
-        `${baseUrl}/rest/v1/films?select=${LIGHTWEIGHT_FILM_FIELDS}&titre_serie=eq.${encodedTitle}&order=cle_tri.asc&offset=${offset}&limit=${1000}`,
-        { headers: buildSupabaseHeaders(anonKey) }
-      );
-      if (!res.ok) break;
-      const batch = (await res.json()) as RawFilmRow[];
-      rows.push(...batch);
-      if (batch.length < 1000) break;
-    }
-
-    if (rows.length === 0) {
-      const cleanTitle = work.titre_serie.replace(/[(),*]/g, ' ').trim();
-      const orExpr = encodeURIComponent(
-        `(titre_serie.ilike.*${cleanTitle}*,titre.ilike.*${cleanTitle}*)`
-      );
-      const res = await fetch(
-        `${baseUrl}/rest/v1/films?select=${LIGHTWEIGHT_FILM_FIELDS}&or=${orExpr}&order=cle_tri.asc&limit=1000`,
-        { headers: buildSupabaseHeaders(anonKey) }
-      );
-      if (res.ok) {
-        rows = (await res.json()) as RawFilmRow[];
+    if (orClauses.length > 0) {
+      const orExpr = encodeURIComponent(`(${Array.from(new Set(orClauses)).join(',')})`);
+      for (let page = 0; page < 50; page++) {
+        const offset = page * 1000;
+        const res = await fetch(
+          `${baseUrl}/rest/v1/films?select=${LIGHTWEIGHT_FILM_FIELDS}&or=${orExpr}&order=cle_tri.asc,id.asc&offset=${offset}&limit=${1000}`,
+          { headers: buildSupabaseHeaders(anonKey) }
+        );
+        if (!res.ok) break;
+        const batch = (await res.json()) as RawFilmRow[];
+        for (const r of batch) {
+          const idKey = String(r.id ?? '').trim();
+          if (!idKey || !seenRowIds.has(idKey)) {
+            if (idKey) seenRowIds.add(idKey);
+            rows.push(r);
+          }
+        }
+        if (batch.length < 1000) break;
       }
     }
   } catch {
     // Échec réseau
   }
 
+  const baseNormKey = normalizeSeriesGroupingKey(baseTitle);
+  const workMatchesTarget = (cand: GroupedWork): boolean => {
+    if (cand.id === work.id) return true;
+    if (work.tmdb_id && work.tmdb_id > 0 && cand.tmdb_id === work.tmdb_id) return true;
+    const candInfo = extractSeriesTitleAndImpliedSeason(cand.titre_serie, null, cand.type);
+    const candNormKey = normalizeSeriesGroupingKey(candInfo.canonicalTitle);
+    if (baseNormKey && candNormKey === baseNormKey) return true;
+    return normalizeTextForSearch(cand.titre_serie) === normalizeTextForSearch(work.titre_serie);
+  };
+
   let baseWork: GroupedWork = stripVisualAssetsForHome({ ...work, type: 'anime' });
   if (rows.length > 0) {
-    const matching = groupSupabaseCatalog(rows, []).find(
-      w => w.id === work.id || w.titre_serie.toLowerCase() === work.titre_serie.toLowerCase()
-    );
-    if (matching) {
-      baseWork = stripVisualAssetsForHome({
-        ...matching,
-        type: 'anime',
-        synopsis: matching.synopsis || work.synopsis,
-        tmdb_id: matching.tmdb_id ?? work.tmdb_id,
-        episodesCached: true
-      });
+    const matchingAll = groupSupabaseCatalog(rows, []).filter(workMatchesTarget);
+    if (matchingAll.length > 0) {
+      const mergedMatch = mergeGroupedWorks([], matchingAll.map(m => ({ ...m, id: work.id })))[0];
+      if (mergedMatch) {
+        baseWork = stripVisualAssetsForHome({
+          ...mergedMatch,
+          type: 'anime',
+          synopsis: mergedMatch.synopsis || work.synopsis,
+          tmdb_id: mergedMatch.tmdb_id ?? work.tmdb_id,
+          episodesCached: true
+        });
+      }
     }
   }
 
@@ -690,9 +1093,11 @@ export async function hydrateWorkEpisodesOnly(
   }
 
   if (lecteurRows.length > 0 && rows.length > 0) {
-    const regrouped = groupSupabaseCatalog(rows, lecteurRows).find(
-      w => w.id === baseWork.id || w.titre_serie.toLowerCase() === baseWork.titre_serie.toLowerCase()
-    );
+    const regroupedAll = groupSupabaseCatalog(rows, lecteurRows).filter(workMatchesTarget);
+    const regrouped =
+      regroupedAll.length > 0
+        ? mergeGroupedWorks([], regroupedAll.map(m => ({ ...m, id: baseWork.id })))[0]
+        : undefined;
     if (regrouped) {
       baseWork = stripVisualAssetsForHome({
         ...regrouped,
@@ -719,7 +1124,8 @@ export async function hydrateWorkEpisodesOnly(
 export async function fetchLecteursForFilmIds(
   supabaseUrl: string,
   supabaseAnonKey: string,
-  filmIds: string[]
+  filmIds: string[],
+  bypassCache = false
 ): Promise<RawLecteurRow[]> {
   const baseUrl = normalizeSupabaseUrl(supabaseUrl);
   const anonKey = supabaseAnonKey.trim();
@@ -731,9 +1137,11 @@ export async function fetchLecteursForFilmIds(
   }
 
   const cacheKey = [...cleanIds].sort().join(',');
-  const cached = LECTEURS_MEM_CACHE.get(cacheKey);
-  if (cached && Date.now() - cached.fetchedAt < LECTEURS_TTL_MS) {
-    return cached.rows;
+  if (!bypassCache) {
+    const cached = LECTEURS_MEM_CACHE.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < LECTEURS_TTL_MS) {
+      return cached.rows;
+    }
   }
 
   const allLecteurs: RawLecteurRow[] = [];

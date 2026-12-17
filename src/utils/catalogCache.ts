@@ -1,14 +1,35 @@
 import { GroupedWork } from '../types';
 
 const DB_NAME = 'cineflow_catalog_cache_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_NAME = 'catalog_state';
-const RECORD_KEY = 'full_catalog_v2';
+const RECORD_KEY = 'full_catalog_v3';
+export const CATALOG_CACHE_SCHEMA_VERSION = 3;
 
 export interface CachedCatalogSnapshot {
   works: GroupedWork[];
   synced: boolean;
   syncedAt: number;
+  schemaVersion?: number;
+  lastSyncedFilmId?: number;
+  lastSyncedDateAjout?: string;
+  supabaseUrl?: string;
+}
+
+export function isCatalogCacheSnapshotCompatible(
+  snapshot: Partial<CachedCatalogSnapshot> | null | undefined
+): boolean {
+  return Boolean(
+    snapshot &&
+      Array.isArray(snapshot.works) &&
+      snapshot.schemaVersion === CATALOG_CACHE_SCHEMA_VERSION
+  );
+}
+
+export interface CatalogWatermark {
+  lastSyncedFilmId?: number;
+  lastSyncedDateAjout?: string;
+  supabaseUrl?: string;
 }
 
 export function sortWorksAtoZ(works: GroupedWork[]): GroupedWork[] {
@@ -36,6 +57,8 @@ function openCacheDb(): Promise<IDBDatabase> {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME);
+      } else if (req.transaction) {
+        req.transaction.objectStore(STORE_NAME).clear();
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -52,7 +75,7 @@ export async function loadCachedCatalog(): Promise<CachedCatalogSnapshot | null>
       const getReq = store.get(RECORD_KEY);
       getReq.onsuccess = () => {
         const val = getReq.result as CachedCatalogSnapshot | undefined;
-        if (val && Array.isArray(val.works)) {
+        if (val && isCatalogCacheSnapshotCompatible(val)) {
           resolve({
             ...val,
             works: sortWorksAtoZ(val.works.map(stripVisualAssetsForHome))
@@ -70,7 +93,8 @@ export async function loadCachedCatalog(): Promise<CachedCatalogSnapshot | null>
 
 export async function saveCachedCatalog(
   works: GroupedWork[],
-  synced: boolean
+  synced: boolean,
+  watermark?: CatalogWatermark
 ): Promise<void> {
   try {
     const cleanWorks = sortWorksAtoZ(works.map(stripVisualAssetsForHome));
@@ -82,7 +106,11 @@ export async function saveCachedCatalog(
         {
           works: cleanWorks,
           synced,
-          syncedAt: Date.now()
+          syncedAt: Date.now(),
+          schemaVersion: CATALOG_CACHE_SCHEMA_VERSION,
+          lastSyncedFilmId: watermark?.lastSyncedFilmId,
+          lastSyncedDateAjout: watermark?.lastSyncedDateAjout,
+          supabaseUrl: watermark?.supabaseUrl
         } satisfies CachedCatalogSnapshot,
         RECORD_KEY
       );
@@ -106,7 +134,11 @@ export async function updateCachedWorkEpisodes(work: GroupedWork): Promise<void>
     const updatedWorks = found
       ? existing.works.map(w => (w.id === cleanTarget.id ? cleanTarget : w))
       : [...existing.works, cleanTarget];
-    await saveCachedCatalog(updatedWorks, existing.synced);
+    await saveCachedCatalog(updatedWorks, existing.synced, {
+      lastSyncedFilmId: existing.lastSyncedFilmId,
+      lastSyncedDateAjout: existing.lastSyncedDateAjout,
+      supabaseUrl: existing.supabaseUrl
+    });
   } catch {
     // Ignorer
   }
