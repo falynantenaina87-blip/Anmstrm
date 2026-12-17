@@ -44,6 +44,7 @@ import {
 } from 'lucide-react';
 import Hls from 'hls.js';
 import { ReportModal } from './ReportModal';
+import { SwipeSeekHud, useVideoSwipeSeek } from './VideoSwipeOverlay';
 
 interface PlayerModalProps {
   work: GroupedWork;
@@ -72,6 +73,7 @@ interface PlayerModalProps {
   downloadedLanguageMap?: Record<string, LanguageCode | undefined>;
   onHydrateEpisodeLecteurs?: (workId: string, episode: GroupedEpisode) => Promise<GroupedEpisode>;
   startPlayingImmediately?: boolean;
+  initialLecteurId?: string;
   offlineIsHls?: boolean;
   onNotify?: (msg: string) => void;
 }
@@ -95,6 +97,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   downloadedLanguageMap,
   onHydrateEpisodeLecteurs,
   startPlayingImmediately = false,
+  initialLecteurId,
   offlineIsHls = false,
   onNotify
 }) => {
@@ -126,22 +129,36 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const chainRef = useRef<MergedLecteur[]>([]);
   const chainIndexRef = useRef<number>(0);
 
+  const { swipePreview, swipeHandlers } = useVideoSwipeSeek({
+    videoRef,
+    enabled: isPlaying && !isPreparing && !isEmbedMode && !playbackError && Boolean(activeStreamUrl),
+    onSeekCommitted: (targetSec, durationSec) => {
+      onSaveProgress(episode.key, targetSec, durationSec);
+    }
+  });
+
   const filteredLecteurs = useMemo(() => {
     if (!selectedLang) return episode.lecteurs;
     return episode.lecteurs.filter(l => l.langue === selectedLang);
   }, [episode.lecteurs, selectedLang]);
 
   const [selectedLecteurId, setSelectedLecteurId] = useState<string>(() => {
+    const preferred = initialLecteurId
+      ? episode.lecteurs.find(l => l.id === initialLecteurId)
+      : undefined;
     const firstActive = episode.lecteurs.find(l => l.statut === 'actif');
-    return firstActive?.id || episode.lecteurs[0]?.id || '';
+    return preferred?.id || firstActive?.id || episode.lecteurs[0]?.id || '';
   });
 
   // Réinitialiser proprement la sélection quand on change d'épisode
   useEffect(() => {
+    const preferred = initialLecteurId
+      ? episode.lecteurs.find(l => l.id === initialLecteurId)
+      : undefined;
     const firstActive = episode.lecteurs.find(l => l.statut === 'actif');
     setSelectedLang(null);
     setSelectedQuality('Auto');
-    setSelectedLecteurId(firstActive?.id || episode.lecteurs[0]?.id || '');
+    setSelectedLecteurId(preferred?.id || firstActive?.id || episode.lecteurs[0]?.id || '');
     setFailoverNotice(null);
     setPlaybackError(null);
     setActiveStreamUrl('');
@@ -164,7 +181,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       }
     });
     return () => ctrl.abort();
-  }, [episode.key, episode.lecteurs]);
+  }, [episode.key, episode.lecteurs, initialLecteurId]);
 
   const selectedLecteur = useMemo(() => {
     return (
@@ -715,7 +732,10 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
               </div>
             )}
 
-            <div className="relative aspect-video w-full bg-black flex items-center justify-center overflow-hidden">
+            <div
+              {...swipeHandlers}
+              className="relative aspect-video w-full bg-black flex items-center justify-center overflow-hidden touch-pan-y select-none"
+            >
               {playbackError ? (
                 <div className="flex flex-col items-center justify-center p-6 text-center space-y-3">
                   <AlertCircle className="w-10 h-10 text-rose-500" />
@@ -745,15 +765,18 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                   className="w-full h-full border-0 bg-black"
                 />
               ) : (
-                <video
-                  ref={videoRef}
-                  controls
-                  autoPlay
-                  playsInline
-                  onTimeUpdate={handleTimeUpdate}
-                  className="w-full h-full object-contain bg-black"
-                  poster={work.backdrop_url || undefined}
-                />
+                <>
+                  <video
+                    ref={videoRef}
+                    controls
+                    autoPlay
+                    playsInline
+                    onTimeUpdate={handleTimeUpdate}
+                    className="w-full h-full object-contain bg-black"
+                    poster={work.backdrop_url || undefined}
+                  />
+                  <SwipeSeekHud preview={swipePreview} />
+                </>
               )}
             </div>
 

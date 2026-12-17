@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -41,10 +42,13 @@ import com.cineflow.app.data.model.DownloadQuality
 import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.GroupedWork
 import com.cineflow.app.data.model.LangueCode
+import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.repository.AnimeComment
 import com.cineflow.app.data.repository.CommunityRepository
 import com.cineflow.app.extractor.WebViewStreamExtractor
 import com.cineflow.app.ui.components.AnimeAuraColors
+import com.cineflow.app.ui.components.InlineHeroPlaybackState
+import com.cineflow.app.ui.components.InlineHeroVideoPlayer
 import com.cineflow.app.ui.components.NeonTagBadge
 import com.cineflow.app.ui.components.ReportDialog
 import com.cineflow.app.ui.components.resolveAnimeAura
@@ -66,14 +70,27 @@ fun SeriesDetailScreen(
     isFavorite: Boolean = false,
     isLoadingEpisodes: Boolean = false,
     isLoadingSeasonQualities: Boolean = false,
+    inlinePlaybackState: InlineHeroPlaybackState? = null,
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit = {},
     onSelectEpisode: (GroupedEpisode) -> Unit,
+    onQuickPlayInline: (GroupedEpisode) -> Unit = onSelectEpisode,
+    onCloseInlinePlayer: () -> Unit = {},
+    onExpandInlineFullscreen: (useWebMode: Boolean) -> Unit = {},
+    onSelectInlineLecteur: (ResolvedLecteur) -> Unit = {},
+    onTryNextInlineLecteur: () -> Unit = {},
     onSeasonSelected: (Int) -> Unit = {},
     onDownloadSeasonBatch: (season: Int, episodes: List<GroupedEpisode>, preferredLanguage: LangueCode, quality: DownloadQuality) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val activeInlinePlayback = inlinePlaybackState?.takeIf { it.workId == work.id }
+    LaunchedEffect(activeInlinePlayback?.episode?.key) {
+        if (activeInlinePlayback != null) {
+            listState.animateScrollToItem(0)
+        }
+    }
     val visitorIdentity = remember { VisitorIdentityManager.getOrCreateIdentity(context) }
     val aura = remember(work.id, work.genres) { resolveAnimeAura(work.id, work.genres) }
     val theme = LocalAnimstreamTheme.current
@@ -214,15 +231,26 @@ fun SeriesDetailScreen(
             .background(theme.bg)
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 32.dp)
         ) {
             item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(360.dp)
-                ) {
+                if (activeInlinePlayback != null) {
+                    InlineHeroVideoPlayer(
+                        state = activeInlinePlayback,
+                        seriesTitle = work.titreSerie,
+                        onClose = onCloseInlinePlayer,
+                        onExpandFullscreen = onExpandInlineFullscreen,
+                        onSelectLecteur = onSelectInlineLecteur,
+                        onTryNextLecteur = onTryNextInlineLecteur
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(360.dp)
+                    ) {
                     if (work.backdropUrl.isNotBlank()) {
                         val ctx = LocalContext.current
                         AsyncImage(
@@ -471,6 +499,7 @@ fun SeriesDetailScreen(
                             }
                         }
                     }
+                    }
                 }
             }
 
@@ -493,7 +522,7 @@ fun SeriesDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Button(
-                            onClick = { onSelectEpisode(resumeTargetEpisode) },
+                            onClick = { onQuickPlayInline(resumeTargetEpisode) },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = theme.accent,
                                 contentColor = theme.textOnAccent
@@ -810,11 +839,13 @@ fun SeriesDetailScreen(
                         episode = episode,
                         aura = aura,
                         isDownloaded = downloadedEpisodeKeys.contains(episode.key),
+                        isPlayingInline = activeInlinePlayback?.episode?.key == episode.key,
                         watchProgress = playbackProgressMap[episode.key],
                         isDetectingQualities = detectingEpisodeKeys[episode.key] == true,
                         detectedQualities = probedQualities.ifEmpty { instantLecteurQualities },
                         detectedQualityDetails = detectedQualityDetailsMap[episode.key].orEmpty(),
-                        onClick = { onSelectEpisode(episode) }
+                        onClick = { onSelectEpisode(episode) },
+                        onQuickPlay = { onQuickPlayInline(episode) }
                     )
                 }
             }
@@ -865,11 +896,13 @@ private fun EpisodeRowCard(
     episode: GroupedEpisode,
     aura: AnimeAuraColors,
     isDownloaded: Boolean,
+    isPlayingInline: Boolean = false,
     watchProgress: PlaybackProgressEntity? = null,
     isDetectingQualities: Boolean,
     detectedQualities: List<String>,
     detectedQualityDetails: List<DetectedQualityInfo> = emptyList(),
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onQuickPlay: () -> Unit = onClick
 ) {
     val theme = LocalAnimstreamTheme.current
     val borderCol = theme.textOnSurface.copy(alpha = 0.16f)
@@ -892,7 +925,9 @@ private fun EpisodeRowCard(
         }
     }
 
-    val borderBrush = if (isDownloaded) {
+    val borderBrush = if (isPlayingInline) {
+        Brush.horizontalGradient(colors = listOf(theme.gold, theme.accent))
+    } else if (isDownloaded) {
         Brush.horizontalGradient(colors = listOf(Color(0x8810B981), borderCol))
     } else if (isWatched) {
         Brush.horizontalGradient(colors = listOf(Color(0x5534D399), borderCol))
@@ -1051,39 +1086,52 @@ private fun EpisodeRowCard(
 
                 Spacer(modifier = Modifier.width(12.dp))
 
-                if (isDownloaded) {
-                    Surface(
-                        color = Color(0xFF064E3B),
-                        shape = CircleShape,
-                        modifier = Modifier.border(1.dp, Color(0xFF10B981), CircleShape)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = "Téléchargé",
-                            tint = Color(0xFF34D399),
-                            modifier = Modifier
-                                .padding(8.dp)
-                                .size(18.dp)
-                        )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isDownloaded) {
+                        Surface(
+                            color = Color(0xFF064E3B),
+                            shape = CircleShape,
+                            modifier = Modifier.border(1.dp, Color(0xFF10B981), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Téléchargé",
+                                tint = Color(0xFF34D399),
+                                modifier = Modifier
+                                    .padding(6.dp)
+                                    .size(16.dp)
+                            )
+                        }
                     }
-                } else {
-                    Box(
+
+                    Surface(
+                        onClick = onQuickPlay,
+                        shape = CircleShape,
+                        color = Color.Transparent,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
                             .background(
                                 Brush.linearGradient(
-                                    colors = listOf(theme.accent, aura.primary)
+                                    colors = if (isPlayingInline) {
+                                        listOf(theme.gold, theme.accent)
+                                    } else {
+                                        listOf(theme.accent, aura.primary)
+                                    }
                                 )
-                            ),
-                        contentAlignment = Alignment.Center
+                            )
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Choisir le lecteur",
-                            tint = theme.textOnAccent,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Lire cet épisode",
+                                tint = theme.textOnAccent,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }

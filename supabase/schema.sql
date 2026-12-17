@@ -129,6 +129,7 @@ CREATE INDEX IF NOT EXISTS idx_films_date_ajout ON public.films (date_ajout ASC)
 CREATE INDEX IF NOT EXISTS idx_films_url_source ON public.films (url_source);
 CREATE INDEX IF NOT EXISTS idx_films_titre_serie_trgm ON public.films USING gin (titre_serie gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_films_titre_trgm ON public.films USING gin (titre gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_films_tmdb_id ON public.films (tmdb_id) WHERE tmdb_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_lecteurs_film_statut_langue ON public.lecteurs (film_id, statut, langue, nom_serveur, qualite);
 
 -- 6. Vue consolidée "catalogue_series" (rétrocompatibilité app) et "catalogue_complet" (MediaIndex)

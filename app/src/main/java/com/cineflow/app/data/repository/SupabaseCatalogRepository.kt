@@ -20,11 +20,15 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import java.net.HttpURLConnection
-import java.net.URL
+import okhttp3.ConnectionPool
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 private data class EnrichedMetadata(
     val posterUrl: String = "",
@@ -90,6 +94,16 @@ class SupabaseCatalogRepository {
         private const val DISCOVERY_TTL_MS = 6L * 60L * 60L * 1000L
         private const val LECTEURS_TTL_MS = 30L * 60L * 1000L
         private const val WORK_SESSION_CACHE_TTL_MS = 10L * 60L * 1000L
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val apiHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectionPool(ConnectionPool(10, 3, TimeUnit.MINUTES))
+                .connectTimeout(7, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .writeTimeout(10, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .build()
+        }
     }
 
     private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
@@ -1718,27 +1732,35 @@ class SupabaseCatalogRepository {
     )
 
     private fun supabaseGet(fullUrl: String, preferCount: Boolean): HttpResponsePayload {
-        return runCatching {
-            val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 7000
-                readTimeout = 10000
-                setRequestProperty("apikey", SupabaseManager.supabaseAnonKey)
-                setRequestProperty("Authorization", "Bearer ${SupabaseManager.supabaseAnonKey}")
-                setRequestProperty("Accept", "application/json")
+        fun executeOnce(): HttpResponsePayload {
+            return runCatching {
+                val reqBuilder = Request.Builder()
+                    .url(fullUrl)
+                    .get()
+                    .header("apikey", SupabaseManager.supabaseAnonKey)
+                    .header("Authorization", "Bearer ${SupabaseManager.supabaseAnonKey}")
+                    .header("Accept", "application/json")
                 if (preferCount) {
-                    setRequestProperty("Prefer", "count=estimated")
+                    reqBuilder.header("Prefer", "count=estimated")
                 }
+                apiHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    val code = resp.code
+                    val rangeHeader = resp.header("Content-Range")
+                    val total = rangeHeader?.substringAfter('/', "")?.trim()?.toLongOrNull()
+                    val body = resp.body?.string().orEmpty()
+                    HttpResponsePayload(code, body, total)
+                }
+            }.getOrElse {
+                HttpResponsePayload(0, it.localizedMessage ?: "Erreur réseau")
             }
-            val code = conn.responseCode
-            val rangeHeader = conn.getHeaderField("Content-Range")
-            val total = rangeHeader?.substringAfter('/', "")?.trim()?.toLongOrNull()
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            conn.disconnect()
-            HttpResponsePayload(code, body, total)
-        }.getOrElse {
-            HttpResponsePayload(0, it.localizedMessage ?: "Erreur réseau")
         }
+
+        val first = executeOnce()
+        if (first.statusCode == 0 || first.statusCode in setOf(502, 503, 504)) {
+            runCatching { Thread.sleep(220L) }
+            return executeOnce()
+        }
+        return first
     }
 
     private fun tmdbRawGet(pathWithParams: String, apiKey: String): HttpResponsePayload {
@@ -1750,23 +1772,44 @@ class SupabaseCatalogRepository {
             "https://api.themoviedb.org/3$pathWithParams${sep}api_key=${URLEncoder.encode(apiKey, "UTF-8")}"
         }
 
-        return runCatching {
-            val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 5000
-                setRequestProperty("Accept", "application/json")
+        fun executeOnce(): HttpResponsePayload {
+            return runCatching {
+                val reqBuilder = Request.Builder()
+                    .url(fullUrl)
+                    .get()
+                    .header("Accept", "application/json")
                 if (isBearer) {
-                    setRequestProperty("Authorization", "Bearer $apiKey")
+                    reqBuilder.header("Authorization", "Bearer $apiKey")
                 }
+                apiHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    HttpResponsePayload(resp.code, resp.body?.string().orEmpty())
+                }
+            }.getOrElse {
+                HttpResponsePayload(0, "")
             }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            conn.disconnect()
-            HttpResponsePayload(code, body)
-        }.getOrElse {
-            HttpResponsePayload(0, "")
         }
+
+        val first = executeOnce()
+        if (first.statusCode == 0 || first.statusCode in setOf(502, 503, 504)) {
+            runCatching { Thread.sleep(180L) }
+            return executeOnce()
+        }
+        return first
+    }
+
+    private fun aniListGraphQlPost(payload: String): String? {
+        val body = payload.toRequestBody(JSON_MEDIA_TYPE)
+        val req = Request.Builder()
+            .url("https://graphql.anilist.co")
+            .post(body)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .build()
+        return runCatching {
+            apiHttpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        }.getOrNull()
     }
 
     private fun tmdbGet(pathWithParams: String, apiKey: String): JsonObject? {
@@ -1926,21 +1969,7 @@ class SupabaseCatalogRepository {
         }.toString()
 
         return runCatching {
-            val conn = (URL("https://graphql.anilist.co").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 5000
-                readTimeout = 5000
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("Accept", "application/json")
-            }
-            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode !in 200..299) {
-                conn.disconnect()
-                return null
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
+            val body = aniListGraphQlPost(payload) ?: return null
 
             val media = jsonParser.parseToJsonElement(body)
                 .jsonObject["data"]?.jsonObject
@@ -2227,31 +2256,14 @@ class SupabaseCatalogRepository {
                     }
                 """.trimIndent()
                 val payload = buildJsonObject { put("query", gql) }.toString()
-                rawBody = runCatching {
-                    val conn = (URL("https://graphql.anilist.co").openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        doOutput = true
-                        connectTimeout = 5000
-                        readTimeout = 6000
-                        setRequestProperty("Content-Type", "application/json")
-                        setRequestProperty("Accept", "application/json")
+                rawBody = aniListGraphQlPost(payload)?.also { body ->
+                    if (body.isNotBlank()) {
+                        prefs.edit()
+                            .putLong("saved_at", System.currentTimeMillis())
+                            .putString("payload", body)
+                            .apply()
                     }
-                    conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-                    if (conn.responseCode in 200..299) {
-                        val body = conn.inputStream.bufferedReader().use { it.readText() }
-                        conn.disconnect()
-                        if (body.isNotBlank()) {
-                            prefs.edit()
-                                .putLong("saved_at", System.currentTimeMillis())
-                                .putString("payload", body)
-                                .apply()
-                        }
-                        body
-                    } else {
-                        conn.disconnect()
-                        null
-                    }
-                }.getOrNull()
+                }
             }
 
             val dataObj = rawBody?.let {
@@ -2374,21 +2386,7 @@ class SupabaseCatalogRepository {
         }.toString()
 
         return runCatching {
-            val conn = (URL("https://graphql.anilist.co").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 4500
-                readTimeout = 4500
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("Accept", "application/json")
-            }
-            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode !in 200..299) {
-                conn.disconnect()
-                return emptySet()
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
+            val body = aniListGraphQlPost(payload) ?: return emptySet()
 
             val mediaArr = jsonParser.parseToJsonElement(body)
                 .jsonObject["data"]?.jsonObject

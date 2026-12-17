@@ -124,6 +124,7 @@ import com.cineflow.app.ui.components.AdminAccessDialog
 import com.cineflow.app.ui.components.AppUpdateDialog
 import com.cineflow.app.ui.components.DownloadBurstStyle
 import com.cineflow.app.ui.components.DownloadReactionBurstOverlay
+import com.cineflow.app.ui.components.InlineHeroPlaybackState
 import com.cineflow.app.ui.components.NeonTagBadge
 import com.cineflow.app.ui.components.NotificationsDialog
 import com.cineflow.app.ui.components.SupportCreatorDialog
@@ -359,6 +360,9 @@ private fun AnimstreamApp() {
     var isExtracting by remember { mutableStateOf(false) }
     var extractionJob by remember { mutableStateOf<Job?>(null) }
     var pendingWebContext by remember { mutableStateOf<Triple<GroupedWork, GroupedEpisode, ResolvedLecteur>?>(null) }
+    var inlinePlaybackState by remember { mutableStateOf<InlineHeroPlaybackState?>(null) }
+    var inlinePlaybackJob by remember { mutableStateOf<Job?>(null) }
+    val inlineSessionCounter = remember { java.util.concurrent.atomic.AtomicInteger(0) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -633,6 +637,281 @@ private fun AnimstreamApp() {
                 }
             }
         }
+    }
+
+    fun closeInlinePlayer() {
+        inlinePlaybackJob?.cancel()
+        inlinePlaybackJob = null
+        inlinePlaybackState = null
+    }
+
+    fun startInlinePlayback(
+        work: GroupedWork,
+        episode: GroupedEpisode,
+        explicitLecteur: ResolvedLecteur? = null
+    ) {
+        inlinePlaybackJob?.cancel()
+        val session = inlineSessionCounter.incrementAndGet()
+        val chromeUa = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+        val offlineDl = if (explicitLecteur == null) {
+            downloads.firstOrNull { it.id == episode.key && it.status == DownloadStatus.COMPLETED.name }
+        } else {
+            null
+        }
+        if (offlineDl != null) {
+            val existingProgress = playbackProgressMap[episode.key]
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    watchHistoryDao.upsert(
+                        WatchHistoryEntity(
+                            workId = work.id,
+                            episodeKey = episode.key,
+                            titreSerie = work.titreSerie,
+                            posterUrl = work.posterUrl,
+                            episodeTitle = episode.episodeTitle,
+                            seasonNumber = episode.saison,
+                            episodeNumber = episode.episode,
+                            positionMs = existingProgress?.positionMs ?: 0L,
+                            durationMs = existingProgress?.durationMs ?: 0L,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+            inlinePlaybackState = InlineHeroPlaybackState(
+                workId = work.id,
+                episode = episode,
+                activeLecteur = null,
+                streamUrl = offlineDl.localFilePath.ifBlank { offlineDl.streamUrl },
+                iframeUrl = offlineDl.iframeUrl,
+                referer = offlineDl.referer,
+                userAgent = offlineDl.userAgent.ifBlank { "Animstream-Android/1.0" },
+                origin = offlineDl.origin,
+                cookie = offlineDl.cookie,
+                useWebPlayer = false,
+                isOffline = true,
+                isLoading = false,
+                errorMessage = null,
+                sessionNonce = session
+            )
+            if (!episode.lecteursLoaded) {
+                scope.launch {
+                    val hydrated = runCatching { repository.fetchLecteursForEpisode(episode) }.getOrNull()
+                    if (hydrated != null) {
+                        selectedWork = selectedWork?.let { w ->
+                            if (w.id != work.id) w
+                            else w.copy(episodes = w.episodes.map { if (it.key == hydrated.key) hydrated else it })
+                        }
+                        inlinePlaybackState = inlinePlaybackState?.let { cur ->
+                            if (cur.sessionNonce == session) cur.copy(episode = hydrated) else cur
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        inlinePlaybackState = InlineHeroPlaybackState(
+            workId = work.id,
+            episode = episode,
+            activeLecteur = explicitLecteur,
+            isLoading = true,
+            sessionNonce = session
+        )
+
+        inlinePlaybackJob = scope.launch {
+            val hydratedEp = if (episode.lecteursLoaded) {
+                episode
+            } else {
+                runCatching { repository.fetchLecteursForEpisode(episode) }.getOrDefault(episode)
+            }
+            selectedWork = selectedWork?.let { w ->
+                if (w.id != work.id) w
+                else w.copy(episodes = w.episodes.map { if (it.key == hydratedEp.key) hydratedEp else it })
+            }
+
+            val targetLecteur = explicitLecteur ?: (
+                hydratedEp.lecteurs.firstOrNull { it.statut == StatutLecteur.ACTIF && it.urlIframe.isNotBlank() }
+                    ?: hydratedEp.lecteurs.firstOrNull { it.statut == StatutLecteur.ACTIF }
+                    ?: hydratedEp.lecteurs.firstOrNull()
+            )
+
+            if (targetLecteur == null) {
+                inlinePlaybackState = InlineHeroPlaybackState(
+                    workId = work.id,
+                    episode = hydratedEp,
+                    activeLecteur = null,
+                    isLoading = false,
+                    errorMessage = "Aucune source vidéo disponible pour cet épisode.",
+                    sessionNonce = session
+                )
+                return@launch
+            }
+
+            val existingProgress = playbackProgressMap[hydratedEp.key]
+            launch(Dispatchers.IO) {
+                runCatching {
+                    watchHistoryDao.upsert(
+                        WatchHistoryEntity(
+                            workId = work.id,
+                            episodeKey = hydratedEp.key,
+                            titreSerie = work.titreSerie,
+                            posterUrl = work.posterUrl,
+                            episodeTitle = hydratedEp.episodeTitle,
+                            seasonNumber = hydratedEp.saison,
+                            episodeNumber = hydratedEp.episode,
+                            positionMs = existingProgress?.positionMs ?: 0L,
+                            durationMs = existingProgress?.durationMs ?: 0L,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+
+            val cleanUrl = extractor.normalizeUrl(targetLecteur.urlIframe)
+            if (cleanUrl.isBlank()) {
+                inlinePlaybackState = InlineHeroPlaybackState(
+                    workId = work.id,
+                    episode = hydratedEp,
+                    activeLecteur = targetLecteur,
+                    isLoading = false,
+                    errorMessage = "Lien vidéo indisponible pour ${targetLecteur.nomServeur}.",
+                    sessionNonce = session
+                )
+                return@launch
+            }
+
+            if (extractor.isDirectMediaUrl(cleanUrl)) {
+                inlinePlaybackState = InlineHeroPlaybackState(
+                    workId = work.id,
+                    episode = hydratedEp,
+                    activeLecteur = targetLecteur,
+                    streamUrl = cleanUrl,
+                    iframeUrl = cleanUrl,
+                    referer = cleanUrl,
+                    userAgent = chromeUa,
+                    useWebPlayer = false,
+                    isOffline = false,
+                    isLoading = false,
+                    sessionNonce = session
+                )
+                return@launch
+            }
+
+            val langLabel = targetLecteur.langue.toDownloadLanguageOrNull()?.label ?: targetLecteur.langue.label
+            val cached = StreamFreshnessStore.getFreshCachedStream(context, hydratedEp.key, langLabel)
+                ?.takeIf { it.lecteurId == targetLecteur.id && it.streamUrl.isNotBlank() }
+            if (cached != null) {
+                inlinePlaybackState = InlineHeroPlaybackState(
+                    workId = work.id,
+                    episode = hydratedEp,
+                    activeLecteur = targetLecteur,
+                    streamUrl = cached.streamUrl,
+                    iframeUrl = cleanUrl,
+                    referer = cached.referer.ifBlank { cleanUrl },
+                    userAgent = cached.userAgent.ifBlank { chromeUa },
+                    origin = cached.origin,
+                    cookie = cached.cookie,
+                    useWebPlayer = false,
+                    isOffline = false,
+                    isLoading = false,
+                    sessionNonce = session
+                )
+                return@launch
+            }
+
+            inlinePlaybackState = InlineHeroPlaybackState(
+                workId = work.id,
+                episode = hydratedEp,
+                activeLecteur = targetLecteur,
+                iframeUrl = cleanUrl,
+                isLoading = true,
+                sessionNonce = session
+            )
+
+            val extracted = runCatching {
+                extractor.extractWithFallback(
+                    episode = hydratedEp,
+                    primaryLecteur = targetLecteur,
+                    timeoutPerServerMs = 6_000L,
+                    maxCandidates = 1,
+                    strictLanguage = targetLecteur.langue
+                )
+            }.getOrNull()
+
+            if (inlinePlaybackState?.sessionNonce != session) return@launch
+
+            if (extracted != null && extracted.streamUrl.isNotBlank()) {
+                inlinePlaybackState = InlineHeroPlaybackState(
+                    workId = work.id,
+                    episode = hydratedEp,
+                    activeLecteur = extracted.usedLecteur,
+                    streamUrl = extracted.streamUrl,
+                    iframeUrl = extractor.normalizeUrl(extracted.usedLecteur.urlIframe).ifBlank { cleanUrl },
+                    referer = extracted.referer.ifBlank { cleanUrl },
+                    userAgent = extracted.userAgent.ifBlank { chromeUa },
+                    origin = extracted.origin,
+                    cookie = extracted.cookie,
+                    useWebPlayer = false,
+                    isOffline = false,
+                    isLoading = false,
+                    sessionNonce = session
+                )
+            } else {
+                inlinePlaybackState = InlineHeroPlaybackState(
+                    workId = work.id,
+                    episode = hydratedEp,
+                    activeLecteur = targetLecteur,
+                    streamUrl = "",
+                    iframeUrl = cleanUrl,
+                    referer = cleanUrl,
+                    userAgent = chromeUa,
+                    useWebPlayer = true,
+                    isOffline = false,
+                    isLoading = false,
+                    sessionNonce = session
+                )
+            }
+        }
+    }
+
+    fun tryNextInlineLecteur() {
+        val current = inlinePlaybackState ?: return
+        val work = selectedWork ?: return
+        val candidates = current.episode.lecteurs
+            .filter { it.statut == StatutLecteur.ACTIF && it.urlIframe.isNotBlank() }
+        if (candidates.isEmpty()) return
+        val idx = candidates.indexOfFirst { it.id == current.activeLecteur?.id }
+        val next = if (idx < 0) candidates.first() else candidates[(idx + 1) % candidates.size]
+        startInlinePlayback(work, current.episode, next)
+    }
+
+    fun expandInlineToFullscreen(useWebMode: Boolean) {
+        val current = inlinePlaybackState ?: return
+        val work = selectedWork ?: return
+        closeInlinePlayer()
+        if (current.isOffline) {
+            val offlineDl = downloads.firstOrNull {
+                it.id == current.episode.key && it.status == DownloadStatus.COMPLETED.name
+            }
+            if (offlineDl != null) {
+                launchOfflineItem(offlineDl)
+                return
+            }
+        }
+        openPlayerIntent(
+            work = work,
+            episode = current.episode,
+            streamUrl = if (useWebMode) "" else current.streamUrl,
+            iframeUrl = current.iframeUrl,
+            referer = current.referer,
+            userAgent = current.userAgent,
+            origin = current.origin,
+            cookie = current.cookie,
+            useWebPlayer = useWebMode,
+            activeServerId = current.activeLecteur?.id.orEmpty()
+        )
     }
 
     fun loadSpotlight(worksList: List<GroupedWork>, forceRefresh: Boolean = false) {
@@ -912,6 +1191,7 @@ private fun AnimstreamApp() {
 
     fun openWorkDetail(work: GroupedWork) {
         detailOpenJob?.cancel()
+        closeInlinePlayer()
         selectedWork = work
         isLoadingEpisodes = work.episodes.isEmpty()
         isLoadingSeasonQualities = false
@@ -1073,10 +1353,13 @@ private fun AnimstreamApp() {
         }
     }
 
+    val lastResumeConfigCheckRef = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+
     LaunchedEffect(Unit) {
         ensureReportNotificationChannel(context)
         loadCatalog()
         loadSocial(silent = false)
+        lastResumeConfigCheckRef.set(System.currentTimeMillis())
         launch {
             monetizationConfig = MonetizationRepository.fetchConfig(context)
         }
@@ -1102,15 +1385,19 @@ private fun AnimstreamApp() {
         } else {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
-                    scope.launch {
-                        runCatching {
-                            monetizationConfig = MonetizationRepository.fetchConfig(context)
-                        }
-                        runCatching {
-                            val cfg = AppUpdateRepository.fetchUpdateConfig(context)
-                            appUpdateConfig = cfg
-                            if (cfg.isObsolete(BuildConfig.VERSION_CODE) || cfg.isUpdateAvailable(BuildConfig.VERSION_CODE)) {
-                                showAppUpdateDialog = true
+                    val nowResumeMs = System.currentTimeMillis()
+                    if (nowResumeMs - lastResumeConfigCheckRef.get() >= 180_000L) {
+                        lastResumeConfigCheckRef.set(nowResumeMs)
+                        scope.launch {
+                            runCatching {
+                                monetizationConfig = MonetizationRepository.fetchConfig(context)
+                            }
+                            runCatching {
+                                val cfg = AppUpdateRepository.fetchUpdateConfig(context)
+                                appUpdateConfig = cfg
+                                if (cfg.isObsolete(BuildConfig.VERSION_CODE) || cfg.isUpdateAvailable(BuildConfig.VERSION_CODE)) {
+                                    showAppUpdateDialog = true
+                                }
                             }
                         }
                     }
@@ -1219,7 +1506,7 @@ private fun AnimstreamApp() {
         }
     }
 
-    BackHandler(enabled = showAdminScreen || isExtracting || selectedEpisode != null || selectedWork != null || searchQuery.isNotBlank()) {
+    BackHandler(enabled = showAdminScreen || isExtracting || selectedEpisode != null || inlinePlaybackState != null || selectedWork != null || searchQuery.isNotBlank()) {
         when {
             showAdminScreen -> showAdminScreen = false
             isExtracting -> {
@@ -1228,8 +1515,10 @@ private fun AnimstreamApp() {
                 pendingWebContext = null
             }
             selectedEpisode != null -> selectedEpisode = null
+            inlinePlaybackState != null -> closeInlinePlayer()
             selectedWork != null -> {
                 detailOpenJob?.cancel()
+                closeInlinePlayer()
                 isLoadingEpisodes = false
                 isLoadingSeasonQualities = false
                 selectedWork = null
@@ -1346,6 +1635,10 @@ private fun AnimstreamApp() {
                 }
 
                 activeWork != null -> {
+                    val effectiveInlineState = inlinePlaybackState?.let { st ->
+                        val refreshedEp = activeWork.episodes.firstOrNull { it.key == st.episode.key }
+                        if (refreshedEp != null) st.copy(episode = refreshedEp) else st
+                    }
                     SeriesDetailScreen(
                         work = activeWork,
                         downloadedEpisodeKeys = downloadedKeys,
@@ -1355,18 +1648,37 @@ private fun AnimstreamApp() {
                         isFavorite = activeWork.id in favoriteWorkIds,
                         isLoadingEpisodes = isLoadingEpisodes,
                         isLoadingSeasonQualities = isLoadingSeasonQualities,
+                        inlinePlaybackState = effectiveInlineState,
                         onBack = {
                             detailOpenJob?.cancel()
+                            closeInlinePlayer()
                             isLoadingEpisodes = false
                             isLoadingSeasonQualities = false
                             selectedWork = null
                         },
                         onToggleFavorite = { toggleFavorite(activeWork) },
                         onSelectEpisode = { episode ->
+                            closeInlinePlayer()
                             selectedEpisode = episode
                             if (!episode.lecteursLoaded) {
                                 refreshEpisodeLecteurs(activeWork.id, episode)
                             }
+                        },
+                        onQuickPlayInline = { episode ->
+                            startInlinePlayback(activeWork, episode)
+                        },
+                        onCloseInlinePlayer = {
+                            closeInlinePlayer()
+                        },
+                        onExpandInlineFullscreen = { useWebMode ->
+                            expandInlineToFullscreen(useWebMode)
+                        },
+                        onSelectInlineLecteur = { lecteur ->
+                            val targetEp = effectiveInlineState?.episode ?: return@SeriesDetailScreen
+                            startInlinePlayback(activeWork, targetEp, lecteur)
+                        },
+                        onTryNextInlineLecteur = {
+                            tryNextInlineLecteur()
                         },
                         onSeasonSelected = { season ->
                             val targetWork = activeWork

@@ -32,6 +32,38 @@ export function resolveFallbackChain(
 }
 
 /**
+ * Sélectionne immédiatement le 1er lecteur disponible pour un épisode
+ * (en priorité un lecteur actif avec une URL valide).
+ */
+export function pickInitialLecteur(episode: GroupedEpisode): MergedLecteur | null {
+  const activeWithUrl = episode.lecteurs.find(
+    l => l.statut === 'actif' && l.url_iframe.trim().length > 0
+  );
+  if (activeWithUrl) return activeWithUrl;
+  const active = episode.lecteurs.find(l => l.statut === 'actif');
+  if (active) return active;
+  return episode.lecteurs.find(l => l.url_iframe.trim().length > 0) || episode.lecteurs[0] || null;
+}
+
+/**
+ * Retourne le lecteur actif suivant dans la liste lorsqu'un lecteur échoue.
+ */
+export function pickNextLecteur(
+  episode: GroupedEpisode,
+  currentLecteurId?: string | null
+): MergedLecteur | null {
+  const candidates = episode.lecteurs.filter(
+    l => l.statut === 'actif' && l.url_iframe.trim().length > 0
+  );
+  if (candidates.length === 0) return null;
+  if (!currentLecteurId) return candidates[0];
+  const idx = candidates.findIndex(l => l.id === currentLecteurId);
+  if (idx < 0) return candidates[0];
+  if (candidates.length === 1) return null;
+  return candidates[(idx + 1) % candidates.length];
+}
+
+/**
  * Fait progresser la file d'attente de téléchargements en respectant
  * la limite stricte de téléchargements simultanés (par défaut 2 max).
  */
@@ -258,3 +290,33 @@ export function formatPlaybackTime(totalSeconds: number): string {
   if (hrs > 0) return `${hrs}:${pad(mins)}:${pad(secs)}`;
   return `${mins}:${pad(secs)}`;
 }
+
+export interface SwipeSeekPreview {
+  deltaSec: number;
+  targetSec: number;
+  progressRatio: number;
+}
+
+export function computeSwipeSeekTarget(
+  startSec: number,
+  durationSec: number,
+  deltaX: number,
+  containerWidth: number,
+  fullSweepSec: number = 90
+): SwipeSeekPreview {
+  const safeDuration = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0;
+  const safeStart = Number.isFinite(startSec) ? Math.max(0, startSec) : 0;
+  const safeWidth = Math.max(1, Number.isFinite(containerWidth) ? containerWidth : 1);
+  const rawDelta = (deltaX / safeWidth) * fullSweepSec;
+  const maxTarget = safeDuration > 1 ? safeDuration - 1 : safeDuration;
+  const unclampedTarget = safeStart + rawDelta;
+  const targetSec = Math.max(0, safeDuration > 0 ? Math.min(maxTarget, unclampedTarget) : 0);
+  const deltaSec = Math.round(targetSec - safeStart);
+  const progressRatio = safeDuration > 0 ? Math.max(0, Math.min(1, targetSec / safeDuration)) : 0;
+  return {
+    deltaSec,
+    targetSec,
+    progressRatio
+  };
+}
+

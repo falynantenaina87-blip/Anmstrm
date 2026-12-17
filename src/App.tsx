@@ -180,6 +180,7 @@ export default function App() {
     episode: GroupedEpisode;
     seasonEpisodes: GroupedEpisode[];
     startPlaying?: boolean;
+    initialLecteurId?: string;
     offlineStreamUrl?: string;
     offlineIsHls?: boolean;
   } | null>(null);
@@ -1716,11 +1717,22 @@ export default function App() {
             setActiveEpisodeContext({ episode, seasonEpisodes, startPlaying: false });
             void ensureEpisodeLecteurs(selectedWork.id, episode);
           }}
+          onExpandEpisodeFullscreen={(episode, seasonEpisodes, initialLecteurId) => {
+            setActiveEpisodeContext({
+              episode,
+              seasonEpisodes,
+              startPlaying: true,
+              initialLecteurId
+            });
+            void ensureEpisodeLecteurs(selectedWork.id, episode);
+          }}
           onLoadSeasonLecteurs={ensureSeasonLecteurs}
           onHydrateEpisodeLecteurs={ensureEpisodeLecteurs}
           onDownloadSeasonBatch={handleDownloadSeasonBatch}
           downloadedKeys={downloadedCompletedKeys}
           downloadedLanguageMap={downloadedLanguageMap}
+          savedProgressMap={playbackProgressMap}
+          onSaveProgress={handleSavePlaybackProgress}
           onNotify={showToast}
         />
       )}
@@ -1762,6 +1774,7 @@ export default function App() {
           downloadedLanguageMap={downloadedLanguageMap}
           onHydrateEpisodeLecteurs={ensureEpisodeLecteurs}
           startPlayingImmediately={activeEpisodeContext.startPlaying}
+          initialLecteurId={activeEpisodeContext.initialLecteurId}
           offlineIsHls={activeEpisodeContext.offlineIsHls}
           onNotify={showToast}
         />

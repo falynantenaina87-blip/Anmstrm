@@ -29,8 +29,11 @@ import {
   fetchTmdbMetadataWithFallback
 } from '../services/supabaseService';
 import {
+  computeSwipeSeekTarget,
   getNextPreDetectCandidates,
   groupDownloadsByAnimePlaylists,
+  pickInitialLecteur,
+  pickNextLecteur,
   resumeAllFailedOrPaused,
   selectEpisodeRange,
   togglePauseResumeDownload
@@ -1320,6 +1323,75 @@ test('isCatalogCacheSnapshotCompatible rejects stale pre-update catalog caches a
     true
   );
 });
+
+test('pickInitialLecteur chooses the 1st active lecteur and pickNextLecteur cycles when switching', () => {
+  const ep: GroupedEpisode = {
+    key: 'ep-1',
+    titre_serie: 'Test Anime',
+    saison: 1,
+    episode: 1,
+    episode_title: 'Épisode 1',
+    code_episode: 'S01E01',
+    cle_tri: '01-0001',
+    synopsis: '',
+    languages: ['VF', 'VOSTFR'],
+    duration: '24 min',
+    sourceFilmIds: ['1'],
+    lecteursLoaded: true,
+    lecteurs: [
+      {
+        id: 'dead-1',
+        film_id: '1',
+        nom_serveur: 'DeadServer',
+        url_iframe: 'https://dead.example/1',
+        langue: 'VF',
+        statut: 'mort',
+        qualite: 'HD'
+      },
+      {
+        id: 'srv-1',
+        film_id: '1',
+        nom_serveur: 'Sibnet',
+        url_iframe: 'https://video.sibnet.ru/shell.php?videoid=1',
+        langue: 'VOSTFR',
+        statut: 'actif',
+        qualite: 'HD'
+      },
+      {
+        id: 'srv-2',
+        film_id: '1',
+        nom_serveur: 'Sendvid',
+        url_iframe: 'https://sendvid.com/embed/abc',
+        langue: 'VF',
+        statut: 'actif',
+        qualite: 'HD'
+      }
+    ]
+  };
+
+  assert.equal(pickInitialLecteur(ep)?.id, 'srv-1');
+  assert.equal(pickNextLecteur(ep, 'srv-1')?.id, 'srv-2');
+  assert.equal(pickNextLecteur(ep, 'srv-2')?.id, 'srv-1');
+});
+
+test('computeSwipeSeekTarget advances forward, rewinds backward, and clamps within bounds', () => {
+  const fwd = computeSwipeSeekTarget(120, 1440, 100, 400, 90);
+  assert.equal(fwd.deltaSec, 23);
+  assert.ok(Math.abs(fwd.targetSec - 142.5) < 0.01);
+
+  const back = computeSwipeSeekTarget(120, 1440, -100, 400, 90);
+  assert.equal(back.deltaSec, -22);
+  assert.ok(Math.abs(back.targetSec - 97.5) < 0.01);
+
+  const clampedStart = computeSwipeSeekTarget(5, 1440, -400, 400, 90);
+  assert.equal(clampedStart.targetSec, 0);
+  assert.equal(clampedStart.deltaSec, -5);
+
+  const clampedEnd = computeSwipeSeekTarget(1430, 1440, 400, 400, 90);
+  assert.equal(clampedEnd.targetSec, 1439);
+});
+
+
 
 
 

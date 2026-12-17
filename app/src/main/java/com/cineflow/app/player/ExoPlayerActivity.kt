@@ -107,7 +107,20 @@ import kotlin.math.roundToInt
 
 private enum class PlayerGestureSide {
     CONTRAST,
-    VOLUME
+    VOLUME,
+    SEEK
+}
+
+private fun formatSeekMs(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1000L)
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hrs > 0L) {
+        String.format("%d:%02d:%02d", hrs, mins, secs)
+    } else {
+        String.format("%02d:%02d", mins, secs)
+    }
 }
 
 @OptIn(UnstableApi::class)
@@ -575,9 +588,12 @@ private fun NativePlayerOverlayScreen(
     val latestPlaybackSpeed = rememberUpdatedState(playbackSpeed)
     val latestControlsVisible = rememberUpdatedState(controlsVisible)
 
-    // HUD gestuel Volume (droite) / Contraste-Luminosité (gauche)
+    // HUD gestuel Volume (droite) / Contraste-Luminosité (gauche) / Avance-Retour (horizontal)
     var gestureHudSide by remember { mutableStateOf<PlayerGestureSide?>(null) }
     var gestureHudPercent by remember { mutableIntStateOf(0) }
+    var gestureSeekDeltaSec by remember { mutableIntStateOf(0) }
+    var gestureSeekTargetMs by remember { mutableLongStateOf(0L) }
+    var gestureSeekDurationMs by remember { mutableLongStateOf(0L) }
     var gestureHudNonce by remember { mutableIntStateOf(0) }
     var introSkippedManually by remember { mutableStateOf(false) }
     var showSkipIntro by remember { mutableStateOf(false) }
@@ -762,6 +778,9 @@ private fun NativePlayerOverlayScreen(
                     var dragSide: PlayerGestureSide? = null
                     var startContrast = 0.5f
                     var startVolRatio = 0.5f
+                    var startSeekPosMs = 0L
+                    var seekDurationMs = 0L
+                    var pendingSeekTargetMs = 0L
                     var inDeadZone = false
                     var holdActivated = false
                     var speedBeforeHold = 1.0f
@@ -863,36 +882,60 @@ private fun NativePlayerOverlayScreen(
                                     }
                                     val inGestureVerticalZone = downY >= topDeadPx && downY <= (h - bottomDeadPx)
 
-                                    if (!isDragging && inGestureVerticalZone && abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.15f) {
-                                        isDragging = true
-                                        dragSide = if (downX < w * 0.5f) {
-                                            PlayerGestureSide.CONTRAST
-                                        } else {
-                                            PlayerGestureSide.VOLUME
-                                        }
-                                        if (dragSide == PlayerGestureSide.CONTRAST) {
-                                            startContrast = readInitialContrast()
-                                        } else {
-                                            val curVol = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
-                                            startVolRatio = (curVol.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+                                    if (!isDragging && inGestureVerticalZone) {
+                                        if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.15f && player.duration > 0L) {
+                                            isDragging = true
+                                            dragSide = PlayerGestureSide.SEEK
+                                            startSeekPosMs = player.currentPosition.coerceAtLeast(0L)
+                                            seekDurationMs = player.duration.coerceAtLeast(1L)
+                                            pendingSeekTargetMs = startSeekPosMs
+                                        } else if (abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.15f) {
+                                            isDragging = true
+                                            dragSide = if (downX < w * 0.5f) {
+                                                PlayerGestureSide.CONTRAST
+                                            } else {
+                                                PlayerGestureSide.VOLUME
+                                            }
+                                            if (dragSide == PlayerGestureSide.CONTRAST) {
+                                                startContrast = readInitialContrast()
+                                            } else {
+                                                val curVol = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                                                startVolRatio = (curVol.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+                                            }
                                         }
                                     }
 
                                     if (isDragging && dragSide != null) {
-                                        val deltaRatio = -dy / (h * 0.62f)
-                                        if (dragSide == PlayerGestureSide.CONTRAST) {
-                                            val updated = (startContrast + deltaRatio).coerceIn(0.01f, 1.0f)
-                                            onAdjustContrast(updated)
-                                            gestureHudSide = PlayerGestureSide.CONTRAST
-                                            gestureHudPercent = (updated * 100f).roundToInt().coerceIn(1, 100)
+                                        if (dragSide == PlayerGestureSide.SEEK) {
+                                            val fullSweepMs = 90_000f
+                                            val rawDeltaMs = ((dx / w) * fullSweepMs).toLong()
+                                            val maxTarget = (seekDurationMs - 1_000L).coerceAtLeast(0L)
+                                            val targetMs = (startSeekPosMs + rawDeltaMs).coerceIn(0L, maxTarget)
+                                            pendingSeekTargetMs = targetMs
+                                            gestureHudSide = PlayerGestureSide.SEEK
+                                            gestureSeekDeltaSec = ((targetMs - startSeekPosMs) / 1000L).toInt()
+                                            gestureSeekTargetMs = targetMs
+                                            gestureSeekDurationMs = seekDurationMs
+                                            gestureHudPercent = ((targetMs.toFloat() / seekDurationMs.toFloat()) * 100f)
+                                                .roundToInt()
+                                                .coerceIn(0, 100)
                                             gestureHudNonce++
                                         } else {
-                                            val updatedRatio = (startVolRatio + deltaRatio).coerceIn(0f, 1f)
-                                            val targetStep = (updatedRatio * maxVolume).roundToInt().coerceIn(0, maxVolume)
-                                            audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
-                                            gestureHudSide = PlayerGestureSide.VOLUME
-                                            gestureHudPercent = (updatedRatio * 100f).roundToInt().coerceIn(0, 100)
-                                            gestureHudNonce++
+                                            val deltaRatio = -dy / (h * 0.62f)
+                                            if (dragSide == PlayerGestureSide.CONTRAST) {
+                                                val updated = (startContrast + deltaRatio).coerceIn(0.01f, 1.0f)
+                                                onAdjustContrast(updated)
+                                                gestureHudSide = PlayerGestureSide.CONTRAST
+                                                gestureHudPercent = (updated * 100f).roundToInt().coerceIn(1, 100)
+                                                gestureHudNonce++
+                                            } else {
+                                                val updatedRatio = (startVolRatio + deltaRatio).coerceIn(0f, 1f)
+                                                val targetStep = (updatedRatio * maxVolume).roundToInt().coerceIn(0, maxVolume)
+                                                audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+                                                gestureHudSide = PlayerGestureSide.VOLUME
+                                                gestureHudPercent = (updatedRatio * 100f).roundToInt().coerceIn(0, 100)
+                                                gestureHudNonce++
+                                            }
                                         }
                                         true
                                     } else {
@@ -908,6 +951,12 @@ private fun NativePlayerOverlayScreen(
                                         holdActivated = false
                                         isHolding2x = false
                                         runCatching { player.setPlaybackSpeed(speedBeforeHold) }
+                                    }
+                                    if (event.actionMasked == MotionEvent.ACTION_UP &&
+                                        isDragging &&
+                                        dragSide == PlayerGestureSide.SEEK
+                                    ) {
+                                        runCatching { player.seekTo(pendingSeekTargetMs) }
                                     }
                                     val wasDeadConsumed = inDeadZone && !(latestControlsVisible.value && downY > (h - bottomDeadPx))
                                     val consumed = isDragging || wasHolding || wasDeadConsumed
@@ -961,29 +1010,46 @@ private fun NativePlayerOverlayScreen(
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.width(148.dp)
+                    modifier = Modifier.width(if (activeHudSide == PlayerGestureSide.SEEK) 172.dp else 148.dp)
                 ) {
-                    Icon(
-                        imageVector = if (activeHudSide == PlayerGestureSide.CONTRAST) {
-                            CineFlowIcons.ContrastBrightness
-                        } else {
-                            CineFlowIcons.VolumeUp
-                        },
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp)
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = if (activeHudSide == PlayerGestureSide.CONTRAST) {
-                            "Contraste · $gestureHudPercent%"
-                        } else {
-                            "Volume · $gestureHudPercent%"
-                        },
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (activeHudSide == PlayerGestureSide.SEEK) {
+                        val sign = if (gestureSeekDeltaSec >= 0) "+" else ""
+                        Text(
+                            text = "${sign}${gestureSeekDeltaSec}s",
+                            color = if (gestureSeekDeltaSec >= 0) Color(0xFFFBBF24) else Color(0xFFF43F5E),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${formatSeekMs(gestureSeekTargetMs)} / ${formatSeekMs(gestureSeekDurationMs)}",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (activeHudSide == PlayerGestureSide.CONTRAST) {
+                                CineFlowIcons.ContrastBrightness
+                            } else {
+                                CineFlowIcons.VolumeUp
+                            },
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (activeHudSide == PlayerGestureSide.CONTRAST) {
+                                "Contraste · $gestureHudPercent%"
+                            } else {
+                                "Volume · $gestureHudPercent%"
+                            },
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     LinearProgressIndicator(
                         progress = { (gestureHudPercent / 100f).coerceIn(0f, 1f) },
@@ -991,7 +1057,11 @@ private fun NativePlayerOverlayScreen(
                             .fillMaxWidth()
                             .height(5.dp)
                             .clip(RoundedCornerShape(3.dp)),
-                        color = if (activeHudSide == PlayerGestureSide.CONTRAST) Color(0xFFFBBF24) else Color(0xFFE11D48),
+                        color = when (activeHudSide) {
+                            PlayerGestureSide.CONTRAST -> Color(0xFFFBBF24)
+                            PlayerGestureSide.SEEK -> Color(0xFFFBBF24)
+                            PlayerGestureSide.VOLUME -> Color(0xFFE11D48)
+                        },
                         trackColor = Color(0x33FFFFFF)
                     )
                 }
