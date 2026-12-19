@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -27,8 +29,11 @@ import androidx.compose.ui.window.Dialog
 import com.cineflow.app.BuildConfig
 import com.cineflow.app.data.repository.AboutContactConfig
 import com.cineflow.app.data.repository.AboutContactRepository
+import com.cineflow.app.data.repository.PublishedRatingConfig
 import com.cineflow.app.ui.icons.CineFlowIcons
 import com.cineflow.app.ui.theme.LocalAnimstreamTheme
+import java.util.Locale
+import kotlin.math.roundToInt
 
 private fun copyEmailToClipboard(context: Context, value: String) {
     runCatching {
@@ -71,6 +76,7 @@ private fun openSafeMailto(context: Context, email: String, appTitle: String) {
 @Composable
 fun AboutContactDialog(
     config: AboutContactConfig,
+    publishedRating: PublishedRatingConfig = PublishedRatingConfig(),
     showDonateButton: Boolean = false,
     onOpenDonate: () -> Unit = {},
     onOpenThemeCustomizer: () -> Unit = {},
@@ -140,6 +146,71 @@ fun AboutContactDialog(
                     fontSize = 13.sp,
                     lineHeight = 19.sp
                 )
+
+                if (publishedRating.enabled && publishedRating.totalRatings > 0) {
+                    Surface(
+                        color = theme.surfaceMuted,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, theme.gold.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.Bottom,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = String.format(Locale.FRANCE, "%.1f", publishedRating.averageRating),
+                                        color = theme.textOnSurface,
+                                        fontSize = 22.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    Text(
+                                        text = "/ 5",
+                                        color = subtleText,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(bottom = 3.dp)
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        repeat(5) { idx ->
+                                            Icon(
+                                                imageVector = Icons.Filled.Star,
+                                                contentDescription = null,
+                                                tint = if (idx < publishedRating.averageRating.roundToInt()) theme.gold else theme.textOnSurface.copy(alpha = 0.2f),
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Note publiée · ${publishedRating.totalRatings} avis",
+                                        color = mutedText,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+                            if (publishedRating.message.isNotBlank()) {
+                                Text(
+                                    text = publishedRating.message,
+                                    color = theme.textOnSurface.copy(alpha = 0.85f),
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                        }
+                    }
+                }
 
                 Surface(
                     onClick = onOpenThemeCustomizer,

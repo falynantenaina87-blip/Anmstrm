@@ -33,6 +33,8 @@ import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.model.toGroupedWork
 import com.cineflow.app.data.repository.AboutContactConfig
 import com.cineflow.app.data.repository.AboutContactRepository
+import com.cineflow.app.data.repository.AdminAnalyticsSnapshot
+import com.cineflow.app.data.repository.AnalyticsRepository
 import com.cineflow.app.data.repository.AnimeComment
 import com.cineflow.app.data.repository.AnimePosterEntry
 import com.cineflow.app.data.repository.AnimeReport
@@ -108,7 +110,7 @@ fun AdminScreen(
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
-    var activeSection by remember { mutableIntStateOf(0) } // 0 = Signalements, 1 = Commentaires, 2 = Affiches, 3 = Social
+    var activeSection by remember { mutableIntStateOf(7) } // 7 = Statistiques, 0 = Signalements, 1 = Commentaires, 2 = Affiches, 3 = Social
     var reportFilter by remember { mutableStateOf("open") } // open, resolved, all
     var commentFilter by remember { mutableStateOf("unanswered") } // unanswered, all
 
@@ -119,6 +121,8 @@ fun AdminScreen(
     var monetizationConfig by remember { mutableStateOf(MonetizationConfig()) }
     var appUpdateConfig by remember { mutableStateOf(AppUpdateConfig()) }
     var aboutContactConfig by remember { mutableStateOf(AboutContactConfig()) }
+    var analyticsSnapshot by remember { mutableStateOf<AdminAnalyticsSnapshot?>(null) }
+    var isLoadingStats by remember { mutableStateOf(false) }
     var isLoadingData by remember { mutableStateOf(false) }
     var dataError by remember { mutableStateOf<String?>(null) }
 
@@ -229,6 +233,10 @@ fun AdminScreen(
                 .onSuccess { appUpdateConfig = it }
             runCatching { AboutContactRepository.fetchConfig(context) }
                 .onSuccess { aboutContactConfig = it }
+            isLoadingStats = true
+            runCatching { AnalyticsRepository.fetchAdminSnapshot(context) }
+                .onSuccess { analyticsSnapshot = it }
+            isLoadingStats = false
             isLoadingData = false
         }
     }
@@ -616,6 +624,24 @@ fun AdminScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                item {
+                    Surface(
+                        onClick = { activeSection = 7 },
+                        color = if (activeSection == 7) theme.accent else theme.surface,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .border(1.dp, if (activeSection == 7) theme.accent else borderCol, RoundedCornerShape(10.dp))
+                    ) {
+                        Text(
+                            text = "Statistiques",
+                            color = if (activeSection == 7) theme.textOnAccent else mutedOnSurface,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
+                        )
+                    }
+                }
                 item {
                     Surface(
                         onClick = { activeSection = 0 },
@@ -1179,6 +1205,29 @@ fun AdminScreen(
                     initialConfig = aboutContactConfig,
                     onConfigSaved = { aboutContactConfig = it },
                     onError = { err -> dataError = mapAdminError(err) }
+                )
+            } else if (activeSection == 7) {
+                AdminStatsSection(
+                    snapshot = analyticsSnapshot,
+                    isLoading = isLoadingStats,
+                    openReportsCount = reports.count { it.status == "open" },
+                    resolvedReportsCount = reports.count { it.status == "resolved" },
+                    totalCommentsCount = comments.size,
+                    unrepliedCommentsCount = comments.count { it.adminReply.isBlank() },
+                    onRefresh = {
+                        scope.launch {
+                            isLoadingStats = true
+                            runCatching { AnalyticsRepository.fetchAdminSnapshot(context) }
+                                .onSuccess { analyticsSnapshot = it }
+                                .onFailure { err -> dataError = mapAdminError(err) }
+                            isLoadingStats = false
+                        }
+                    },
+                    onPublishedUpdated = { updated ->
+                        analyticsSnapshot = (analyticsSnapshot ?: AdminAnalyticsSnapshot()).copy(
+                            publishedRating = updated
+                        )
+                    }
                 )
             } else {
                 LazyColumn(

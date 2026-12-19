@@ -117,6 +117,9 @@ import androidx.compose.foundation.BorderStroke
 import com.cineflow.app.BuildConfig
 import com.cineflow.app.data.repository.AboutContactConfig
 import com.cineflow.app.data.repository.AboutContactRepository
+import com.cineflow.app.data.repository.AnalyticsRepository
+import com.cineflow.app.data.repository.PublishedRatingConfig
+import com.cineflow.app.ui.components.AppRatingDialog
 import com.cineflow.app.data.repository.AppUpdateConfig
 import com.cineflow.app.data.repository.AppUpdateRepository
 import com.cineflow.app.ui.components.AboutContactDialog
@@ -389,6 +392,8 @@ private fun AnimstreamApp() {
     var showAppUpdateDialog by remember { mutableStateOf(false) }
     var aboutContactConfig by remember { mutableStateOf(AboutContactConfig()) }
     var showAboutDialog by remember { mutableStateOf(false) }
+    var publishedRatingConfig by remember { mutableStateOf(PublishedRatingConfig()) }
+    var showRatingDialog by remember { mutableStateOf(false) }
     var activeTheme by remember { mutableStateOf(AppThemeManager.loadPalette(context)) }
     var showThemeCustomizer by remember { mutableStateOf(false) }
 
@@ -551,6 +556,9 @@ private fun AnimstreamApp() {
     }
 
     launchEpisodePlayback = { work, episode, lecteur ->
+        scope.launch {
+            AnalyticsRepository.trackEpisodeWatched(context, work.id, work.titreSerie, episode.key, work.posterUrl)
+        }
         extractionJob?.cancel()
         isExtracting = false
         pendingWebContext = null
@@ -1367,6 +1375,16 @@ private fun AnimstreamApp() {
             aboutContactConfig = AboutContactRepository.fetchConfig(context)
         }
         launch {
+            publishedRatingConfig = AnalyticsRepository.fetchPublishedRating(context)
+        }
+        launch {
+            AnalyticsRepository.recordDailyHeartbeat(context)
+            if (AnalyticsRepository.shouldShowRatingPrompt(context)) {
+                kotlinx.coroutines.delay(2800L)
+                showRatingDialog = true
+            }
+        }
+        launch {
             val cfg = AppUpdateRepository.fetchUpdateConfig(context)
             appUpdateConfig = cfg
             if (cfg.isObsolete(BuildConfig.VERSION_CODE) || cfg.isUpdateAvailable(BuildConfig.VERSION_CODE)) {
@@ -1610,6 +1628,15 @@ private fun AnimstreamApp() {
                         },
                         onDownloadEpisode = { lecteur, lang, quality ->
                             downloadQueueManager.enqueueEpisode(activeWork, activeEpisode, lecteur, quality, lang)
+                            scope.launch {
+                                AnalyticsRepository.trackEpisodeDownloaded(
+                                    context,
+                                    activeWork.id,
+                                    activeWork.titreSerie,
+                                    activeEpisode.key,
+                                    activeWork.posterUrl
+                                )
+                            }
                             downloadBurstState.trigger(isSuperSpeed = DownloadPreferences.isSuperSpeed(context))
                             val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
                                 "Ajouté à la file — en attente du Wi-Fi (${lang.label} · ${quality.label})"
@@ -1665,6 +1692,15 @@ private fun AnimstreamApp() {
                             }
                         },
                         onQuickPlayInline = { episode ->
+                            scope.launch {
+                                AnalyticsRepository.trackEpisodeWatched(
+                                    context,
+                                    activeWork.id,
+                                    activeWork.titreSerie,
+                                    episode.key,
+                                    activeWork.posterUrl
+                                )
+                            }
                             startInlinePlayback(activeWork, episode)
                         },
                         onCloseInlinePlayer = {
@@ -2106,6 +2142,7 @@ private fun AnimstreamApp() {
             if (showAboutDialog) {
                 AboutContactDialog(
                     config = aboutContactConfig,
+                    publishedRating = publishedRatingConfig,
                     showDonateButton = monetizationConfig.hasDonateInfo,
                     onOpenDonate = {
                         showAboutDialog = false
@@ -2116,6 +2153,18 @@ private fun AnimstreamApp() {
                         showThemeCustomizer = true
                     },
                     onDismiss = { showAboutDialog = false }
+                )
+            }
+
+            if (showRatingDialog && !showIntro && !showAppUpdateDialog && !showAdminScreen) {
+                AppRatingDialog(
+                    onSubmit = { stars, comment ->
+                        AnalyticsRepository.submitAppRating(context, stars, comment)
+                    },
+                    onLater = {
+                        AnalyticsRepository.snoozeRatingPrompt(context)
+                        showRatingDialog = false
+                    }
                 )
             }
 

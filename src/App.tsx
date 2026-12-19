@@ -99,6 +99,16 @@ import {
   subscribeToVisitorNotifications,
   VisitorNotification
 } from './services/communityService';
+import {
+  ensureLocalFirstSeenAt,
+  recordVisitorHeartbeat,
+  snoozeLocalRatingPrompt,
+  submitAppRating,
+  trackEpisodeDownloaded,
+  trackEpisodeWatched
+} from './services/analyticsService';
+import { shouldShowRatingPrompt } from './utils/analyticsLogic';
+import { AppRatingModal } from './components/AppRatingModal';
 import { CheckCircle2 } from 'lucide-react';
 
 const ADMIN_REQUIRED_CLICKS = 21;
@@ -132,6 +142,7 @@ export default function App() {
     DEFAULT_MONETIZATION_CONFIG
   );
   const [showSupportModal, setShowSupportModal] = useState(false);
+  const [showRatingModal, setShowRatingModal] = useState(false);
 
   useEffect(() => {
     applyThemeToDocument(themeConfig.colors);
@@ -493,6 +504,17 @@ export default function App() {
     void fetchMonetizationConfig()
       .then(cfg => setMonetizationConfig(cfg))
       .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    void recordVisitorHeartbeat('web');
+    const state = ensureLocalFirstSeenAt();
+    if (shouldShowRatingPrompt(state.firstSeenAt, state.snoozedUntil, state.submitted)) {
+      const timer = window.setTimeout(() => {
+        setShowRatingModal(true);
+      }, 2800);
+      return () => window.clearTimeout(timer);
+    }
   }, []);
 
   const handleSelectWork = useCallback(
@@ -948,6 +970,7 @@ export default function App() {
               )
             );
             completedTransfer = true;
+            void trackEpisodeDownloaded(item.workId, item.title, item.id, item.posterUrl);
             break;
           }
 
@@ -1010,6 +1033,7 @@ export default function App() {
             )
           );
           completedTransfer = true;
+          void trackEpisodeDownloaded(item.workId, item.title, item.id, item.posterUrl);
         } catch (transferErr) {
           if (controller.signal.aborted) {
             throw transferErr;
@@ -1716,6 +1740,12 @@ export default function App() {
           onSelectEpisode={(episode, seasonEpisodes) => {
             setActiveEpisodeContext({ episode, seasonEpisodes, startPlaying: false });
             void ensureEpisodeLecteurs(selectedWork.id, episode);
+            void trackEpisodeWatched(
+              selectedWork.id,
+              selectedWork.titre_serie,
+              episode.key,
+              selectedWork.poster_url
+            );
           }}
           onExpandEpisodeFullscreen={(episode, seasonEpisodes, initialLecteurId) => {
             setActiveEpisodeContext({
@@ -1725,6 +1755,12 @@ export default function App() {
               initialLecteurId
             });
             void ensureEpisodeLecteurs(selectedWork.id, episode);
+            void trackEpisodeWatched(
+              selectedWork.id,
+              selectedWork.titre_serie,
+              episode.key,
+              selectedWork.poster_url
+            );
           }}
           onLoadSeasonLecteurs={ensureSeasonLecteurs}
           onHydrateEpisodeLecteurs={ensureEpisodeLecteurs}
@@ -1788,8 +1824,20 @@ export default function App() {
         onSuccess={() => {
           setShowAdminModal(false);
           setShowAboutModal(false);
+          setShowRatingModal(false);
           setIsAdminOpen(true);
           window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
+
+      <AppRatingModal
+        isOpen={showRatingModal && !showIntro && !isAdminOpen && !showAdminModal}
+        onSubmit={async (stars, comment) => {
+          await submitAppRating(stars, comment);
+        }}
+        onLater={() => {
+          snoozeLocalRatingPrompt();
+          setShowRatingModal(false);
         }}
       />
 

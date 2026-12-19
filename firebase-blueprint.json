@@ -867,6 +867,234 @@
         "updatedByVisitorId",
         "updatedAt"
       ]
+    },
+    "AnalyticsUser": {
+      "title": "AnalyticsUser",
+      "description": "Per-visitor usage summary used by the administrator statistics dashboard (active vs inactive users, platforms, watch/download counts).",
+      "type": "object",
+      "properties": {
+        "visitorId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorLabel": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["web", "android"]
+        },
+        "appVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "firstSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastDayKey": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "activeDaysCount": {
+          "type": "integer"
+        },
+        "watchedCount": {
+          "type": "integer"
+        },
+        "downloadedCount": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "visitorId",
+        "visitorLabel",
+        "platform",
+        "appVersion",
+        "firstSeenAt",
+        "lastActiveAt",
+        "lastDayKey",
+        "activeDaysCount",
+        "watchedCount",
+        "downloadedCount"
+      ]
+    },
+    "AnalyticsDaily": {
+      "title": "AnalyticsDaily",
+      "description": "Daily aggregated counters (activeUsers, newUsers, watchedEpisodes, downloadedEpisodes) for admin trend charts.",
+      "type": "object",
+      "properties": {
+        "dayKey": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "activeUsers": {
+          "type": "integer"
+        },
+        "newUsers": {
+          "type": "integer"
+        },
+        "watchedEpisodes": {
+          "type": "integer"
+        },
+        "downloadedEpisodes": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "dayKey",
+        "activeUsers",
+        "newUsers",
+        "watchedEpisodes",
+        "downloadedEpisodes",
+        "updatedAt"
+      ]
+    },
+    "AnalyticsWork": {
+      "title": "AnalyticsWork",
+      "description": "Per-anime aggregated watch and download counts for admin top rankings.",
+      "type": "object",
+      "properties": {
+        "workId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "posterUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^($|https://.*)"
+        },
+        "watchCount": {
+          "type": "integer"
+        },
+        "downloadCount": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "workId",
+        "workTitle",
+        "posterUrl",
+        "watchCount",
+        "downloadCount",
+        "updatedAt"
+      ]
+    },
+    "AppRating": {
+      "title": "AppRating",
+      "description": "User appreciation rating submitted after 3 days of usage. Strictly readable by administrators only.",
+      "type": "object",
+      "properties": {
+        "visitorId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorLabel": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40
+        },
+        "stars": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "comment": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["web", "android"]
+        },
+        "appVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "visitorId",
+        "visitorLabel",
+        "stars",
+        "comment",
+        "platform",
+        "appVersion",
+        "createdAt"
+      ]
+    },
+    "PublishedRatingConfig": {
+      "title": "PublishedRatingConfig",
+      "description": "Snapshot of the app rating result explicitly published by an administrator at /app_config/published_rating.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "averageRating": {
+          "type": "number"
+        },
+        "totalRatings": {
+          "type": "integer"
+        },
+        "starCounts": {
+          "type": "array"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "publishedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "enabled",
+        "averageRating",
+        "totalRatings",
+        "starCounts",
+        "message",
+        "publishedAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -921,6 +1149,22 @@
     "/anime_episodes_cache/{workId}": {
       "schema": { "$ref": "#/entities/AnimeEpisodesCache" },
       "description": "Shared anime episode list metadata cache (no stream URLs) for fast loading with background updates."
+    },
+    "/analytics_users/{visitorId}": {
+      "schema": { "$ref": "#/entities/AnalyticsUser" },
+      "description": "Admin-readable visitor presence and engagement summary."
+    },
+    "/analytics_daily/{dayKey}": {
+      "schema": { "$ref": "#/entities/AnalyticsDaily" },
+      "description": "Admin-readable daily aggregated metrics for statistics charts."
+    },
+    "/analytics_works/{workId}": {
+      "schema": { "$ref": "#/entities/AnalyticsWork" },
+      "description": "Admin-readable per-anime watch and download totals."
+    },
+    "/app_ratings/{visitorId}": {
+      "schema": { "$ref": "#/entities/AppRating" },
+      "description": "Admin-only user appreciation ratings submitted after 3 days of usage."
     }
   }
 }

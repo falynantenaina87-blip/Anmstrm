@@ -7,6 +7,7 @@ import {
   Mail,
   Palette,
   ShieldCheck,
+  Star,
   X
 } from 'lucide-react';
 import {
@@ -17,6 +18,12 @@ import {
   fetchMonetizationConfig,
   MonetizationConfig
 } from '../services/communityService';
+import { fetchPublishedRating } from '../services/analyticsService';
+import {
+  DEFAULT_PUBLISHED_RATING,
+  formatAverageScore,
+  PublishedRatingConfig
+} from '../utils/analyticsLogic';
 import { hasDonateInfo } from '../utils/appConfigHelpers';
 
 interface AboutModalProps {
@@ -38,17 +45,21 @@ export const AboutModal: React.FC<AboutModalProps> = ({
 }) => {
   const [about, setAbout] = useState<AboutContactConfig>(DEFAULT_ABOUT_CONTACT);
   const [monetization, setMonetization] = useState<MonetizationConfig>(DEFAULT_MONETIZATION);
+  const [publishedRating, setPublishedRating] = useState<PublishedRatingConfig>(
+    DEFAULT_PUBLISHED_RATING
+  );
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
     setLoading(true);
-    Promise.all([fetchAboutContactConfig(), fetchMonetizationConfig()])
-      .then(([aboutCfg, moneyCfg]) => {
+    Promise.all([fetchAboutContactConfig(), fetchMonetizationConfig(), fetchPublishedRating()])
+      .then(([aboutCfg, moneyCfg, ratingCfg]) => {
         if (!active) return;
         setAbout(aboutCfg);
         setMonetization(moneyCfg);
+        setPublishedRating(ratingCfg);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -117,6 +128,41 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                   <p className="text-xs text-[var(--as-gold)] font-medium">{about.developerNote}</p>
                 )}
               </div>
+
+              {publishedRating.enabled && publishedRating.totalRatings > 0 && (
+                <div className="bg-[var(--as-surface)] border border-[var(--as-gold)]/25 rounded-2xl p-4 space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="font-display text-2xl font-extrabold text-white tabular-nums">
+                        {formatAverageScore(publishedRating.averageRating)}
+                      </span>
+                      <span className="text-xs text-white/55 font-semibold">/ 5</span>
+                    </div>
+                    <div className="text-right">
+                      <div className="flex items-center justify-end gap-0.5">
+                        {[1, 2, 3, 4, 5].map(n => (
+                          <Star
+                            key={n}
+                            className={`w-3.5 h-3.5 ${
+                              n <= Math.round(publishedRating.averageRating)
+                                ? 'text-[var(--as-gold)] fill-[var(--as-gold)]'
+                                : 'text-white/20'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <p className="text-[11px] text-white/60 tabular-nums mt-0.5">
+                        Note publiée · {publishedRating.totalRatings} avis
+                      </p>
+                    </div>
+                  </div>
+                  {publishedRating.message && (
+                    <p className="text-xs text-white/80 leading-relaxed">
+                      {publishedRating.message}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Appearance / Color Customization Card */}
               <div className="bg-[var(--as-surface)] border border-white/10 rounded-2xl p-4 flex items-center justify-between gap-3">

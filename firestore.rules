@@ -774,6 +774,166 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidDayKey(dayKey) {
+      return dayKey is string && dayKey.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidOptionalHttpsUrl(url) {
+      return url is string && url.size() <= 500 && (url == '' || url.matches('^https://.*'));
+    }
+
+    function isValidAnalyticsUser(data, visitorId) {
+      return data.keys().hasAll([
+          'visitorId',
+          'visitorLabel',
+          'platform',
+          'appVersion',
+          'firstSeenAt',
+          'lastActiveAt',
+          'lastDayKey',
+          'activeDaysCount',
+          'watchedCount',
+          'downloadedCount'
+        ]) &&
+        data.keys().hasOnly([
+          'visitorId',
+          'visitorLabel',
+          'platform',
+          'appVersion',
+          'firstSeenAt',
+          'lastActiveAt',
+          'lastDayKey',
+          'activeDaysCount',
+          'watchedCount',
+          'downloadedCount'
+        ]) &&
+        isValidVisitorId(visitorId) &&
+        data.visitorId == visitorId &&
+        data.visitorLabel is string && data.visitorLabel.size() >= 3 && data.visitorLabel.size() <= 40 &&
+        data.platform in ['web', 'android'] &&
+        data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 30 &&
+        data.firstSeenAt is timestamp &&
+        data.lastActiveAt == request.time &&
+        isValidDayKey(data.lastDayKey) &&
+        data.activeDaysCount is int && data.activeDaysCount >= 1 && data.activeDaysCount <= 10000 &&
+        data.watchedCount is int && data.watchedCount >= 0 && data.watchedCount <= 1000000 &&
+        data.downloadedCount is int && data.downloadedCount >= 0 && data.downloadedCount <= 1000000;
+    }
+
+    function isValidAnalyticsDaily(data, dayKey) {
+      return data.keys().hasAll([
+          'dayKey',
+          'activeUsers',
+          'newUsers',
+          'watchedEpisodes',
+          'downloadedEpisodes',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'dayKey',
+          'activeUsers',
+          'newUsers',
+          'watchedEpisodes',
+          'downloadedEpisodes',
+          'updatedAt'
+        ]) &&
+        isValidDayKey(dayKey) &&
+        data.dayKey == dayKey &&
+        data.activeUsers is int && data.activeUsers >= 0 && data.activeUsers <= 10000000 &&
+        data.newUsers is int && data.newUsers >= 0 && data.newUsers <= 10000000 &&
+        data.watchedEpisodes is int && data.watchedEpisodes >= 0 && data.watchedEpisodes <= 10000000 &&
+        data.downloadedEpisodes is int && data.downloadedEpisodes >= 0 && data.downloadedEpisodes <= 10000000 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidAnalyticsWork(data, workId) {
+      return data.keys().hasAll([
+          'workId',
+          'workTitle',
+          'posterUrl',
+          'watchCount',
+          'downloadCount',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'workId',
+          'workTitle',
+          'posterUrl',
+          'watchCount',
+          'downloadCount',
+          'updatedAt'
+        ]) &&
+        isValidId(workId) &&
+        data.workId == workId &&
+        data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
+        isValidOptionalHttpsUrl(data.posterUrl) &&
+        data.watchCount is int && data.watchCount >= 0 && data.watchCount <= 10000000 &&
+        data.downloadCount is int && data.downloadCount >= 0 && data.downloadCount <= 10000000 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidAppRating(data, visitorId) {
+      return data.keys().hasAll([
+          'visitorId',
+          'visitorLabel',
+          'stars',
+          'comment',
+          'platform',
+          'appVersion',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'visitorId',
+          'visitorLabel',
+          'stars',
+          'comment',
+          'platform',
+          'appVersion',
+          'createdAt'
+        ]) &&
+        isValidVisitorId(visitorId) &&
+        data.visitorId == visitorId &&
+        data.visitorLabel is string && data.visitorLabel.size() >= 3 && data.visitorLabel.size() <= 40 &&
+        data.stars is int && data.stars >= 1 && data.stars <= 5 &&
+        data.comment is string && data.comment.size() <= 500 &&
+        data.platform in ['web', 'android'] &&
+        data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 30 &&
+        data.createdAt == request.time;
+    }
+
+    function isValidPublishedRatingConfig(data) {
+      return data.keys().hasAll([
+          'enabled',
+          'averageRating',
+          'totalRatings',
+          'starCounts',
+          'message',
+          'publishedAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'enabled',
+          'averageRating',
+          'totalRatings',
+          'starCounts',
+          'message',
+          'publishedAt',
+          'updatedAt'
+        ]) &&
+        data.enabled is bool &&
+        data.averageRating is number && data.averageRating >= 0 && data.averageRating <= 5 &&
+        data.totalRatings is int && data.totalRatings >= 0 && data.totalRatings <= 10000000 &&
+        data.starCounts is list && data.starCounts.size() == 5 &&
+        data.starCounts[0] is int && data.starCounts[0] >= 0 &&
+        data.starCounts[1] is int && data.starCounts[1] >= 0 &&
+        data.starCounts[2] is int && data.starCounts[2] >= 0 &&
+        data.starCounts[3] is int && data.starCounts[3] >= 0 &&
+        data.starCounts[4] is int && data.starCounts[4] >= 0 &&
+        data.message is string && data.message.size() <= 300 &&
+        data.publishedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
     match /admins/{adminUid} {
       allow get: if isSignedIn() && request.auth.uid == adminUid;
       allow list, create, update, delete: if false;
@@ -1039,13 +1199,15 @@ service cloud.firestore {
         isAdmin() && (
           (configId == 'monetization' && isValidMonetizationConfig(incoming())) ||
           (configId == 'app_update' && isValidAppUpdateConfig(incoming())) ||
-          (configId == 'about_contact' && isValidAboutContactConfig(incoming()))
+          (configId == 'about_contact' && isValidAboutContactConfig(incoming())) ||
+          (configId == 'published_rating' && isValidPublishedRatingConfig(incoming()))
         );
       allow update: if isValidId(configId) &&
         isAdmin() && (
           (configId == 'monetization' && isValidMonetizationConfig(incoming())) ||
           (configId == 'app_update' && isValidAppUpdateConfig(incoming())) ||
-          (configId == 'about_contact' && isValidAboutContactConfig(incoming()))
+          (configId == 'about_contact' && isValidAboutContactConfig(incoming())) ||
+          (configId == 'published_rating' && isValidPublishedRatingConfig(incoming()))
         );
       allow delete: if isValidId(configId) && isAdmin();
     }
@@ -1077,6 +1239,73 @@ service cloud.firestore {
         incoming().workId == workId &&
         incoming().workId == existing().workId;
       allow delete: if isValidId(workId) && isAdmin();
+    }
+
+    match /analytics_users/{visitorId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidVisitorId(visitorId) &&
+        isValidAnalyticsUser(incoming(), visitorId) &&
+        incoming().firstSeenAt == request.time &&
+        incoming().activeDaysCount == 1 &&
+        incoming().watchedCount <= 1 &&
+        incoming().downloadedCount <= 1;
+      allow update: if isValidVisitorId(visitorId) &&
+        isValidAnalyticsUser(incoming(), visitorId) &&
+        incoming().visitorId == existing().visitorId &&
+        incoming().firstSeenAt == existing().firstSeenAt &&
+        incoming().activeDaysCount >= existing().activeDaysCount &&
+        incoming().activeDaysCount <= existing().activeDaysCount + 1 &&
+        incoming().watchedCount >= existing().watchedCount &&
+        incoming().watchedCount <= existing().watchedCount + 1 &&
+        incoming().downloadedCount >= existing().downloadedCount &&
+        incoming().downloadedCount <= existing().downloadedCount + 1;
+      allow delete: if isValidVisitorId(visitorId) && isAdmin();
+    }
+
+    match /analytics_daily/{dayKey} {
+      allow get, list: if isAdmin();
+      allow create: if isValidDayKey(dayKey) &&
+        isValidAnalyticsDaily(incoming(), dayKey) &&
+        incoming().activeUsers <= 1 &&
+        incoming().newUsers <= 1 &&
+        incoming().watchedEpisodes <= 1 &&
+        incoming().downloadedEpisodes <= 1;
+      allow update: if isValidDayKey(dayKey) &&
+        isValidAnalyticsDaily(incoming(), dayKey) &&
+        incoming().dayKey == existing().dayKey &&
+        incoming().activeUsers >= existing().activeUsers &&
+        incoming().activeUsers <= existing().activeUsers + 1 &&
+        incoming().newUsers >= existing().newUsers &&
+        incoming().newUsers <= existing().newUsers + 1 &&
+        incoming().watchedEpisodes >= existing().watchedEpisodes &&
+        incoming().watchedEpisodes <= existing().watchedEpisodes + 1 &&
+        incoming().downloadedEpisodes >= existing().downloadedEpisodes &&
+        incoming().downloadedEpisodes <= existing().downloadedEpisodes + 1;
+      allow delete: if isValidDayKey(dayKey) && isAdmin();
+    }
+
+    match /analytics_works/{workId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(workId) &&
+        isValidAnalyticsWork(incoming(), workId) &&
+        incoming().watchCount <= 1 &&
+        incoming().downloadCount <= 1;
+      allow update: if isValidId(workId) &&
+        isValidAnalyticsWork(incoming(), workId) &&
+        incoming().workId == existing().workId &&
+        incoming().watchCount >= existing().watchCount &&
+        incoming().watchCount <= existing().watchCount + 1 &&
+        incoming().downloadCount >= existing().downloadCount &&
+        incoming().downloadCount <= existing().downloadCount + 1;
+      allow delete: if isValidId(workId) && isAdmin();
+    }
+
+    match /app_ratings/{visitorId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidVisitorId(visitorId) &&
+        isValidAppRating(incoming(), visitorId);
+      allow update: if false;
+      allow delete: if isValidVisitorId(visitorId) && isAdmin();
     }
   }
 }

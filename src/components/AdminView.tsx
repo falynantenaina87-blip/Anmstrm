@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import {
   ArrowLeft,
+  BarChart3,
   CheckCircle2,
   CloudDownload,
   Flag,
@@ -17,6 +18,8 @@ import {
   Trash2
 } from 'lucide-react';
 import { auth, googleProvider } from '../firebase';
+import { AdminStatsSection } from './AdminStatsSection';
+import { AdminAnalyticsBundle, fetchAdminAnalyticsBundle } from '../services/analyticsService';
 import {
   AnimeComment,
   AnimeReport,
@@ -42,7 +45,7 @@ interface AdminViewProps {
   onNotify?: (msg: string) => void;
 }
 
-type AdminTab = 'reports' | 'comments' | 'donations' | 'updates';
+type AdminTab = 'stats' | 'reports' | 'comments' | 'donations' | 'updates';
 
 const REASON_LABELS: Record<ReportReason, string> = {
   indisponible: 'Indisponible',
@@ -70,12 +73,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
   const [authError, setAuthError] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<AdminTab>('reports');
+  const [activeTab, setActiveTab] = useState<AdminTab>('stats');
   const [reportFilter, setReportFilter] = useState<'open' | 'resolved' | 'all'>('open');
   const [commentFilter, setCommentFilter] = useState<'unreplied' | 'all'>('unreplied');
 
   const [reports, setReports] = useState<AnimeReport[]>([]);
   const [comments, setComments] = useState<AnimeComment[]>([]);
+  const [analyticsBundle, setAnalyticsBundle] = useState<AdminAnalyticsBundle | null>(null);
+  const [isLoadingStats, setIsLoadingStats] = useState(false);
   const [monetizationConfig, setMonetizationConfig] =
     useState<MonetizationConfig>(DEFAULT_MONETIZATION);
   const [updateConfig, setUpdateConfig] = useState<AppUpdateConfig>(DEFAULT_APP_UPDATE);
@@ -95,10 +100,24 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
     return unsub;
   }, []);
 
+  const loadStatsOnly = useCallback(async () => {
+    if (!adminUser) return;
+    setIsLoadingStats(true);
+    try {
+      const bundle = await fetchAdminAnalyticsBundle();
+      setAnalyticsBundle(bundle);
+    } catch {
+      // Laisser les erreurs globales remonter uniquement si les autres appels échouent aussi
+    } finally {
+      setIsLoadingStats(false);
+    }
+  }, [adminUser]);
+
   const loadAdminData = useCallback(async () => {
     if (!adminUser) return;
     setIsLoadingData(true);
     setDataError(null);
+    void loadStatsOnly();
     try {
       const [fetchedReports, fetchedComments, fetchedMoney, fetchedUpdate] = await Promise.all([
         fetchAllReportsForAdmin(),
@@ -121,7 +140,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
     } finally {
       setIsLoadingData(false);
     }
-  }, [adminUser]);
+  }, [adminUser, loadStatsOnly]);
 
   useEffect(() => {
     if (authReady && adminUser) {
@@ -196,6 +215,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
   };
 
   const openReportsCount = reports.filter(r => r.status === 'open').length;
+  const resolvedReportsCount = reports.filter(r => r.status === 'resolved').length;
   const unrepliedCount = comments.filter(c => !c.adminReply).length;
 
   const visibleReports = reports.filter(r =>
@@ -305,6 +325,19 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
+              onClick={() => setActiveTab('stats')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
+                activeTab === 'stats'
+                  ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
+                  : 'bg-[var(--as-surface)] border border-white/10 text-[var(--as-surface-text)]/80 hover:text-[var(--as-surface-text)]'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4 text-[var(--as-gold)]" />
+              <span>Statistiques</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab('reports')}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                 activeTab === 'reports'
@@ -366,7 +399,23 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
             </button>
           </div>
 
-          {activeTab === 'donations' ? (
+          {activeTab === 'stats' ? (
+            <AdminStatsSection
+              bundle={analyticsBundle}
+              isLoading={isLoadingStats}
+              onRefresh={() => void loadStatsOnly()}
+              onPublishedUpdated={nextPublished =>
+                setAnalyticsBundle(prev =>
+                  prev ? { ...prev, publishedRating: nextPublished } : prev
+                )
+              }
+              openReportsCount={openReportsCount}
+              resolvedReportsCount={resolvedReportsCount}
+              totalCommentsCount={comments.length}
+              unrepliedCommentsCount={unrepliedCount}
+              onNotify={onNotify}
+            />
+          ) : activeTab === 'donations' ? (
             <div className="bg-[var(--as-surface)] text-[var(--as-surface-text)] border border-white/15 rounded-3xl p-6 space-y-5">
               <div className="flex items-start justify-between gap-4">
                 <div>
