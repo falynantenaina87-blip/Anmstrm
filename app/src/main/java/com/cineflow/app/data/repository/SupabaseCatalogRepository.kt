@@ -833,6 +833,17 @@ class SupabaseCatalogRepository {
         }
     }
 
+    suspend fun persistHydratedWorkLocally(context: Context, updatedWork: GroupedWork) = withContext(Dispatchers.IO) {
+        if (updatedWork.episodes.isEmpty()) return@withContext
+        hydratedWorkMemoryCache[updatedWork.id] = System.currentTimeMillis() to updatedWork
+        runCatching {
+            val db = AppDatabase.getDatabase(context)
+            updatedWork.episodes.map { it.toCachedEntity(updatedWork.id) }
+                .chunked(200)
+                .forEach { chunk -> db.cachedEpisodeDao().insertEpisodes(chunk) }
+        }
+    }
+
     suspend fun saveSyncedEpisodesToCaches(context: Context, finalWork: GroupedWork) {
         if (finalWork.episodes.isEmpty()) return
         hydratedWorkMemoryCache[finalWork.id] = System.currentTimeMillis() to finalWork
@@ -884,9 +895,13 @@ class SupabaseCatalogRepository {
             )
             val firstSeason = cachedSeasons.firstOrNull() ?: 1
             val hydrated = runCatching {
-                hydrateSeasonLecteurs(fromRoom, firstSeason, maxEpisodes = 12)
+                hydrateSeasonLecteurs(fromRoom, firstSeason, maxEpisodes = 50)
             }.getOrDefault(fromRoom)
-            hydratedWorkMemoryCache[work.id] = System.currentTimeMillis() to hydrated
+            if (hydrated.episodes != fromRoom.episodes) {
+                persistHydratedWorkLocally(context, hydrated)
+            } else {
+                hydratedWorkMemoryCache[work.id] = System.currentTimeMillis() to hydrated
+            }
             return@withContext hydrated to "room"
         }
 
@@ -907,9 +922,13 @@ class SupabaseCatalogRepository {
             persistEpisodesToRoom(context, fromFirebase)
             val firstSeason = firebaseSnap.seasons.firstOrNull() ?: 1
             val hydrated = runCatching {
-                hydrateSeasonLecteurs(fromFirebase, firstSeason, maxEpisodes = 12)
+                hydrateSeasonLecteurs(fromFirebase, firstSeason, maxEpisodes = 50)
             }.getOrDefault(fromFirebase)
-            hydratedWorkMemoryCache[work.id] = System.currentTimeMillis() to hydrated
+            if (hydrated.episodes != fromFirebase.episodes) {
+                persistHydratedWorkLocally(context, hydrated)
+            } else {
+                hydratedWorkMemoryCache[work.id] = System.currentTimeMillis() to hydrated
+            }
             return@withContext hydrated to "firebase"
         }
 
@@ -1018,7 +1037,7 @@ class SupabaseCatalogRepository {
 
         val firstSeason = baseWork.seasons.firstOrNull() ?: 1
         val hydratedWithLecteurs = if (hydrateLecteurs && baseWork.episodes.isNotEmpty()) {
-            hydrateSeasonLecteurs(baseWork, firstSeason, maxEpisodes = 12)
+            hydrateSeasonLecteurs(baseWork, firstSeason, maxEpisodes = 50)
         } else {
             baseWork
         }
@@ -1110,18 +1129,22 @@ class SupabaseCatalogRepository {
 
             suspend fun queryOnce(): List<LecteurRowDto> {
                 val results = mutableListOf<LecteurRowDto>()
-                // Traiter par paquets de 60 IDs avec colonnes minimales pour économiser la bande passante
+                // Traiter par paquets de 60 IDs avec colonnes minimales + pagination pour ne jamais tronquer
                 cleanIds.chunked(60).forEach { chunk ->
                     val inExpr = chunk.joinToString(",") { id ->
                         if (id.all(Char::isDigit)) id else "\"${id.replace("\"", "")}\""
                     }
                     val encodedIn = URLEncoder.encode("($inExpr)", "UTF-8")
-                    val url = "${SupabaseManager.supabaseUrl}/rest/v1/lecteurs?select=$LECTEUR_SELECT_FIELDS&film_id=in.$encodedIn&limit=1000"
-                    val res = supabaseGet(url, preferCount = false)
-                    if (res.statusCode in 200..299 && res.body.isNotBlank()) {
-                        runCatching { jsonParser.decodeFromString<List<LecteurRowDto>>(res.body) }
-                            .getOrNull()
-                            ?.let { results.addAll(it) }
+                    var offset = 0
+                    while (true) {
+                        val url = "${SupabaseManager.supabaseUrl}/rest/v1/lecteurs?select=$LECTEUR_SELECT_FIELDS&film_id=in.$encodedIn&order=id.asc&offset=$offset&limit=1000"
+                        val res = supabaseGet(url, preferCount = false)
+                        if (res.statusCode !in 200..299 || res.body.isBlank()) break
+                        val batch = runCatching { jsonParser.decodeFromString<List<LecteurRowDto>>(res.body) }
+                            .getOrNull() ?: break
+                        results.addAll(batch)
+                        if (batch.size < 1000) break
+                        offset += 1000
                     }
                 }
                 return results

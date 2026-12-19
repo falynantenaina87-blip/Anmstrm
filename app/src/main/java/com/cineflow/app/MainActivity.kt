@@ -1300,7 +1300,7 @@ private fun AnimstreamApp() {
                     )
                     val firstSeason = mergedPreservingLecteurs.seasons.firstOrNull() ?: 1
                     val hydratedUpdated = runCatching {
-                        repository.hydrateSeasonLecteurs(mergedPreservingLecteurs, firstSeason, maxEpisodes = 12)
+                        repository.hydrateSeasonLecteurs(mergedPreservingLecteurs, firstSeason, maxEpisodes = 50)
                     }.getOrDefault(mergedPreservingLecteurs)
 
                     repository.saveSyncedEpisodesToCaches(context, hydratedUpdated)
@@ -1688,17 +1688,46 @@ private fun AnimstreamApp() {
                                     isLoadingSeasonQualities = true
                                 }
                                 try {
-                                    val updated = repository.hydrateSeasonLecteurs(targetWork, season, maxEpisodes = 12)
+                                    val updated = repository.hydrateSeasonLecteurs(targetWork, season, maxEpisodes = 50)
                                     val current = selectedWork
                                     if (current != null && current.id == targetWork.id) {
                                         val updatedByKey = updated.episodes.associateBy { it.key }
                                         val mergedEpisodes = current.episodes.map { ep ->
                                             updatedByKey[ep.key] ?: ep
                                         }
-                                        updateWorkInCatalog(current.copy(episodes = mergedEpisodes))
+                                        val mergedWork = current.copy(episodes = mergedEpisodes)
+                                        updateWorkInCatalog(mergedWork)
+                                        if (updated.episodes != targetWork.episodes) {
+                                            repository.persistHydratedWorkLocally(context, mergedWork)
+                                        }
                                     }
                                 } finally {
                                     isLoadingSeasonQualities = false
+                                }
+                            }
+                        },
+                        onHydrateVisibleEpisodes = { season, unloadedKeys ->
+                            if (unloadedKeys.isEmpty()) return@SeriesDetailScreen
+                            val targetWork = activeWork
+                            scope.launch {
+                                val updated = runCatching {
+                                    repository.hydrateSeasonLecteurs(
+                                        work = targetWork,
+                                        season = season,
+                                        maxEpisodes = unloadedKeys.size.coerceAtLeast(50),
+                                        targetEpisodeKeys = unloadedKeys
+                                    )
+                                }.getOrNull() ?: return@launch
+                                val current = selectedWork
+                                if (current != null && current.id == targetWork.id && updated.episodes != targetWork.episodes) {
+                                    val updatedByKey = updated.episodes.associateBy { it.key }
+                                    val mergedEpisodes = current.episodes.map { ep ->
+                                        val fresh = updatedByKey[ep.key]
+                                        if (fresh != null && fresh.lecteursLoaded) fresh else ep
+                                    }
+                                    val mergedWork = current.copy(episodes = mergedEpisodes)
+                                    updateWorkInCatalog(mergedWork)
+                                    repository.persistHydratedWorkLocally(context, mergedWork)
                                 }
                             }
                         },

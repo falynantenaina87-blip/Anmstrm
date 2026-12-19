@@ -80,6 +80,7 @@ fun SeriesDetailScreen(
     onSelectInlineLecteur: (ResolvedLecteur) -> Unit = {},
     onTryNextInlineLecteur: () -> Unit = {},
     onSeasonSelected: (Int) -> Unit = {},
+    onHydrateVisibleEpisodes: (season: Int, episodeKeys: Set<String>) -> Unit = { _, _ -> },
     onDownloadSeasonBatch: (season: Int, episodes: List<GroupedEpisode>, preferredLanguage: LangueCode, quality: DownloadQuality) -> Unit
 ) {
     val context = LocalContext.current
@@ -170,6 +171,16 @@ fun SeriesDetailScreen(
             } else {
                 work.episodes.first()
             }
+        }
+    }
+
+    LaunchedEffect(work.id, selectedSeason, safePage, visibleEpisodes.size) {
+        val unloadedKeys = visibleEpisodes
+            .filter { ep -> !ep.lecteursLoaded && ep.sourceFilmIds.isNotEmpty() }
+            .map { it.key }
+            .toSet()
+        if (unloadedKeys.isNotEmpty()) {
+            onHydrateVisibleEpisodes(selectedSeason, unloadedKeys)
         }
     }
 

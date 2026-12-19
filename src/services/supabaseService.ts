@@ -1150,13 +1150,17 @@ export async function fetchLecteursForFilmIds(
       const chunk = cleanIds.slice(i, i + 50);
       const inList = formatInFilterList(chunk);
       if (!inList) continue;
-      const res = await fetch(
-        `${baseUrl}/rest/v1/lecteurs?select=${LIGHTWEIGHT_LECTEUR_FIELDS}&film_id=in.(${encodeURIComponent(inList)})&limit=1000`,
-        { headers: buildSupabaseHeaders(anonKey) }
-      );
-      if (res.ok) {
+      let offset = 0;
+      while (true) {
+        const res = await fetch(
+          `${baseUrl}/rest/v1/lecteurs?select=${LIGHTWEIGHT_LECTEUR_FIELDS}&film_id=in.(${encodeURIComponent(inList)})&order=id.asc&offset=${offset}&limit=1000`,
+          { headers: buildSupabaseHeaders(anonKey) }
+        );
+        if (!res.ok) break;
         const batch = (await res.json()) as RawLecteurRow[];
         allLecteurs.push(...batch);
+        if (batch.length < 1000) break;
+        offset += 1000;
       }
     }
   } catch {
