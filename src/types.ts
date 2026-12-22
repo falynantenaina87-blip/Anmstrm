@@ -95,6 +95,7 @@ export interface GroupedWork {
   id: string;
   titre_serie: string;
   original_title?: string;
+  aliases?: string[];
   type: WorkType;
   poster_url: string;
   backdrop_url: string;

@@ -22,7 +22,7 @@ import { sortWorksAtoZ, stripVisualAssetsForHome } from '../utils/catalogCache';
 const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p';
 
 const LIGHTWEIGHT_FILM_FIELDS =
-  'id,media_type,titre,titre_serie,saison,episode,code_episode,annee,cle_tri,tmdb_id,slug';
+  'id,media_type,titre,titre_serie,original_title,aliases,saison,episode,code_episode,annee,cle_tri,tmdb_id,slug';
 
 const LIGHTWEIGHT_FILM_FIELDS_WITH_DATE = `${LIGHTWEIGHT_FILM_FIELDS},date_ajout`;
 
@@ -1019,10 +1019,17 @@ export async function hydrateWorkEpisodesOnly(
     }
   }
 
-  if (work.original_title && work.original_title.trim().length >= 3) {
-    const origWildcard = buildSupabaseIlikeWildcardPattern(work.original_title);
-    if (origWildcard.length >= 3) {
-      orClauses.push(`titre_serie.ilike.*${origWildcard}*`);
+  const aliasSearchTitles = Array.from(
+    new Set(
+      [work.original_title || '', ...(work.aliases || [])]
+        .map(s => s.trim())
+        .filter(s => s.length >= 3)
+    )
+  ).slice(0, 4);
+  for (const alias of aliasSearchTitles) {
+    const aliasWildcard = buildSupabaseIlikeWildcardPattern(alias);
+    if (aliasWildcard.length >= 3) {
+      orClauses.push(`titre_serie.ilike.*${aliasWildcard}*`);
     }
   }
 
@@ -1052,12 +1059,23 @@ export async function hydrateWorkEpisodesOnly(
   }
 
   const baseNormKey = normalizeSeriesGroupingKey(baseTitle);
+  const workAliasKeys = new Set(
+    [baseTitle, work.original_title || '', ...(work.aliases || [])]
+      .map(s => extractSeriesTitleAndImpliedSeason(s, null, work.type).canonicalTitle)
+      .map(s => normalizeSeriesGroupingKey(s))
+      .filter(Boolean)
+  );
   const workMatchesTarget = (cand: GroupedWork): boolean => {
     if (cand.id === work.id) return true;
     if (work.tmdb_id && work.tmdb_id > 0 && cand.tmdb_id === work.tmdb_id) return true;
     const candInfo = extractSeriesTitleAndImpliedSeason(cand.titre_serie, null, cand.type);
     const candNormKey = normalizeSeriesGroupingKey(candInfo.canonicalTitle);
     if (baseNormKey && candNormKey === baseNormKey) return true;
+    const candAliasKeys = [cand.titre_serie, cand.original_title || '', ...(cand.aliases || [])]
+      .map(s => extractSeriesTitleAndImpliedSeason(s, null, cand.type).canonicalTitle)
+      .map(s => normalizeSeriesGroupingKey(s))
+      .filter(Boolean);
+    if (candAliasKeys.some(k => workAliasKeys.has(k))) return true;
     return normalizeTextForSearch(cand.titre_serie) === normalizeTextForSearch(work.titre_serie);
   };
 

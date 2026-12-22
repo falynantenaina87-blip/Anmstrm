@@ -35,6 +35,16 @@ const RATING_SNOOZED_UNTIL_KEY = 'animstream_rating_snoozed_until';
 const TRACKED_DOWNLOADS_KEY = 'animstream_tracked_downloads_v1';
 
 const sessionWatchedEpisodes = new Set<string>();
+let analyticsWriteChain: Promise<void> = Promise.resolve();
+
+function enqueueAnalyticsWrite<T>(task: () => Promise<T>): Promise<T> {
+  const next = analyticsWriteChain.then(task, task);
+  analyticsWriteChain = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
 
 function toMillis(value: unknown): number {
   if (value instanceof Timestamp) return value.toMillis();
@@ -132,7 +142,7 @@ async function upsertUserStatsDelta(
     return false;
   } catch (err) {
     if (!isNotFoundError(err)) {
-      return false;
+      throw err;
     }
     await setDoc(ref, {
       visitorId,
@@ -166,7 +176,7 @@ async function upsertDailyDelta(
   try {
     await updateDoc(ref, updatePayload);
   } catch (err) {
-    if (!isNotFoundError(err)) return;
+    if (!isNotFoundError(err)) throw err;
     await setDoc(ref, {
       dayKey,
       activeUsers: deltas.activeUsers ? 1 : 0,
@@ -200,7 +210,7 @@ async function upsertWorkDelta(
   try {
     await updateDoc(ref, updatePayload);
   } catch (err) {
-    if (!isNotFoundError(err)) return;
+    if (!isNotFoundError(err)) throw err;
     await setDoc(ref, {
       workId,
       workTitle,
@@ -221,17 +231,24 @@ export async function recordVisitorHeartbeat(platform: AnalyticsPlatform = 'web'
     // Continuer si localStorage est indisponible
   }
 
-  try {
-    const isNewUser = await upsertUserStatsDelta(platform, dayKey, { activeDay: true });
-    await upsertDailyDelta(dayKey, { activeUsers: true, newUsers: isNewUser });
+  await enqueueAnalyticsWrite(async () => {
     try {
-      localStorage.setItem(LAST_HEARTBEAT_DAY_KEY, dayKey);
+      try {
+        if (localStorage.getItem(LAST_HEARTBEAT_DAY_KEY) === dayKey) return;
+      } catch {
+        // Ignorer
+      }
+      const isNewUser = await upsertUserStatsDelta(platform, dayKey, { activeDay: true });
+      await upsertDailyDelta(dayKey, { activeUsers: true, newUsers: isNewUser });
+      try {
+        localStorage.setItem(LAST_HEARTBEAT_DAY_KEY, dayKey);
+      } catch {
+        // Ignorer
+      }
     } catch {
-      // Ignorer
+      // Télémétrie silencieuse : ne bloque jamais l'expérience utilisateur
     }
-  } catch {
-    // Télémétrie silencieuse : ne bloque jamais l'expérience utilisateur
-  }
+  });
 }
 
 export async function trackEpisodeWatched(
@@ -243,17 +260,18 @@ export async function trackEpisodeWatched(
   const dayKey = formatDayKey();
   const dedupeKey = `${dayKey}::${episodeKey}`;
   if (sessionWatchedEpisodes.has(dedupeKey)) return;
-  sessionWatchedEpisodes.add(dedupeKey);
 
-  try {
-    await Promise.allSettled([
-      upsertUserStatsDelta('web', dayKey, { watch: true }),
-      upsertDailyDelta(dayKey, { watched: true }),
-      upsertWorkDelta(workId, workTitle, posterUrl, { watch: true })
-    ]);
-  } catch {
-    // Silencieux
-  }
+  await enqueueAnalyticsWrite(async () => {
+    if (sessionWatchedEpisodes.has(dedupeKey)) return;
+    try {
+      await upsertUserStatsDelta('web', dayKey, { watch: true });
+      await upsertDailyDelta(dayKey, { watched: true });
+      await upsertWorkDelta(workId, workTitle, posterUrl, { watch: true });
+      sessionWatchedEpisodes.add(dedupeKey);
+    } catch {
+      // Silencieux — réessayable plus tard
+    }
+  });
 }
 
 function readTrackedDownloadsSet(): Set<string> {
@@ -282,21 +300,23 @@ export async function trackEpisodeDownloaded(
   episodeKey: string,
   posterUrl?: string
 ): Promise<void> {
-  const tracked = readTrackedDownloadsSet();
-  if (tracked.has(episodeKey)) return;
-  tracked.add(episodeKey);
-  writeTrackedDownloadsSet(tracked);
+  const initialTracked = readTrackedDownloadsSet();
+  if (initialTracked.has(episodeKey)) return;
 
   const dayKey = formatDayKey();
-  try {
-    await Promise.allSettled([
-      upsertUserStatsDelta('web', dayKey, { download: true }),
-      upsertDailyDelta(dayKey, { downloaded: true }),
-      upsertWorkDelta(workId, workTitle, posterUrl, { download: true })
-    ]);
-  } catch {
-    // Silencieux
-  }
+  await enqueueAnalyticsWrite(async () => {
+    const tracked = readTrackedDownloadsSet();
+    if (tracked.has(episodeKey)) return;
+    try {
+      await upsertUserStatsDelta('web', dayKey, { download: true });
+      await upsertDailyDelta(dayKey, { downloaded: true });
+      await upsertWorkDelta(workId, workTitle, posterUrl, { download: true });
+      tracked.add(episodeKey);
+      writeTrackedDownloadsSet(tracked);
+    } catch {
+      // Silencieux — réessayable au prochain téléchargement
+    }
+  });
 }
 
 export async function submitAppRating(stars: number, comment: string): Promise<void> {

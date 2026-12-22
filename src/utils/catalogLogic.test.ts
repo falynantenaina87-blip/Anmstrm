@@ -1391,6 +1391,108 @@ test('computeSwipeSeekTarget advances forward, rewinds backward, and clamps with
   assert.equal(clampedEnd.targetSec, 1439);
 });
 
+test('stripTrailingSeasonNumber handles parenthesized, bracketed, ordinal, final, and Act suffixes', () => {
+  assert.deepEqual(stripTrailingSeasonNumber('Ace of Diamond (Saison 1)'), {
+    baseTitle: 'Ace of Diamond',
+    seasonNumber: 1
+  });
+  assert.deepEqual(stripTrailingSeasonNumber('Ace of Diamond (Saison 2)'), {
+    baseTitle: 'Ace of Diamond',
+    seasonNumber: 2
+  });
+  assert.deepEqual(stripTrailingSeasonNumber('Ace of Diamond [Season 3]'), {
+    baseTitle: 'Ace of Diamond',
+    seasonNumber: 3
+  });
+  assert.deepEqual(stripTrailingSeasonNumber('Diamond no Ace: Second Season'), {
+    baseTitle: 'Diamond no Ace',
+    seasonNumber: 2
+  });
+  assert.deepEqual(stripTrailingSeasonNumber('Diamond no Ace: Act II'), {
+    baseTitle: 'Diamond no Ace',
+    seasonNumber: 2
+  });
+  assert.deepEqual(stripTrailingSeasonNumber('Attack on Titan: The Final Season'), {
+    baseTitle: 'Attack on Titan',
+    seasonNumber: null
+  });
+  assert.deepEqual(stripTrailingSeasonNumber('Mob Psycho 100'), {
+    baseTitle: 'Mob Psycho 100',
+    seasonNumber: null
+  });
+  assert.deepEqual(stripTrailingSeasonNumber('Kaiju No. 8'), {
+    baseTitle: 'Kaiju No. 8',
+    seasonNumber: null
+  });
+});
+
+test('extractSeasonEpisodeFromTitle catches double-episode AxB scraper misparses', () => {
+  assert.deepEqual(
+    extractSeasonEpisodeFromTitle('Bleach 052x053 VOSTFR', 52, 53, null, false),
+    { saison: 1, episode: 52 }
+  );
+  assert.deepEqual(
+    extractSeasonEpisodeFromTitle('Bleach 068x069 VOSTFR', 0, 0, null, false),
+    { saison: 1, episode: 68 }
+  );
+  assert.deepEqual(
+    extractSeasonEpisodeFromTitle('Bleach S02E05', 2, 5, null, false),
+    { saison: 2, episode: 5 }
+  );
+});
+
+test('groupSupabaseCatalog collapses residual Bleach-like false seasons S52E53 and merges aliases across seasons', () => {
+  const bleachRows: RawFilmRow[] = [
+    { id: 1, media_type: 'anime', titre_serie: 'Bleach', titre: 'Bleach S01E01', saison: 1, episode: 1, code_episode: 'S01E01' },
+    { id: 2, media_type: 'anime', titre_serie: 'Bleach', titre: 'Bleach S52E53', saison: 52, episode: 53, code_episode: 'S52E53' },
+    { id: 3, media_type: 'anime', titre_serie: 'Bleach', titre: 'Bleach S68E69', saison: 68, episode: 69, code_episode: 'S68E69' }
+  ];
+  const bleachWorks = groupSupabaseCatalog(bleachRows, []);
+  assert.equal(bleachWorks.length, 1);
+  assert.deepEqual(bleachWorks[0].seasons, [1]);
+  assert.deepEqual(
+    bleachWorks[0].episodes.map(e => e.code_episode),
+    ['S01E01', 'S01E52', 'S01E68']
+  );
+
+  const diamondRows: RawFilmRow[] = [
+    {
+      id: 10,
+      media_type: 'anime',
+      titre_serie: 'Diamond no Ace',
+      original_title: 'Ace of Diamond',
+      aliases: ['Ace of Diamond', 'Daiya no A'],
+      titre: 'Ace of Diamond (Saison 1) 1',
+      saison: 1,
+      episode: 1,
+      tmdb_id: 62127
+    },
+    {
+      id: 11,
+      media_type: 'anime',
+      titre_serie: 'Ace of Diamond (Saison 2)',
+      titre: 'Ace of Diamond (Saison 2) 1',
+      saison: 1,
+      episode: 1,
+      tmdb_id: 62127
+    },
+    {
+      id: 12,
+      media_type: 'anime',
+      titre_serie: 'Diamond no Ace: Act II',
+      titre: 'Diamond no Ace: Act II 1',
+      saison: 3,
+      episode: 1,
+      tmdb_id: 62127
+    }
+  ];
+  const diamondWorks = groupSupabaseCatalog(diamondRows, []);
+  assert.equal(diamondWorks.length, 1);
+  assert.deepEqual(diamondWorks[0].seasons, [1, 2, 3]);
+  assert.equal(diamondWorks[0].episodes.length, 3);
+  assert.ok(diamondWorks[0].aliases?.includes('Ace of Diamond'));
+});
+
 
 
 

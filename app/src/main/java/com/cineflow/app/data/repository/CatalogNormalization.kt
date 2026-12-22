@@ -41,6 +41,16 @@ object CatalogNormalization {
         RegexOption.IGNORE_CASE
     )
 
+    private val PAREN_OR_BRACKET_SEASON_REGEX = Regex(
+        "(?:\\s*)[\\(\\[]\\s*(?:Saison|Season|Part|Partie|Cours|Cour|S)\\s*(\\d{1,2})\\s*[\\)\\]]\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val PAREN_SEASON_INLINE_REGEX = Regex(
+        "[\\(\\[]\\s*(?:Saison|Season|Part|Partie|Cours|Cour)\\s*\\d{1,2}\\s*[\\)\\]]",
+        RegexOption.IGNORE_CASE
+    )
+
     private val TRAILING_LANG_REGEX = Regex(
         "(?:^|\\s)(?:VF|VOSTFR|MULTI|VFF|VFQ|VO)\\s*$",
         RegexOption.IGNORE_CASE
@@ -56,8 +66,27 @@ object CatalogNormalization {
         RegexOption.IGNORE_CASE
     )
 
+    private val ORDINAL_SEASON_SUFFIX_REGEX = Regex(
+        "(?:\\s*[—–\\-:|]+\\s*|\\s+)(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|sixth|6th|seventh|7th|eighth|8th|ninth|9th|tenth|10th)\\s+season\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val FINAL_SEASON_SUFFIX_REGEX = Regex(
+        "(?:\\s*[—–\\-:|]+\\s*|\\s+)(?:the\\s+)?final\\s+season\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val ACT_SEASON_SUFFIX_REGEX = Regex(
+        "(?:\\s*[—–\\-:|]+\\s*|\\s+)Act\\s*(II|III|IV|V|[2-9]|1\\d)\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+
     private val ROMAN_SEASON_SUFFIX_REGEX = Regex(
         "^(.{3,}?)\\s+(II|III|IV|V)\\s*$"
+    )
+
+    private val DOUBLE_EPISODE_X_REGEX = Regex(
+        "\\b(\\d{2,3})\\s*[xX]\\s*(\\d{2,3})\\b"
     )
 
     // Détecte un numéro de saison isolé en fin de titre (ex: "Tokyo Revengers 4", "The Apothecary Diaries 3")
@@ -176,39 +205,13 @@ object CatalogNormalization {
             )
         }
 
-        var working = cleanedBase
-        var impliedSeason: Int? = null
-
-        val explicitMatch = EXPLICIT_SEASON_SUFFIX_REGEX.find(working)
-        if (explicitMatch != null) {
-            val foundS = explicitMatch.groupValues[1].toIntOrNull()
-            if (foundS != null && foundS in 1..25) {
-                impliedSeason = foundS
-                val stripped = working.removeRange(explicitMatch.range).trim()
-                if (stripped.length >= 2) {
-                    working = stripped
-                }
-            }
-        }
-
-        if (impliedSeason == null) {
-            val numMatch = TRAILING_NUMBER_REGEX.find(working)
-            if (numMatch != null) {
-                val prefix = numMatch.groupValues[1].trim()
-                val num = numMatch.groupValues[2].toIntOrNull()
-                if (num != null && num in 2..20 && !PROTECTED_NUMBER_PREFIX_REGEX.containsMatchIn(prefix)) {
-                    impliedSeason = num
-                    working = prefix
-                }
-            }
-        }
-
-        working = working.replace(Regex("[\\-:|]+\\s*$"), "").trim().ifBlank { cleanedBase }
+        val (stripped, foundS) = stripTrailingSeasonNumber(cleanedBase)
+        val working = stripped.replace(Regex("[\\-:|]+\\s*$"), "").trim().ifBlank { cleanedBase }
         rawVariants.add(working)
 
         return SeriesTitleInfo(
             canonicalTitle = working,
-            impliedSeason = impliedSeason,
+            impliedSeason = foundS,
             rawVariants = rawVariants.toList()
         )
     }
@@ -235,9 +238,11 @@ object CatalogNormalization {
         var e = explicitEpisode?.takeIf { it > 0 } ?: 0
 
         val combinedCodeOrTitle = listOfNotNull(codeEpisodeRaw, titreRaw)
+        var hasExplicitSeCode = false
         for (source in combinedCodeOrTitle) {
             val seMatch = Regex("\\bS(\\d{1,2})\\s*E(\\d{1,4})\\b", RegexOption.IGNORE_CASE).find(source)
             if (seMatch != null) {
+                hasExplicitSeCode = true
                 val titleS = seMatch.groupValues[1].toIntOrNull() ?: 0
                 val titleE = seMatch.groupValues[2].toIntOrNull() ?: 0
                 if (titleS > 0 && (s == 0 || (s == 1 && titleS > 1))) {
@@ -245,6 +250,23 @@ object CatalogNormalization {
                 }
                 if (titleE > 0 && (e == 0 || (e == 1 && titleE > 1))) {
                     e = titleE
+                }
+            }
+        }
+
+        // Garde-fou doubles épisodes (ex: "052x053", "068x069" parsés à tort en S52E53 par un scraper)
+        if (!isFilm) {
+            for (source in combinedCodeOrTitle) {
+                val xMatch = DOUBLE_EPISODE_X_REGEX.find(source) ?: continue
+                val a = xMatch.groupValues[1].toIntOrNull() ?: continue
+                val b = xMatch.groupValues[2].toIntOrNull() ?: continue
+                if (a >= 1 && b in (a + 1)..(a + 2)) {
+                    val looksLikeScraperMisparse = (s == a && e == b) || (!hasExplicitSeCode && s == 0 && e == 0)
+                    if (looksLikeScraperMisparse) {
+                        s = impliedSeasonFromSeries?.takeIf { it in 1..25 } ?: 1
+                        e = a
+                        break
+                    }
                 }
             }
         }
@@ -285,7 +307,8 @@ object CatalogNormalization {
         seriesTitle: String,
         saison: Int,
         episode: Int,
-        workType: String
+        workType: String,
+        alternateSeriesTitles: List<String> = emptyList()
     ): String {
         if (workType == "film") {
             return cleanTitleNoise(rawEpisodeTitle.orEmpty()).ifBlank { seriesTitle }
@@ -294,32 +317,84 @@ object CatalogNormalization {
         if (raw.isBlank()) return "Épisode $episode"
 
         var cleaned = deduplicateRepeatedTitle(raw)
-        val normSeries = normalizeSeriesGroupingKey(seriesTitle)
-        val normCleaned = normalizeSeriesGroupingKey(cleaned)
+        val candidates = (listOf(seriesTitle) + alternateSeriesTitles)
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .distinct()
+            .sortedByDescending { it.length }
 
-        // Si le titre de l'épisode est juste "<Nom Série> <Saison?> - <Ep> <Langue>" -> "Épisode X"
-        if (normSeries.isNotEmpty() && normCleaned.startsWith(normSeries)) {
-            val withoutSeries = cleaned.replace(
-                Regex("^${Regex.escape(seriesTitle)}(?:\\s+\\d{1,2})?(?:\\s*[-—–:|]+\\s*)?", RegexOption.IGNORE_CASE),
-                ""
-            ).trim()
-            val cleanRemainder = cleanTitleNoise(withoutSeries)
-            if (cleanRemainder.isBlank() ||
-                cleanRemainder.matches(Regex("^\\d{1,4}$")) ||
-                cleanRemainder.matches(Regex("^S\\d{1,2}\\s*E\\d{1,4}$", RegexOption.IGNORE_CASE)) ||
-                cleanRemainder.matches(Regex("^(?:Episode|Épisode|Ep|Ép)\\.?\\s*\\d{1,4}$", RegexOption.IGNORE_CASE))
-            ) {
-                return "Épisode $episode"
+        for (candidate in candidates) {
+            val normCand = normalizeSeriesGroupingKey(candidate)
+            val normCleaned = normalizeSeriesGroupingKey(cleaned)
+            if (normCand.isNotEmpty() && normCleaned.startsWith(normCand)) {
+                var withoutSeries = cleaned.replace(
+                    Regex("^${Regex.escape(candidate)}(?:\\s+\\d{1,2})?", RegexOption.IGNORE_CASE),
+                    ""
+                )
+                withoutSeries = withoutSeries
+                    .replace(PAREN_SEASON_INLINE_REGEX, " ")
+                    .replace(Regex("^\\s*(?:[-—–:|]+\\s*)?"), "")
+                    .trim()
+                val cleanRemainder = cleanTitleNoise(withoutSeries)
+                    .replace(PAREN_SEASON_INLINE_REGEX, " ")
+                    .replace(Regex("^\\s*(?:[-—–:|]+\\s*)?"), "")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (cleanRemainder.isBlank() ||
+                    cleanRemainder.matches(Regex("^\\d{1,4}$")) ||
+                    cleanRemainder.matches(Regex("^S\\d{1,2}\\s*E\\d{1,4}$", RegexOption.IGNORE_CASE)) ||
+                    cleanRemainder.matches(Regex("^(?:Episode|Épisode|Ep|Ép)\\.?\\s*\\d{1,4}$", RegexOption.IGNORE_CASE)) ||
+                    cleanRemainder.matches(Regex("^(?:VF|VOSTFR|MULTI|VFF|VFQ|VO)$", RegexOption.IGNORE_CASE))
+                ) {
+                    return "Épisode $episode"
+                }
+                return cleanRemainder
             }
-            return cleanRemainder
         }
 
-        return cleaned.ifBlank { "Épisode $episode" }
+        val strippedGeneric = cleaned
+            .replace(PAREN_SEASON_INLINE_REGEX, " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return strippedGeneric.ifBlank { "Épisode $episode" }
+    }
+
+    private fun parseOrdinalSeasonWord(raw: String): Int? = when (raw.lowercase()) {
+        "first", "1st" -> 1
+        "second", "2nd" -> 2
+        "third", "3rd" -> 3
+        "fourth", "4th" -> 4
+        "fifth", "5th" -> 5
+        "sixth", "6th" -> 6
+        "seventh", "7th" -> 7
+        "eighth", "8th" -> 8
+        "ninth", "9th" -> 9
+        "tenth", "10th" -> 10
+        else -> null
+    }
+
+    private fun parseRomanOrDigitAct(raw: String): Int? = when (raw.uppercase()) {
+        "II" -> 2
+        "III" -> 3
+        "IV" -> 4
+        "V" -> 5
+        else -> raw.toIntOrNull()
     }
 
     fun stripTrailingSeasonNumber(title: String): Pair<String, Int?> {
         val cleaned = normalizeTypography(title)
         if (cleaned.isEmpty()) return "" to null
+
+        val parenMatch = PAREN_OR_BRACKET_SEASON_REGEX.find(cleaned)
+        if (parenMatch != null) {
+            val foundS = parenMatch.groupValues[1].toIntOrNull()
+            if (foundS != null && foundS in 1..25) {
+                val stripped = cleaned.removeRange(parenMatch.range)
+                    .replace(Regex("[\\-:|]+\\s*$"), "")
+                    .trim()
+                if (stripped.length >= 2) return stripped to foundS
+            }
+        }
 
         val explicitMatch = EXPLICIT_SEASON_SUFFIX_REGEX.find(cleaned)
         if (explicitMatch != null) {
@@ -330,6 +405,36 @@ object CatalogNormalization {
                     .trim()
                 if (stripped.length >= 2) return stripped to foundS
             }
+        }
+
+        val ordinalMatch = ORDINAL_SEASON_SUFFIX_REGEX.find(cleaned)
+        if (ordinalMatch != null) {
+            val foundS = parseOrdinalSeasonWord(ordinalMatch.groupValues[1])
+            if (foundS != null && foundS in 1..25) {
+                val stripped = cleaned.removeRange(ordinalMatch.range)
+                    .replace(Regex("[\\-:|]+\\s*$"), "")
+                    .trim()
+                if (stripped.length >= 2) return stripped to foundS
+            }
+        }
+
+        val actMatch = ACT_SEASON_SUFFIX_REGEX.find(cleaned)
+        if (actMatch != null) {
+            val foundS = parseRomanOrDigitAct(actMatch.groupValues[1])
+            if (foundS != null && foundS in 2..20) {
+                val stripped = cleaned.removeRange(actMatch.range)
+                    .replace(Regex("[\\-:|]+\\s*$"), "")
+                    .trim()
+                if (stripped.length >= 2) return stripped to foundS
+            }
+        }
+
+        val finalMatch = FINAL_SEASON_SUFFIX_REGEX.find(cleaned)
+        if (finalMatch != null) {
+            val stripped = cleaned.removeRange(finalMatch.range)
+                .replace(Regex("[\\-:|]+\\s*$"), "")
+                .trim()
+            if (stripped.length >= 2) return stripped to null
         }
 
         val numMatch = TRAILING_NUMBER_REGEX.find(cleaned)
@@ -355,6 +460,78 @@ object CatalogNormalization {
         }
 
         return cleaned to null
+    }
+
+    /**
+     * Filet de sécurité anti-fausses-saisons résiduelles (ex: Bleach S52E53, S68E69, S73E74
+     * issus de doubles épisodes 052x053 déjà enregistrés en base).
+     */
+    fun collapseResidualDoubleEpisodes(episodes: List<GroupedEpisode>): List<GroupedEpisode> {
+        if (episodes.isEmpty()) return episodes
+        val bySeason = episodes.groupBy { it.saison }
+        val hasSeason1 = bySeason[1]?.isNotEmpty() == true
+        val suspectSeasons = bySeason.filter { (s, list) ->
+            s >= 15 &&
+                list.size in 1..2 &&
+                list.all { ep -> ep.episode in (s + 1)..(s + 2) } &&
+                (hasSeason1 || s >= 20)
+        }.keys
+        if (suspectSeasons.isEmpty()) return episodes
+
+        val mergedByKey = LinkedHashMap<String, GroupedEpisode>()
+        val targetBySeasonEp = HashMap<String, String>()
+
+        for (ep in episodes) {
+            val isSuspect = ep.saison in suspectSeasons
+            val targetSeason = if (isSuspect) 1 else ep.saison
+            val targetEpisode = if (isSuspect) ep.saison else ep.episode
+            val seTag = "S${targetSeason}E${targetEpisode}"
+            val existingKey = targetBySeasonEp[seTag]
+
+            val normalizedEp = if (!isSuspect) {
+                ep
+            } else {
+                val baseKeyPrefix = ep.key.substringBeforeLast("::S", ep.key)
+                val targetCode = "S${targetSeason.toString().padStart(2, '0')}E${targetEpisode.toString().padStart(2, '0')}"
+                ep.copy(
+                    key = "${baseKeyPrefix}::$seTag",
+                    saison = targetSeason,
+                    episode = targetEpisode,
+                    codeEpisode = targetCode,
+                    cleTri = "${targetSeason.toString().padStart(3, '0')}|${targetEpisode.toString().padStart(4, '0')}",
+                    episodeTitle = if (ep.episodeTitle.matches(Regex("^Épisode\\s+\\d+$", RegexOption.IGNORE_CASE))) {
+                        "Épisode $targetEpisode-${ep.episode}"
+                    } else {
+                        ep.episodeTitle
+                    }
+                )
+            }
+
+            if (existingKey == null) {
+                mergedByKey[normalizedEp.key] = normalizedEp
+                targetBySeasonEp[seTag] = normalizedEp.key
+            } else {
+                val prev = mergedByKey[existingKey]!!
+                val combinedLecteurs = (prev.lecteurs + normalizedEp.lecteurs)
+                    .distinctBy { "${it.nomServeur.lowercase()}::${it.urlIframe}" }
+                val combinedLangs = (prev.availableLanguages + normalizedEp.availableLanguages)
+                    .distinct()
+                    .sortedBy { it.priority }
+                val combinedSourceIds = (prev.sourceFilmIds + normalizedEp.sourceFilmIds).distinct()
+                mergedByKey[existingKey] = prev.copy(
+                    lecteurs = combinedLecteurs,
+                    availableLanguages = combinedLangs,
+                    sourceFilmIds = combinedSourceIds,
+                    lecteursLoaded = prev.lecteursLoaded || normalizedEp.lecteursLoaded
+                )
+            }
+        }
+
+        return mergedByKey.values.sortedWith(
+            compareBy<GroupedEpisode> { it.saison }
+                .thenBy { it.episode }
+                .thenBy { it.cleTri }
+        )
     }
 
     private val ROMAN_SEASON_SUFFIX_RE_VAL get() = ROMAN_SEASON_SUFFIX_REGEX

@@ -1,6 +1,7 @@
 package com.cineflow.app.data.repository
 
 import android.content.Context
+import android.util.Log
 import com.cineflow.app.BuildConfig
 import com.cineflow.app.data.FirebaseCommunityClient
 import com.cineflow.app.data.local.VisitorIdentityManager
@@ -11,6 +12,8 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -147,7 +150,9 @@ object AnalyticsRepository {
     private const val COL_APP_CONFIG = "app_config"
     private const val DOC_PUBLISHED_RATING = "published_rating"
 
+    private const val TAG = "AnimstreamStats"
     private val sessionWatched = mutableSetOf<String>()
+    private val writeMutex = Mutex()
 
     fun formatDayKey(nowMs: Long = System.currentTimeMillis()): String {
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -232,7 +237,7 @@ object AnalyticsRepository {
             ref.update(updates).awaitAnalytics()
             false
         } catch (err: Throwable) {
-            if (!isNotFound(err)) return false
+            if (!isNotFound(err)) throw err
             val initial = hashMapOf<String, Any>(
                 "visitorId" to identity.visitorId,
                 "visitorLabel" to cleanSingleLine(identity.visitorLabel, 40).ifBlank { "Visiteur" },
@@ -268,7 +273,7 @@ object AnalyticsRepository {
         try {
             ref.update(updates).awaitAnalytics()
         } catch (err: Throwable) {
-            if (!isNotFound(err)) return
+            if (!isNotFound(err)) throw err
             val initial = hashMapOf<String, Any>(
                 "dayKey" to dayKey,
                 "activeUsers" to if (activeUsers) 1 else 0,
@@ -305,7 +310,7 @@ object AnalyticsRepository {
         try {
             ref.update(updates).awaitAnalytics()
         } catch (err: Throwable) {
-            if (!isNotFound(err)) return
+            if (!isNotFound(err)) throw err
             val initial = hashMapOf<String, Any>(
                 "workId" to workId,
                 "workTitle" to workTitle,
@@ -326,10 +331,15 @@ object AnalyticsRepository {
         val dayKey = formatDayKey()
         if (prefs.getString(KEY_LAST_HEARTBEAT_DAY, null) == dayKey) return@withContext
         val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext
-        runCatching {
-            val isNew = upsertUserDelta(db, context, dayKey, activeDay = true)
-            upsertDailyDelta(db, dayKey, activeUsers = true, newUsers = isNew)
-            prefs.edit().putString(KEY_LAST_HEARTBEAT_DAY, dayKey).apply()
+        writeMutex.withLock {
+            if (prefs.getString(KEY_LAST_HEARTBEAT_DAY, null) == dayKey) return@withLock
+            runCatching {
+                val isNew = upsertUserDelta(db, context, dayKey, activeDay = true)
+                upsertDailyDelta(db, dayKey, activeUsers = true, newUsers = isNew)
+                prefs.edit().putString(KEY_LAST_HEARTBEAT_DAY, dayKey).apply()
+            }.onFailure { err ->
+                Log.w(TAG, "recordDailyHeartbeat failed: ${err.message}", err)
+            }
         }
     }
 
@@ -343,13 +353,23 @@ object AnalyticsRepository {
         val dayKey = formatDayKey()
         val dedupe = "$dayKey::$episodeKey"
         synchronized(sessionWatched) {
-            if (!sessionWatched.add(dedupe)) return@withContext
+            if (sessionWatched.contains(dedupe)) return@withContext
         }
         val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext
-        runCatching {
-            upsertUserDelta(db, context, dayKey, watch = true)
-            upsertDailyDelta(db, dayKey, watched = true)
-            upsertWorkDelta(db, workId, workTitle, posterUrl, watch = true)
+        writeMutex.withLock {
+            synchronized(sessionWatched) {
+                if (sessionWatched.contains(dedupe)) return@withLock
+            }
+            runCatching {
+                upsertUserDelta(db, context, dayKey, watch = true)
+                upsertDailyDelta(db, dayKey, watched = true)
+                upsertWorkDelta(db, workId, workTitle, posterUrl, watch = true)
+                synchronized(sessionWatched) {
+                    sessionWatched.add(dedupe)
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "trackEpisodeWatched failed for $episodeKey: ${err.message}", err)
+            }
         }
     }
 
@@ -361,17 +381,37 @@ object AnalyticsRepository {
         posterUrl: String?
     ) = withContext(Dispatchers.IO) {
         val prefs = context.applicationContext.getSharedPreferences(ANALYTICS_PREFS, Context.MODE_PRIVATE)
-        val tracked = prefs.getStringSet(KEY_TRACKED_DOWNLOADS, emptySet()).orEmpty().toMutableSet()
-        if (!tracked.add(episodeKey)) return@withContext
-        val trimmed = if (tracked.size > 300) tracked.toList().takeLast(300).toSet() else tracked
-        prefs.edit().putStringSet(KEY_TRACKED_DOWNLOADS, trimmed).apply()
-
+        if (prefs.getStringSet(KEY_TRACKED_DOWNLOADS, emptySet()).orEmpty().contains(episodeKey)) {
+            return@withContext
+        }
         val dayKey = formatDayKey()
         val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext
-        runCatching {
-            upsertUserDelta(db, context, dayKey, download = true)
-            upsertDailyDelta(db, dayKey, downloaded = true)
-            upsertWorkDelta(db, workId, workTitle, posterUrl, download = true)
+        writeMutex.withLock {
+            val tracked = prefs.getStringSet(KEY_TRACKED_DOWNLOADS, emptySet()).orEmpty().toMutableSet()
+            if (tracked.contains(episodeKey)) return@withLock
+            runCatching {
+                upsertUserDelta(db, context, dayKey, download = true)
+                upsertDailyDelta(db, dayKey, downloaded = true)
+                upsertWorkDelta(db, workId, workTitle, posterUrl, download = true)
+                tracked.add(episodeKey)
+                val trimmed = if (tracked.size > 300) tracked.toList().takeLast(300).toSet() else tracked
+                prefs.edit().putStringSet(KEY_TRACKED_DOWNLOADS, trimmed).apply()
+            }.onFailure { err ->
+                Log.w(TAG, "trackEpisodeDownloaded failed for $episodeKey: ${err.message}", err)
+            }
+        }
+    }
+
+    suspend fun trackBatchEpisodesDownloaded(
+        context: Context,
+        workId: String,
+        workTitle: String,
+        episodeKeys: List<String>,
+        posterUrl: String?
+    ) = withContext(Dispatchers.IO) {
+        if (episodeKeys.isEmpty()) return@withContext
+        for (epKey in episodeKeys.distinct()) {
+            trackEpisodeDownloaded(context, workId, workTitle, epKey, posterUrl)
         }
     }
 

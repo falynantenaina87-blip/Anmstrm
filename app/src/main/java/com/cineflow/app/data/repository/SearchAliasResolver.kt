@@ -107,7 +107,8 @@ object SearchAliasResolver {
         listOf("dragon ball z", "dbz"),
         listOf("dragon ball super", "dbs"),
         listOf("one piece", "one piece"),
-        listOf("bleach thousand year blood war", "bleach")
+        listOf("bleach thousand year blood war", "bleach"),
+        listOf("diamond no ace", "ace of diamond", "daiya no a")
     )
 
     fun normalizeKey(raw: String): String {

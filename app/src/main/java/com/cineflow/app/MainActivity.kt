@@ -1647,6 +1647,15 @@ private fun AnimstreamApp() {
                         },
                         onBatchDownloadSeason = { episodes, lang, quality ->
                             downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
+                            scope.launch {
+                                AnalyticsRepository.trackBatchEpisodesDownloaded(
+                                    context,
+                                    activeWork.id,
+                                    activeWork.titreSerie,
+                                    episodes.map { it.key },
+                                    activeWork.posterUrl
+                                )
+                            }
                             val isTurbo = DownloadPreferences.isSuperSpeed(context)
                             downloadBurstState.trigger(
                                 if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON
@@ -1769,6 +1778,15 @@ private fun AnimstreamApp() {
                         },
                         onDownloadSeasonBatch = { _, episodes, lang, quality ->
                             downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
+                            scope.launch {
+                                AnalyticsRepository.trackBatchEpisodesDownloaded(
+                                    context,
+                                    activeWork.id,
+                                    activeWork.titreSerie,
+                                    episodes.map { it.key },
+                                    activeWork.posterUrl
+                                )
+                            }
                             val isTurbo = DownloadPreferences.isSuperSpeed(context)
                             downloadBurstState.trigger(
                                 if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON
@@ -1933,6 +1951,15 @@ private fun AnimstreamApp() {
                                         onOpenWork = { work -> openWorkDetail(work) },
                                         onDownloadSeason = { work, episodes, lang, quality ->
                                             downloadQueueManager.enqueueSeasonBatch(work, episodes, lang, quality)
+                                            scope.launch {
+                                                AnalyticsRepository.trackBatchEpisodesDownloaded(
+                                                    context,
+                                                    work.id,
+                                                    work.titreSerie,
+                                                    episodes.map { it.key },
+                                                    work.posterUrl
+                                                )
+                                            }
                                             val isTurbo = DownloadPreferences.isSuperSpeed(context)
                                             downloadBurstState.trigger(
                                                 if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON

@@ -88,7 +88,7 @@ class SupabaseCatalogRepository {
                 u.contains("voe.") || u.contains("voe-") || u.contains("voembed") || u.contains("/embed-")
         }
 
-        private const val FILM_SELECT_FIELDS = "id,media_type,titre,titre_serie,saison,episode,code_episode,annee,cle_tri,tmdb_id,slug"
+        private const val FILM_SELECT_FIELDS = "id,media_type,titre,titre_serie,original_title,aliases,saison,episode,code_episode,annee,cle_tri,tmdb_id,slug"
         private const val LECTEUR_SELECT_FIELDS = "id,film_id,nom_serveur,fournisseur,url_iframe,langue,statut,qualite"
         private const val DISCOVERY_PREFS = "animstream_discovery_cache"
         private const val DISCOVERY_TTL_MS = 6L * 60L * 60L * 1000L
@@ -970,10 +970,14 @@ class SupabaseCatalogRepository {
                 val origBase = CatalogNormalization.extractSeriesTitleAndImpliedSeason(orig, null, work.type).canonicalTitle
                 if (!origBase.equals(baseTitle, ignoreCase = true)) add(origBase)
             }
+            work.aliases.forEach { alias ->
+                val aliasBase = CatalogNormalization.extractSeriesTitleAndImpliedSeason(alias, null, work.type).canonicalTitle
+                if (aliasBase.length >= 3 && !aliasBase.equals(baseTitle, ignoreCase = true)) add(aliasBase)
+            }
             SearchAliasResolver.getBuiltinEquivalents(baseTitle).forEach { eq ->
                 if (eq.length >= 3) add(eq)
             }
-        }.distinct().take(4)
+        }.distinct().take(6)
 
         val seenRowIds = HashSet<String>()
         val orClauses = LinkedHashSet<String>()
@@ -1016,15 +1020,25 @@ class SupabaseCatalogRepository {
             episodes = emptyList()
         )
         if (rows.isNotEmpty()) {
+            val workAliasKeys = (work.aliases + listOfNotNull(work.originalTitle, baseTitle))
+                .map { CatalogNormalization.extractSeriesTitleAndImpliedSeason(it, null, work.type).canonicalTitle }
+                .map { CatalogNormalization.normalizeSeriesGroupingKey(it) }
+                .filter { it.isNotEmpty() }
+                .toSet()
             val groupedCandidates = groupAndSortWorks(rows, emptyList()).filter { cand ->
                 val candInfo = CatalogNormalization.extractSeriesTitleAndImpliedSeason(cand.titreSerie, null, cand.type)
                 val candNormKey = CatalogNormalization.normalizeSeriesGroupingKey(candInfo.canonicalTitle)
+                val candAliasKeys = (cand.aliases + listOfNotNull(cand.originalTitle, cand.titreSerie))
+                    .map { CatalogNormalization.extractSeriesTitleAndImpliedSeason(it, null, cand.type).canonicalTitle }
+                    .map { CatalogNormalization.normalizeSeriesGroupingKey(it) }
+                    .filter { it.isNotEmpty() }
                 cand.id == work.id ||
                     (baseNormKey.isNotEmpty() && candNormKey == baseNormKey) ||
                     CatalogNormalization.buildCanonicalWorkId(cand.type, candInfo.canonicalTitle) ==
                     CatalogNormalization.buildCanonicalWorkId(work.type, baseTitle) ||
                     (targetTmdbId != null && targetTmdbId > 0 && cand.tmdbId == targetTmdbId) ||
                     SearchAliasResolver.areBuiltinEquivalent(cand.titreSerie, baseTitle) ||
+                    candAliasKeys.any { it in workAliasKeys } ||
                     cand.titreSerie.equals(work.titreSerie, ignoreCase = true)
             }
             if (groupedCandidates.isNotEmpty()) {
@@ -1398,7 +1412,8 @@ class SupabaseCatalogRepository {
                 "${seriesKey}::S${epInfo.saison}E${epInfo.episode}"
             }
 
-            val groupedEpisodes = episodesByKey.map { (epKey, epEntries) ->
+            val groupedEpisodes = CatalogNormalization.collapseResidualDoubleEpisodes(
+                episodesByKey.map { (epKey, epEntries) ->
                 val (firstAnn, epInfo) = epEntries.first()
                 val epMeta = firstAnn.row
                 val saisonNum = epInfo.saison
@@ -1457,7 +1472,8 @@ class SupabaseCatalogRepository {
                     seriesTitle = resolvedTitle,
                     saison = saisonNum,
                     episode = epNum,
-                    workType = workType
+                    workType = workType,
+                    alternateSeriesTitles = listOfNotNull(bestOriginalTitle) + bestAliases
                 )
 
                 GroupedEpisode(
@@ -1477,9 +1493,10 @@ class SupabaseCatalogRepository {
                     codeEpisode = resolvedCodeEpisode
                 )
             }.sortedWith(
-                compareBy<GroupedEpisode> { it.saison }
-                    .thenBy { it.episode }
-                    .thenBy { it.cleTri }
+                    compareBy<GroupedEpisode> { it.saison }
+                        .thenBy { it.episode }
+                        .thenBy { it.cleTri }
+                )
             )
 
             val resolvedSeasons = groupedEpisodes

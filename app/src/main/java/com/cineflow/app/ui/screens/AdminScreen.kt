@@ -236,6 +236,11 @@ fun AdminScreen(
             isLoadingStats = true
             runCatching { AnalyticsRepository.fetchAdminSnapshot(context) }
                 .onSuccess { analyticsSnapshot = it }
+                .onFailure { err ->
+                    if (dataError.isNullOrBlank()) {
+                        dataError = mapAdminError(err)
+                    }
+                }
             isLoadingStats = false
             isLoadingData = false
         }

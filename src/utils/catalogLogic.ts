@@ -73,10 +73,17 @@ function normalizeStreamUrl(raw?: string | null): string {
 }
 
 const TRAILING_EPISODE_BLOCK_RE = /(?:\s*[—–\-:|]+\s*|\s+)S\d{1,2}\s*E\d{1,4}.*$/i;
+const PAREN_OR_BRACKET_SEASON_RE =
+  /\s*[\(\[]\s*(?:Saison|Season|Part|Partie|Cours|Cour|S)\s*(\d{1,2})\s*[\)\]]\s*$/i;
 const EXPLICIT_SEASON_SUFFIX_RE =
   /(?:\s*[—–\-:|]+\s*|\s+)(?:Saison|Season|Part|Partie|Cours|Cour|S)\s*(\d{1,2})\s*$/i;
+const ORDINAL_SEASON_SUFFIX_RE =
+  /(?:\s*[—–\-:|]+\s*|\s+)(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|sixth|6th|seventh|7th|eighth|8th|ninth|9th|tenth|10th)\s+season\s*$/i;
+const FINAL_SEASON_SUFFIX_RE = /(?:\s*[—–\-:|]+\s*|\s+)(?:the\s+)?final\s+season\s*$/i;
+const ACT_SEASON_SUFFIX_RE = /(?:\s*[—–\-:|]+\s*|\s+)Act\s*(II|III|IV|V|[2-9]|1\d)\s*$/i;
 const TRAILING_NUMBER_RE = /^(.{3,}?)\s+(\d{1,2})\s*$/;
 const ROMAN_SEASON_SUFFIX_RE = /^(.{3,}?)\s+(II|III|IV|V)\s*$/;
+const DOUBLE_EPISODE_X_RE = /\b(\d{2,3})\s*[xX]\s*(\d{2,3})\b/;
 const PROTECTED_NUMBER_PREFIX_RE =
   /(?:no\.?|n°|num(?:ero|éro)?|vol\.?|tome|chap(?:itre)?|type|code|area|zone|#)\s*$/i;
 const SCRAPER_PREFIX_RE =
@@ -162,12 +169,49 @@ export function cleanTitleForSearch(title: string): string {
     .trim();
 }
 
+function parseOrdinalSeasonWord(raw: string): number | null {
+  const map: Record<string, number> = {
+    first: 1,
+    '1st': 1,
+    second: 2,
+    '2nd': 2,
+    third: 3,
+    '3rd': 3,
+    fourth: 4,
+    '4th': 4,
+    fifth: 5,
+    '5th': 5,
+    sixth: 6,
+    '6th': 6,
+    seventh: 7,
+    '7th': 7,
+    eighth: 8,
+    '8th': 8,
+    ninth: 9,
+    '9th': 9,
+    tenth: 10,
+    '10th': 10
+  };
+  return map[raw.toLowerCase()] ?? null;
+}
+
 export function stripTrailingSeasonNumber(title: string): {
   baseTitle: string;
   seasonNumber: number | null;
 } {
   const cleaned = normalizeTypography(title);
   if (!cleaned) return { baseTitle: '', seasonNumber: null };
+
+  const parenMatch = cleaned.match(PAREN_OR_BRACKET_SEASON_RE);
+  if (parenMatch) {
+    const foundS = parseInt(parenMatch[1], 10);
+    if (Number.isFinite(foundS) && foundS >= 1 && foundS <= 25) {
+      const stripped = cleaned.slice(0, parenMatch.index).replace(/[\-:|]+\s*$/, '').trim();
+      if (stripped.length >= 2) {
+        return { baseTitle: stripped, seasonNumber: foundS };
+      }
+    }
+  }
 
   const explicitMatch = cleaned.match(EXPLICIT_SEASON_SUFFIX_RE);
   if (explicitMatch) {
@@ -177,6 +221,38 @@ export function stripTrailingSeasonNumber(title: string): {
       if (stripped.length >= 2) {
         return { baseTitle: stripped, seasonNumber: foundS };
       }
+    }
+  }
+
+  const ordinalMatch = cleaned.match(ORDINAL_SEASON_SUFFIX_RE);
+  if (ordinalMatch) {
+    const foundS = parseOrdinalSeasonWord(ordinalMatch[1]);
+    if (foundS && foundS >= 1 && foundS <= 25) {
+      const stripped = cleaned.slice(0, ordinalMatch.index).replace(/[\-:|]+\s*$/, '').trim();
+      if (stripped.length >= 2) {
+        return { baseTitle: stripped, seasonNumber: foundS };
+      }
+    }
+  }
+
+  const actMatch = cleaned.match(ACT_SEASON_SUFFIX_RE);
+  if (actMatch) {
+    const romanMap: Record<string, number> = { II: 2, III: 3, IV: 4, V: 5 };
+    const token = actMatch[1].toUpperCase();
+    const foundS = romanMap[token] ?? parseInt(token, 10);
+    if (Number.isFinite(foundS) && foundS >= 2 && foundS <= 20) {
+      const stripped = cleaned.slice(0, actMatch.index).replace(/[\-:|]+\s*$/, '').trim();
+      if (stripped.length >= 2) {
+        return { baseTitle: stripped, seasonNumber: foundS };
+      }
+    }
+  }
+
+  const finalMatch = cleaned.match(FINAL_SEASON_SUFFIX_RE);
+  if (finalMatch) {
+    const stripped = cleaned.slice(0, finalMatch.index).replace(/[\-:|]+\s*$/, '').trim();
+    if (stripped.length >= 2) {
+      return { baseTitle: stripped, seasonNumber: null };
     }
   }
 
@@ -346,6 +422,23 @@ export function extractSeasonEpisodeFromTitle(
     }
   }
 
+  if (!isFilm && codeOrTitre) {
+    const xMatch = codeOrTitre.match(DOUBLE_EPISODE_X_RE);
+    if (xMatch) {
+      const a = parseInt(xMatch[1], 10);
+      const b = parseInt(xMatch[2], 10);
+      if (a >= 1 && b >= a + 1 && b <= a + 2) {
+        const looksLikeMisparse = (saison === a && episode === b) || (!titleMatch && saison === 0 && episode === 0);
+        if (looksLikeMisparse) {
+          saison = impliedSeasonFromSeries && impliedSeasonFromSeries >= 1 && impliedSeasonFromSeries <= 25
+            ? impliedSeasonFromSeries
+            : 1;
+          episode = a;
+        }
+      }
+    }
+  }
+
   if (episode === 0 && codeOrTitre) {
     const epMatch = codeOrTitre.match(
       /(?:\b(?:Episode|Épisode|Ep|Ép)\.?\s*|-\s*)(\d{1,4})(?=\s*(?:$|VF|VOSTFR|MULTI|VFF|VFQ|VO|\[|\(|-))/i
@@ -498,6 +591,80 @@ export function sortEpisodes(episodes: GroupedEpisode[]): GroupedEpisode[] {
 }
 
 /**
+ * Filet de sécurité anti-fausses-saisons résiduelles (ex: Bleach S52E53, S68E69, S73E74
+ * issus de doubles épisodes 052x053 déjà enregistrés en base).
+ */
+export function collapseResidualDoubleEpisodes(episodes: GroupedEpisode[]): GroupedEpisode[] {
+  if (episodes.length === 0) return episodes;
+  const bySeason = new Map<number, GroupedEpisode[]>();
+  for (const ep of episodes) {
+    const arr = bySeason.get(ep.saison) || [];
+    arr.push(ep);
+    bySeason.set(ep.saison, arr);
+  }
+  const hasSeason1 = (bySeason.get(1)?.length || 0) > 0;
+  const suspectSeasons = new Set<number>();
+  for (const [s, list] of bySeason.entries()) {
+    if (
+      s >= 15 &&
+      list.length >= 1 &&
+      list.length <= 2 &&
+      list.every(ep => ep.episode >= s + 1 && ep.episode <= s + 2) &&
+      (hasSeason1 || s >= 20)
+    ) {
+      suspectSeasons.add(s);
+    }
+  }
+  if (suspectSeasons.size === 0) return episodes;
+
+  const mergedByKey = new Map<string, GroupedEpisode>();
+  const keyBySeasonEp = new Map<string, string>();
+  for (const ep of episodes) {
+    const isSuspect = suspectSeasons.has(ep.saison);
+    const targetSeason = isSuspect ? 1 : ep.saison;
+    const targetEpisode = isSuspect ? ep.saison : ep.episode;
+    const seTag = `S${targetSeason}E${targetEpisode}`;
+    const existingKey = keyBySeasonEp.get(seTag);
+
+    const normalizedEp: GroupedEpisode = !isSuspect
+      ? ep
+      : {
+          ...ep,
+          key: `${ep.key.replace(/::S\d+E\d+$/i, '')}::${seTag}`,
+          saison: targetSeason,
+          episode: targetEpisode,
+          code_episode: `S${String(targetSeason).padStart(2, '0')}E${String(targetEpisode).padStart(2, '0')}`,
+          cle_tri: `${String(targetSeason).padStart(3, '0')}|${String(targetEpisode).padStart(4, '0')}`,
+          episode_title: /^Épisode\s+\d+$/i.test(ep.episode_title)
+            ? `Épisode ${targetEpisode}-${ep.episode}`
+            : ep.episode_title
+        };
+
+    if (!existingKey) {
+      mergedByKey.set(normalizedEp.key, normalizedEp);
+      keyBySeasonEp.set(seTag, normalizedEp.key);
+    } else {
+      const prev = mergedByKey.get(existingKey)!;
+      const lecteursMap = new Map<string, MergedLecteur>();
+      for (const l of [...prev.lecteurs, ...normalizedEp.lecteurs]) {
+        lecteursMap.set(`${l.nom_serveur.toLowerCase()}::${l.url_iframe}`, l);
+      }
+      const mergedLangs = Array.from(new Set([...prev.languages, ...normalizedEp.languages])).sort(
+        (a, b) => getLanguagePriority(a) - getLanguagePriority(b)
+      );
+      mergedByKey.set(existingKey, {
+        ...prev,
+        lecteurs: sortLecteurs(Array.from(lecteursMap.values())),
+        languages: mergedLangs,
+        sourceFilmIds: Array.from(new Set([...prev.sourceFilmIds, ...normalizedEp.sourceFilmIds])),
+        lecteursLoaded: Boolean(prev.lecteursLoaded || normalizedEp.lecteursLoaded)
+      });
+    }
+  }
+  return sortEpisodes(Array.from(mergedByKey.values()));
+}
+
+/**
  * Regroupe les lignes brutes de `public.films` en priorisant `tmdb_id` si résolu,
  * sinon par `(media_type, clé_normalisée_sans_accents_ni_apostrophes_courbes)` puis par `(saison, episode)`.
  */
@@ -529,6 +696,7 @@ export function groupSupabaseCatalog(
       meta: {
         titre_serie: string;
         original_title?: string;
+        aliases: Set<string>;
         type: WorkType;
         poster_url: string;
         backdrop_url: string;
@@ -647,12 +815,18 @@ export function groupSupabaseCatalog(
     const synopsisText = pickString(rawRec, ['synopsis', 'description', 'overview', 'resume']);
     const filmIdStr = String(film.id ?? '').trim();
     const origTitle = pickString(rawRec, ['original_title', 'titre_original']) || undefined;
+    const rowAliases = normalizeGenres(film.aliases);
 
     if (!worksMap.has(workGroupKey)) {
+      const aliasSet = new Set<string>(rowAliases);
+      titleInfo.rawVariants.forEach(v => {
+        if (v && v.toLowerCase() !== rawSeriesTitle.toLowerCase()) aliasSet.add(v);
+      });
       worksMap.set(workGroupKey, {
         meta: {
           titre_serie: rawSeriesTitle,
           original_title: origTitle,
+          aliases: aliasSet,
           type: workType,
           poster_url: posterUrl,
           backdrop_url: backdropUrl,
@@ -668,6 +842,10 @@ export function groupSupabaseCatalog(
       });
     } else {
       const workEntry = worksMap.get(workGroupKey)!;
+      rowAliases.forEach(a => workEntry.meta.aliases.add(a));
+      titleInfo.rawVariants.forEach(v => {
+        if (v) workEntry.meta.aliases.add(v);
+      });
       const preferredSeriesTitle =
         workEntry.meta.titre_serie.length <= rawSeriesTitle.length
           ? workEntry.meta.titre_serie
@@ -783,16 +961,20 @@ export function groupSupabaseCatalog(
       });
     }
 
-    const sortedEpisodes = sortEpisodes(episodes);
-    const sortedSeasons = Array.from(seasonsSet).sort((a, b) => a - b);
+    const collapsedEpisodes = collapseResidualDoubleEpisodes(sortEpisodes(episodes));
+    const sortedSeasons = Array.from(new Set(collapsedEpisodes.map(e => e.saison))).sort((a, b) => a - b);
     const sortedWorkLangs = Array.from(workLanguages).sort(
       (a, b) => getLanguagePriority(a) - getLanguagePriority(b)
+    );
+    const cleanedAliases = Array.from(entry.meta.aliases).filter(
+      a => a.length >= 2 && a.toLowerCase() !== entry.meta.titre_serie.toLowerCase()
     );
 
     works.push({
       id: `work-${workGroupKey.replace(/[^a-z0-9]+/g, '-')}`,
       titre_serie: entry.meta.titre_serie,
       original_title: entry.meta.original_title,
+      aliases: cleanedAliases.length > 0 ? cleanedAliases : undefined,
       type: entry.meta.type,
       poster_url: entry.meta.poster_url,
       backdrop_url: entry.meta.backdrop_url,
@@ -803,8 +985,8 @@ export function groupSupabaseCatalog(
       genres: entry.meta.genres,
       duration: entry.meta.duration,
       tmdb_id: entry.meta.tmdb_id,
-      seasons: sortedSeasons,
-      episodes: sortedEpisodes,
+      seasons: sortedSeasons.length > 0 ? sortedSeasons : [1],
+      episodes: collapsedEpisodes,
       availableLanguages: sortedWorkLangs
     });
   }
@@ -1026,9 +1208,9 @@ export function mergeGroupedWorks(
       }
     }
 
-    const mergedEpisodes = sortEpisodes(Array.from(epMap.values()));
+    const mergedEpisodes = collapseResidualDoubleEpisodes(sortEpisodes(Array.from(epMap.values())));
     const mergedSeasons = Array.from(
-      new Set([...prev.seasons, ...next.seasons, ...mergedEpisodes.map(e => e.saison)])
+      new Set([...mergedEpisodes.map(e => e.saison)])
     )
       .filter(s => s > 0)
       .sort((a, b) => a - b);
@@ -1043,6 +1225,15 @@ export function mergeGroupedWorks(
         ? prevInfo.canonicalTitle
         : nextInfo.canonicalTitle;
 
+    const mergedAliases = Array.from(
+      new Set([
+        ...(prev.aliases || []),
+        ...(next.aliases || []),
+        ...(prev.titre_serie !== preferredTitle ? [prev.titre_serie] : []),
+        ...(next.titre_serie !== preferredTitle ? [next.titre_serie] : [])
+      ])
+    ).filter(a => a.length >= 2);
+
     const merged: GroupedWork = {
       ...prev,
       titre_serie: preferredTitle,
@@ -1050,6 +1241,7 @@ export function mergeGroupedWorks(
         prev.original_title ||
         next.original_title ||
         (next.titre_serie !== preferredTitle ? next.titre_serie : undefined),
+      aliases: mergedAliases.length > 0 ? mergedAliases : undefined,
       poster_url: prev.poster_url || next.poster_url,
       backdrop_url: prev.backdrop_url || next.backdrop_url,
       synopsis: prev.synopsis || next.synopsis,
