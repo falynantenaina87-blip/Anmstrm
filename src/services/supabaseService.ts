@@ -15,7 +15,9 @@ import {
   normalizeTextForSearch,
   stripTrailingSeasonNumber,
   buildSupabaseIlikeWildcardPattern,
-  extractSeriesTitleAndImpliedSeason
+  extractSeriesTitleAndImpliedSeason,
+  isTmdbAnimationCandidate,
+  selectBestTmdbAnimeCandidate
 } from '../utils/catalogLogic';
 import { sortWorksAtoZ, stripVisualAssetsForHome } from '../utils/catalogCache';
 
@@ -167,10 +169,16 @@ export async function fetchTmdbMetadataWithFallback(
 
   if (work.tmdb_id) {
     const byPreferred = await fetcher(`/${preferredType}/${work.tmdb_id}?language=fr-FR`, apiKey);
-    const data =
-      byPreferred.data ||
-      (await fetcher(`/${fallbackType}/${work.tmdb_id}?language=fr-FR`, apiKey)).data;
-    if (data) return extract(data);
+    const preferredData = byPreferred.data;
+    if (preferredData && (!Array.isArray(preferredData.genres) || isTmdbAnimationCandidate(preferredData))) {
+      return extract(preferredData);
+    }
+    if (preferredType === 'movie') {
+      const byFallback = (await fetcher(`/${fallbackType}/${work.tmdb_id}?language=fr-FR`, apiKey)).data;
+      if (byFallback && (!Array.isArray(byFallback.genres) || isTmdbAnimationCandidate(byFallback))) {
+        return extract(byFallback);
+      }
+    }
   }
 
   const cleanedPrimary = cleanTitleForSearch(work.titre_serie);
@@ -198,17 +206,19 @@ export async function fetchTmdbMetadataWithFallback(
     }
     endpoints.push(
       `/search/${preferredType}?query=${encoded}&language=fr-FR&include_adult=false`,
-      `/search/multi?query=${encoded}&language=fr-FR&include_adult=false`,
       `/search/${preferredType}?query=${encoded}&include_adult=false`
     );
 
     for (const ep of endpoints) {
       const { data: res } = await fetcher(ep, apiKey);
-      const results = (
-        Array.isArray(res?.results) ? (res?.results as Record<string, unknown>[]) : []
-      ).filter(r => r.media_type !== 'person');
-      const best =
-        results.find(r => typeof r.poster_path === 'string' && r.poster_path) || results[0];
+      const results = Array.isArray(res?.results) ? (res?.results as Record<string, unknown>[]) : [];
+      const best = selectBestTmdbAnimeCandidate(
+        results,
+        preferredType,
+        queryTitle,
+        work.has_explicit_year,
+        work.release_year
+      );
       if (best) return best;
     }
     return null;

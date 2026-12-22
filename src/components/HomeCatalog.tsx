@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { GroupedWork } from '../types';
 import { smartSearchWorks } from '../utils/catalogLogic';
 import { ResumeWorkItem } from '../utils/resumeHelper';
+import { CachedAnimePosterEntry, fetchAnimePosterFromFirestore } from '../services/communityService';
 import { AnimeFilterSection } from './Navbar';
 import {
   AlertCircle,
@@ -760,6 +761,40 @@ const AtoZCatalogList: React.FC<{
   onLoadMore,
   loadMoreLabel
 }) => {
+  const [cachedPosters, setCachedPosters] = useState<Record<string, CachedAnimePosterEntry>>({});
+  const fetchedIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const missing = works
+      .slice(0, 24)
+      .filter(w => !w.poster_url && !fetchedIdsRef.current.has(w.id));
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    missing.forEach(w => fetchedIdsRef.current.add(w.id));
+
+    void (async () => {
+      const results = await Promise.all(
+        missing.map(async w => {
+          const entry = await fetchAnimePosterFromFirestore(w.id);
+          return entry ? ([w.id, entry] as const) : null;
+        })
+      );
+      if (cancelled) return;
+      const updates: Record<string, CachedAnimePosterEntry> = {};
+      for (const pair of results) {
+        if (pair) updates[pair[0]] = pair[1];
+      }
+      if (Object.keys(updates).length > 0) {
+        setCachedPosters(prev => ({ ...prev, ...updates }));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [works]);
+
   if (works.length === 0) {
     return (
       <div className="text-center py-14 bg-[var(--as-surface)] text-[var(--as-surface-text)] rounded-[28px] border border-white/10">
@@ -778,10 +813,16 @@ const AtoZCatalogList: React.FC<{
         >
           {works.map(work => {
             const initial = work.titre_serie.trim().charAt(0).toUpperCase() || 'A';
+            const cachedMeta = cachedPosters[work.id];
+            const posterUrl = work.poster_url || cachedMeta?.posterUrl || '';
+            const displayYear =
+              cachedMeta?.releaseYear && cachedMeta.releaseYear > 1900
+                ? cachedMeta.releaseYear
+                : work.release_year;
             const cachedEpCount = work.episodesCached ? work.episodes.length : 0;
             const isFav = favoriteIds.has(work.id);
             const meta = [
-              work.release_year > 1900 ? String(work.release_year) : null,
+              displayYear > 1900 ? String(displayYear) : null,
               work.seasons.length > 0
                 ? `${work.seasons.length} ${work.seasons.length > 1 ? 'saisons' : 'saison'}`
                 : null,
@@ -804,9 +845,18 @@ const AtoZCatalogList: React.FC<{
                   aria-label={`Ouvrir ${work.titre_serie}`}
                   className="flex items-center gap-3.5 min-w-0 flex-1 text-left cursor-pointer"
                 >
-                  <span className="w-10 h-10 rounded-full bg-[var(--as-surface-muted)] border border-white/10 font-display font-bold text-sm text-[var(--as-gold)] flex items-center justify-center shrink-0">
-                    {initial}
-                  </span>
+                  {posterUrl ? (
+                    <img
+                      src={posterUrl}
+                      alt={work.titre_serie}
+                      loading="lazy"
+                      className="w-11 h-[60px] rounded-xl object-cover bg-[var(--as-surface-muted)] border border-white/10 shrink-0"
+                    />
+                  ) : (
+                    <span className="w-11 h-[60px] rounded-xl bg-[var(--as-surface-muted)] border border-white/10 font-display font-bold text-sm text-[var(--as-gold)] flex items-center justify-center shrink-0">
+                      {initial}
+                    </span>
+                  )}
                   <div className="min-w-0 flex-1">
                     <h4 className="font-display font-semibold text-sm md:text-base text-[var(--as-surface-text)] truncate">
                       {work.titre_serie}

@@ -1131,3 +1131,35 @@ export async function saveAppUpdateConfigAsAdmin(
   }
 }
 
+export interface CachedAnimePosterEntry {
+  workId: string;
+  posterUrl: string;
+  backdropUrl: string;
+  releaseYear: number;
+  rating: number;
+}
+
+export async function fetchAnimePosterFromFirestore(
+  workId: string
+): Promise<CachedAnimePosterEntry | null> {
+  const safeId = sanitizeId(workId, 128);
+  if (!safeId) return null;
+  try {
+    const snap = await getDoc(doc(db, 'anime_posters', safeId));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const posterUrl = cleanHttpsUrl(String(data.posterUrl || ''));
+    if (!posterUrl) return null;
+    return {
+      workId: safeId,
+      posterUrl,
+      backdropUrl: cleanHttpsUrl(String(data.backdropUrl || '')) || posterUrl,
+      releaseYear: Number(data.releaseYear || 0),
+      rating: Number(data.rating || 0)
+    };
+  } catch {
+    return null;
+  }
+}
+
+

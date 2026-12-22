@@ -1524,6 +1524,25 @@ private fun AnimstreamApp() {
         isSearchingRemote = false
     }
 
+    val hydratedSearchIds = remember { mutableSetOf<String>() }
+    LaunchedEffect(searchResults) {
+        val list = searchResults ?: return@LaunchedEffect
+        val missing = list
+            .asSequence()
+            .filter { it.posterUrl.isBlank() && it.id !in hydratedSearchIds }
+            .take(24)
+            .toList()
+        if (missing.isEmpty()) return@LaunchedEffect
+        missing.forEach { hydratedSearchIds.add(it.id) }
+        val updates = runCatching {
+            repository.hydrateWorksPostersFromCache(context, missing, maxItems = 24)
+        }.getOrDefault(emptyMap())
+        if (updates.isNotEmpty()) {
+            searchResults = searchResults?.map { updates[it.id] ?: it }
+            catalog = catalog.map { updates[it.id] ?: it }
+        }
+    }
+
     BackHandler(enabled = showAdminScreen || isExtracting || selectedEpisode != null || inlinePlaybackState != null || selectedWork != null || searchQuery.isNotBlank()) {
         when {
             showAdminScreen -> showAdminScreen = false
@@ -3834,14 +3853,19 @@ private fun WorkCompactRow(
             val rowCtx = LocalContext.current
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .width(44.dp)
+                    .height(60.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(
                         Brush.linearGradient(
                             colors = listOf(aura.surfaceTint, theme.surfaceMuted)
                         )
                     )
-                    .border(1.dp, aura.primary.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
+                    .border(
+                        1.dp,
+                        if (work.posterUrl.isNotBlank()) theme.textOnSurface.copy(alpha = 0.16f) else aura.primary.copy(alpha = 0.55f),
+                        RoundedCornerShape(10.dp)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 if (work.posterUrl.isNotBlank()) {
@@ -3849,7 +3873,7 @@ private fun WorkCompactRow(
                         model = remember(work.posterUrl) {
                             ImageRequest.Builder(rowCtx)
                                 .data(work.posterUrl)
-                                .size(120, 160)
+                                .size(132, 180)
                                 .crossfade(true)
                                 .build()
                         },

@@ -1268,3 +1268,93 @@ export function mergeGroupedWorks(
   return Array.from(bySurvivorId.values());
 }
 
+export const TMDB_ANIMATION_GENRE_ID = 16;
+
+function getTmdbGenreIds(item: Record<string, unknown>): number[] {
+  if (Array.isArray(item.genre_ids)) {
+    return item.genre_ids
+      .map(id => (typeof id === 'number' ? id : Number(id)))
+      .filter(id => Number.isFinite(id));
+  }
+  if (Array.isArray(item.genres)) {
+    return item.genres
+      .map(g => {
+        if (g && typeof g === 'object' && 'id' in g) {
+          const raw = (g as Record<string, unknown>).id;
+          return typeof raw === 'number' ? raw : Number(raw);
+        }
+        return NaN;
+      })
+      .filter(id => Number.isFinite(id));
+  }
+  return [];
+}
+
+export function isTmdbAnimationCandidate(item: Record<string, unknown>): boolean {
+  const genres = getTmdbGenreIds(item);
+  return genres.includes(TMDB_ANIMATION_GENRE_ID);
+}
+
+export function selectBestTmdbAnimeCandidate(
+  results: Record<string, unknown>[],
+  preferredType: 'tv' | 'movie',
+  targetTitle?: string,
+  hasExplicitYear = false,
+  releaseYear?: number
+): Record<string, unknown> | null {
+  const targetKey = targetTitle ? normalizeSeriesGroupingKey(targetTitle) : '';
+  const scored: Array<{ item: Record<string, unknown>; score: number }> = [];
+
+  for (const item of results) {
+    const rawMediaType = typeof item.media_type === 'string' ? item.media_type : '';
+    if (rawMediaType === 'person') continue;
+    // Strict media type guard: TV anime series must NEVER match a movie poster
+    if (rawMediaType && rawMediaType !== preferredType) continue;
+    // Strict animation genre guard (TMDB genre 16 = Animation)
+    if (!isTmdbAnimationCandidate(item)) continue;
+
+    let score = 0;
+
+    const originCountries = Array.isArray(item.origin_country)
+      ? item.origin_country.map(c => String(c).toUpperCase())
+      : [];
+    const origLang = typeof item.original_language === 'string' ? item.original_language.toLowerCase() : '';
+    if (originCountries.includes('JP') || origLang === 'ja') {
+      score += 50;
+    }
+
+    if (typeof item.poster_path === 'string' && item.poster_path.trim().length > 0) {
+      score += 20;
+    }
+
+    if (targetKey) {
+      const names = [item.name, item.original_name, item.title, item.original_title]
+        .filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
+        .map(n => normalizeSeriesGroupingKey(n));
+      if (names.some(n => n === targetKey)) {
+        score += 15;
+      } else if (names.some(n => n.includes(targetKey) || targetKey.includes(n))) {
+        score += 6;
+      }
+    }
+
+    if (hasExplicitYear && releaseYear && releaseYear > 1900) {
+      const rawDate = String(item.first_air_date || item.release_date || '');
+      const itemYear = parseInt(rawDate.slice(0, 4), 10);
+      if (itemYear === releaseYear) {
+        score += 10;
+      }
+    }
+
+    const pop = typeof item.popularity === 'number' && Number.isFinite(item.popularity) ? item.popularity : 0;
+    score += Math.min(5, pop / 100);
+
+    scored.push({ item, score });
+  }
+
+  if (scored.length === 0) return null;
+  scored.sort((a, b) => b.score - a.score);
+  return scored[0].item;
+}
+
+

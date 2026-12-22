@@ -1684,6 +1684,83 @@ class SupabaseCatalogRepository {
         applyEnrichedMetadata(work, resolved)
     }
 
+    /**
+     * Hydrate les affiches manquantes des résultats de recherche depuis le cache local Room
+     * puis Cloud Firestore `/anime_posters/{workId}` uniquement (0 appel TMDB).
+     */
+    suspend fun hydrateWorksPostersFromCache(
+        context: Context,
+        works: List<GroupedWork>,
+        maxItems: Int = 24
+    ): Map<String, GroupedWork> = withContext(Dispatchers.IO) {
+        val candidates = works
+            .asSequence()
+            .filter { it.posterUrl.isBlank() }
+            .distinctBy { it.id }
+            .take(maxItems.coerceIn(1, 40))
+            .toList()
+        if (candidates.isEmpty()) return@withContext emptyMap()
+
+        val db = runCatching { AppDatabase.getDatabase(context) }.getOrNull()
+        val hasFirestore = FirebaseCommunityClient.isConfigured(context)
+        val updated = ConcurrentHashMap<String, GroupedWork>()
+
+        coroutineScope {
+            candidates.map { work ->
+                async {
+                    if (db != null) {
+                        val cachedRoom = runCatching { db.cachedWorkDao().getById(work.id) }.getOrNull()
+                        if (cachedRoom != null && cachedRoom.posterUrl.isNotBlank()) {
+                            updated[work.id] = applyEnrichedMetadata(
+                                work,
+                                EnrichedMetadata(
+                                    posterUrl = cachedRoom.posterUrl,
+                                    backdropUrl = cachedRoom.backdropUrl.ifBlank { cachedRoom.posterUrl },
+                                    synopsis = cachedRoom.synopsis,
+                                    tmdbId = cachedRoom.tmdbId,
+                                    rating = cachedRoom.rating.takeIf { it > 0.0 },
+                                    releaseYear = cachedRoom.releaseYear.takeIf { it > 1900 }
+                                )
+                            )
+                            return@async
+                        }
+                    }
+
+                    if (!hasFirestore) return@async
+                    val fsEntry = runCatching {
+                        CommunityRepository.fetchAnimePoster(context, work.id)
+                    }.getOrNull() ?: return@async
+                    if (fsEntry.posterUrl.isBlank()) return@async
+
+                    val meta = EnrichedMetadata(
+                        posterUrl = fsEntry.posterUrl,
+                        backdropUrl = fsEntry.backdropUrl.ifBlank { fsEntry.posterUrl },
+                        synopsis = fsEntry.synopsis,
+                        tmdbId = fsEntry.tmdbId.takeIf { it > 0 },
+                        rating = fsEntry.rating.takeIf { it > 0.0 },
+                        releaseYear = fsEntry.releaseYear.takeIf { it > 1900 },
+                        source = fsEntry.source
+                    )
+                    if (db != null) {
+                        runCatching {
+                            db.cachedWorkDao().updateEnrichedMetadata(
+                                id = work.id,
+                                posterUrl = meta.posterUrl,
+                                backdropUrl = meta.backdropUrl,
+                                synopsis = meta.synopsis,
+                                tmdbId = meta.tmdbId,
+                                rating = meta.rating ?: 0.0,
+                                releaseYear = meta.releaseYear ?: 0
+                            )
+                        }
+                    }
+                    updated[work.id] = applyEnrichedMetadata(work, meta)
+                }
+            }.forEach { it.await() }
+        }
+        updated.toMap()
+    }
+
     private fun normalizeImageUrl(raw: String, isBackdrop: Boolean): String {
         val clean = raw.trim()
         if (clean.isBlank() || clean.equals("null", ignoreCase = true)) return ""
@@ -1879,16 +1956,80 @@ class SupabaseCatalogRepository {
         )
     }
 
+    private fun isTmdbAnimationCandidate(item: JsonObject): Boolean {
+        val genreIds = item["genre_ids"]?.jsonArray
+        if (genreIds != null) {
+            return genreIds.any { it.jsonPrimitive.intOrNull == 16 }
+        }
+        val genres = item["genres"]?.jsonArray
+        if (genres != null) {
+            return genres.any { elem ->
+                runCatching { elem.jsonObject["id"]?.jsonPrimitive?.intOrNull }.getOrNull() == 16
+            }
+        }
+        return false
+    }
+
+    private fun selectBestTmdbAnimeCandidate(
+        results: List<JsonObject>,
+        preferredType: String,
+        targetTitle: String,
+        hasExplicitYear: Boolean,
+        releaseYear: Int
+    ): JsonObject? {
+        val targetKey = CatalogNormalization.normalizeSeriesGroupingKey(targetTitle)
+        return results
+            .asSequence()
+            .filter { item ->
+                val rawType = item["media_type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (rawType == "person") return@filter false
+                if (rawType.isNotBlank() && rawType != preferredType) return@filter false
+                isTmdbAnimationCandidate(item)
+            }
+            .maxByOrNull { item ->
+                var score = 0.0
+                val originCountries = item["origin_country"]?.jsonArray
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull?.uppercase() }
+                    .orEmpty()
+                val origLang = item["original_language"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                if ("JP" in originCountries || origLang == "ja") score += 50.0
+                if (!item["poster_path"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) score += 20.0
+                if (targetKey.isNotBlank()) {
+                    val names = listOf("name", "original_name", "title", "original_title")
+                        .mapNotNull { item[it]?.jsonPrimitive?.contentOrNull }
+                        .map { CatalogNormalization.normalizeSeriesGroupingKey(it) }
+                    when {
+                        names.any { it == targetKey } -> score += 15.0
+                        names.any { it.contains(targetKey) || targetKey.contains(it) } -> score += 6.0
+                    }
+                }
+                if (hasExplicitYear && releaseYear > 1900) {
+                    val dateStr = item["first_air_date"]?.jsonPrimitive?.contentOrNull
+                        ?: item["release_date"]?.jsonPrimitive?.contentOrNull
+                        ?: ""
+                    if (dateStr.take(4).toIntOrNull() == releaseYear) score += 10.0
+                }
+                val pop = item["popularity"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+                score += (pop / 100.0).coerceAtMost(5.0)
+                score
+            }
+    }
+
     private fun fetchFromTmdb(work: GroupedWork, apiKey: String): EnrichedMetadata? {
         val preferredType = if (work.type == "film" || work.type == "movie") "movie" else "tv"
         val fallbackType = if (preferredType == "movie") "tv" else "movie"
 
         val tmdbId = work.tmdbId
         if (tmdbId != null && tmdbId > 0) {
-            val byId = tmdbGet("/$preferredType/$tmdbId?language=fr-FR", apiKey)
-                ?: tmdbGet("/$fallbackType/$tmdbId?language=fr-FR", apiKey)
-            if (byId != null) {
-                return extractTmdbMeta(byId)
+            val byPreferred = tmdbGet("/$preferredType/$tmdbId?language=fr-FR", apiKey)
+            if (byPreferred != null && (byPreferred["genres"] == null || isTmdbAnimationCandidate(byPreferred))) {
+                return extractTmdbMeta(byPreferred)
+            }
+            if (preferredType == "movie") {
+                val byFallback = tmdbGet("/$fallbackType/$tmdbId?language=fr-FR", apiKey)
+                if (byFallback != null && (byFallback["genres"] == null || isTmdbAnimationCandidate(byFallback))) {
+                    return extractTmdbMeta(byFallback)
+                }
             }
         }
 
@@ -1911,22 +2052,20 @@ class SupabaseCatalogRepository {
                     add("/search/$preferredType?query=$encoded$yearParam&language=fr-FR&include_adult=false")
                 }
                 add("/search/$preferredType?query=$encoded&language=fr-FR&include_adult=false")
-                add("/search/multi?query=$encoded&language=fr-FR&include_adult=false")
                 add("/search/$preferredType?query=$encoded&include_adult=false")
             }
             for (endpoint in searchEndpoints) {
                 val res = tmdbGet(endpoint, apiKey) ?: continue
-                val results = res["results"]?.jsonArray ?: continue
-                val validItems = results
-                    .mapNotNull { runCatching { it.jsonObject }.getOrNull() }
-                    .filter { item ->
-                        item["media_type"]?.jsonPrimitive?.contentOrNull != "person"
-                    }
-
-                val bestItem = validItems.firstOrNull { item ->
-                    !item["poster_path"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
-                } ?: validItems.firstOrNull()
-
+                val results = res["results"]?.jsonArray
+                    ?.mapNotNull { runCatching { it.jsonObject }.getOrNull() }
+                    ?: continue
+                val bestItem = selectBestTmdbAnimeCandidate(
+                    results = results,
+                    preferredType = preferredType,
+                    targetTitle = queryTitle,
+                    hasExplicitYear = work.hasExplicitYear,
+                    releaseYear = work.releaseYear
+                )
                 if (bestItem != null) return bestItem
             }
             return null
@@ -2389,19 +2528,21 @@ class SupabaseCatalogRepository {
         val apiKey = SupabaseManager.tmdbApiKey
         if (apiKey.isBlank()) return emptySet<Int>() to emptySet()
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val res = tmdbGet("/search/multi?query=$encoded&language=fr-FR&include_adult=false", apiKey)
-            ?: return emptySet<Int>() to emptySet()
-        val results = res["results"]?.jsonArray ?: return emptySet<Int>() to emptySet()
-
         val ids = LinkedHashSet<Int>()
         val titles = LinkedHashSet<String>()
-        results.take(6).forEach { elem ->
-            val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@forEach
-            val mediaType = obj["media_type"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            if (mediaType == "person") return@forEach
-            obj["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }?.let(ids::add)
-            listOf("title", "original_title", "name", "original_name").forEach { field ->
-                obj[field]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.length >= 2 }?.let(titles::add)
+        listOf(
+            "/search/tv?query=$encoded&language=fr-FR&include_adult=false",
+            "/search/movie?query=$encoded&language=fr-FR&include_adult=false"
+        ).forEach { endpoint ->
+            val res = tmdbGet(endpoint, apiKey) ?: return@forEach
+            val results = res["results"]?.jsonArray ?: return@forEach
+            results.take(8).forEach { elem ->
+                val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@forEach
+                if (!isTmdbAnimationCandidate(obj)) return@forEach
+                obj["id"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }?.let(ids::add)
+                listOf("title", "original_title", "name", "original_name").forEach { field ->
+                    obj[field]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.length >= 2 }?.let(titles::add)
+                }
             }
         }
         return ids to titles

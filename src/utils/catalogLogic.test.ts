@@ -16,7 +16,8 @@ import {
   normalizeSeriesGroupingKey,
   normalizeTextForSearch,
   stripTrailingSeasonNumber,
-  buildSupabaseIlikeWildcardPattern
+  buildSupabaseIlikeWildcardPattern,
+  selectBestTmdbAnimeCandidate
 } from './catalogLogic';
 import {
   CATALOG_CACHE_SCHEMA_VERSION,
@@ -1216,7 +1217,10 @@ test('trailing season number groups to Season 2 and TMDB fallback retries withou
                 poster_path: '/returner.jpg',
                 backdrop_path: '/returner_bg.jpg',
                 overview: 'Desir Arman...',
-                media_type: 'tv'
+                media_type: 'tv',
+                genre_ids: [16, 10759],
+                origin_country: ['JP'],
+                original_language: 'ja'
               }
             ]
           }
@@ -1492,6 +1496,66 @@ test('groupSupabaseCatalog collapses residual Bleach-like false seasons S52E53 a
   assert.equal(diamondWorks[0].episodes.length, 3);
   assert.ok(diamondWorks[0].aliases?.includes('Ace of Diamond'));
 });
+
+test('selectBestTmdbAnimeCandidate excludes live-action movies and prioritizes Japanese anime (genre 16)', async () => {
+  const mixedResults = [
+    {
+      id: 1,
+      title: 'Bleach',
+      media_type: 'movie',
+      genre_ids: [28, 14], // live-action movie
+      poster_path: '/live_action_movie.jpg'
+    },
+    {
+      id: 2,
+      name: 'Bleach Live',
+      media_type: 'tv',
+      genre_ids: [18], // live-action TV show
+      poster_path: '/live_action_tv.jpg'
+    },
+    {
+      id: 3,
+      name: 'Bleach',
+      media_type: 'tv',
+      genre_ids: [16, 10759],
+      origin_country: ['US'],
+      original_language: 'en',
+      poster_path: '/western_cartoon.jpg'
+    },
+    {
+      id: 4,
+      name: 'Bleach',
+      media_type: 'tv',
+      genre_ids: [16, 10759],
+      origin_country: ['JP'],
+      original_language: 'ja',
+      poster_path: '/bleach_anime.jpg'
+    }
+  ];
+
+  const pickedTv = selectBestTmdbAnimeCandidate(mixedResults, 'tv', 'Bleach');
+  assert.ok(pickedTv);
+  assert.equal(pickedTv.id, 4);
+
+  // Live-action-only results must return null for anime
+  const onlyLiveAction = mixedResults.slice(0, 2);
+  assert.equal(selectBestTmdbAnimeCandidate(onlyLiveAction, 'tv', 'Bleach'), null);
+  assert.equal(selectBestTmdbAnimeCandidate(onlyLiveAction, 'movie', 'Bleach'), null);
+
+  // Ensure fetchTmdbMetadataWithFallback never calls /search/multi for anime series
+  const calledPaths: string[] = [];
+  const res = await fetchTmdbMetadataWithFallback(
+    { titre_serie: 'Bleach', type: 'anime', has_explicit_year: false, release_year: 0 },
+    'test-key',
+    async path => {
+      calledPaths.push(path);
+      return { status: 200, data: { results: onlyLiveAction } };
+    }
+  );
+  assert.equal(res, null);
+  assert.equal(calledPaths.some(p => p.includes('/search/multi')), false);
+});
+
 
 
 
