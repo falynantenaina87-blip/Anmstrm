@@ -1232,6 +1232,11 @@ fun AdminScreen(
                         analyticsSnapshot = (analyticsSnapshot ?: AdminAnalyticsSnapshot()).copy(
                             publishedRating = updated
                         )
+                    },
+                    onMonthlyAwardUpdated = { award ->
+                        analyticsSnapshot = (analyticsSnapshot ?: AdminAnalyticsSnapshot()).copy(
+                            monthlyAward = award
+                        )
                     }
                 )
             } else {

@@ -12,8 +12,10 @@ import {
   RotateCcw,
   ListVideo,
   ArrowLeft,
-  ChevronRight
+  ChevronRight,
+  Share2
 } from 'lucide-react';
+import { TransferModal } from './TransferModal';
 
 interface DownloadsViewProps {
   downloads: DownloadItem[];
@@ -31,6 +33,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
   onResumeAll
 }) => {
   const [selectedPlaylistKey, setSelectedPlaylistKey] = useState<string | null>(null);
+  const [showTransferModal, setShowTransferModal] = useState(false);
 
   const playlists = useMemo(() => groupDownloadsByAnimePlaylists(downloads), [downloads]);
 
@@ -76,6 +79,16 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
             {(activeCount > 0 || queuedCount > 0) &&
               ` · ${activeCount}/2 en cours · ${queuedCount} en attente`}
           </p>
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={() => setShowTransferModal(true)}
+              className="min-h-[42px] px-5 rounded-full bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
+            >
+              <Share2 className="w-4 h-4" />
+              <span>Transférer</span>
+            </button>
+          </div>
         </div>
 
         <div className="bg-[var(--as-surface-muted)] border border-white/10 rounded-2xl p-4 w-full md:w-72 space-y-2.5">
@@ -93,6 +106,10 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
           </div>
         </div>
       </div>
+
+      {showTransferModal && (
+        <TransferModal downloads={downloads} onClose={() => setShowTransferModal(false)} />
+      )}
 
       {downloads.length === 0 ? (
         <div className="text-center py-20 bg-[var(--as-surface)] text-[var(--as-surface-text)] rounded-[28px] border border-white/10 shadow-lg">

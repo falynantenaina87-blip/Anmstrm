@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.sp
 import com.cineflow.app.data.repository.AdminAnalyticsSnapshot
 import com.cineflow.app.data.repository.AnalyticsDailyItem
 import com.cineflow.app.data.repository.AnalyticsRepository
+import com.cineflow.app.data.repository.AnalyticsUserItem
+import com.cineflow.app.data.repository.MonthlyAwardConfig
 import com.cineflow.app.data.repository.PublishedRatingConfig
 import com.cineflow.app.ui.components.formatCommunityDate
 import com.cineflow.app.ui.theme.LocalAnimstreamTheme
@@ -37,6 +39,54 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+private enum class LeaderboardPeriod(val label: String, val windowMs: Long?) {
+    SEVEN_DAYS("7 jours", 7L * 24L * 60L * 60L * 1000L),
+    THIRTY_DAYS("1 mois", 30L * 24L * 60L * 60L * 1000L),
+    ALL_TIME("Depuis le début", null)
+}
+
+private data class UserLeaderboardEntry(
+    val rank: Int,
+    val user: AnalyticsUserItem,
+    val score: Int
+)
+
+private fun computeUserActivityScore(user: AnalyticsUserItem): Int {
+    val watched = user.watchedCount.coerceAtLeast(0)
+    val downloaded = user.downloadedCount.coerceAtLeast(0)
+    val activeDays = user.activeDaysCount.coerceAtLeast(0)
+    return watched * 1 + downloaded * 2 + activeDays * 3
+}
+
+private fun buildUserLeaderboard(
+    users: List<AnalyticsUserItem>,
+    period: LeaderboardPeriod,
+    nowMs: Long = System.currentTimeMillis(),
+    limit: Int = 10
+): List<UserLeaderboardEntry> {
+    val maxAgeMs = period.windowMs
+    return users
+        .asSequence()
+        .filter { it.visitorId.isNotBlank() }
+        .filter { user ->
+            maxAgeMs == null || (user.lastActiveAt > 0L && nowMs - user.lastActiveAt <= maxAgeMs)
+        }
+        .map { user -> user to computeUserActivityScore(user) }
+        .sortedWith(
+            compareByDescending<Pair<AnalyticsUserItem, Int>> { it.second }
+                .thenByDescending { it.first.watchedCount }
+                .thenByDescending { it.first.downloadedCount }
+                .thenByDescending { it.first.activeDaysCount }
+                .thenByDescending { it.first.lastActiveAt }
+                .thenBy { it.first.visitorLabel.lowercase(Locale.FRANCE) }
+        )
+        .take(limit.coerceIn(1, 50))
+        .mapIndexed { idx, (user, score) ->
+            UserLeaderboardEntry(rank = idx + 1, user = user, score = score)
+        }
+        .toList()
+}
 
 private fun formatScore(score: Double): String {
     if (score <= 0.0) return "—"
@@ -52,7 +102,8 @@ fun AdminStatsSection(
     totalCommentsCount: Int,
     unrepliedCommentsCount: Int,
     onRefresh: () -> Unit,
-    onPublishedUpdated: (PublishedRatingConfig) -> Unit
+    onPublishedUpdated: (PublishedRatingConfig) -> Unit,
+    onMonthlyAwardUpdated: (MonthlyAwardConfig) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -62,6 +113,9 @@ fun AdminStatsSection(
     val subtle = theme.textOnSurface.copy(alpha = 0.56f)
 
     var selectedDays by remember { mutableIntStateOf(14) }
+    var leaderboardPeriod by remember { mutableStateOf(LeaderboardPeriod.THIRTY_DAYS) }
+    var isSendingAward by remember { mutableStateOf(false) }
+    var awardMessageDraft by remember { mutableStateOf("") }
     var publishMessage by remember(snapshot?.publishedRating?.message) {
         mutableStateOf(
             snapshot?.publishedRating?.message?.ifBlank { "Merci pour vos retours sur Animstream !" }
@@ -110,7 +164,11 @@ fun AdminStatsSection(
     }
 
     val data = snapshot ?: AdminAnalyticsSnapshot()
-    val totalUsers = data.users.size
+    val identifiedUsers = remember(data.users) { data.users.filter { it.visitorId.isNotBlank() } }
+    val leaderboard = remember(identifiedUsers, leaderboardPeriod) {
+        buildUserLeaderboard(identifiedUsers, leaderboardPeriod, System.currentTimeMillis(), 10)
+    }
+    val totalUsers = identifiedUsers.size
     val retentionPct = if (totalUsers > 0) ((data.activeUsersCount.toDouble() / totalUsers) * 100.0).roundToInt() else 0
     val androidPct = if (totalUsers > 0) ((data.androidUsersCount.toDouble() / totalUsers) * 100.0).roundToInt() else 0
     val webPct = if (totalUsers > 0) (100 - androidPct).coerceAtLeast(0) else 0
@@ -161,9 +219,16 @@ fun AdminStatsSection(
             }
         }
 
-        // KPI cards grid (2x2 + rating banner)
+        // KPI cards grid (total identified users + 2x2)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatKpiCard(
+                    title = "Utilisateurs (avec identifiant)",
+                    value = totalUsers.toString(),
+                    subtitle = "${data.activeUsersCount} actifs · ${data.inactiveUsersCount} inactifs · Android ${data.androidUsersCount} · Web ${data.webUsersCount}",
+                    accentColor = Color(0xFF38BDF8),
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -190,7 +255,7 @@ fun AdminStatsSection(
                     StatKpiCard(
                         title = "Actifs (7j)",
                         value = data.activeUsersCount.toString(),
-                        subtitle = "$retentionPct% sur $totalUsers users",
+                        subtitle = "$retentionPct% sur $totalUsers avec ID",
                         accentColor = Color(0xFF34D399),
                         modifier = Modifier.weight(1f)
                     )
@@ -198,7 +263,7 @@ fun AdminStatsSection(
                         title = "Inactifs (>7j)",
                         value = data.inactiveUsersCount.toString(),
                         subtitle = "Android $androidPct% · Web $webPct%",
-                        accentColor = Color(0xFF38BDF8),
+                        accentColor = Color(0xFFFBBF24),
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -324,6 +389,67 @@ fun AdminStatsSection(
                 unitLabel = "téléch.",
                 barColor = Color(0xFFFBBF24),
                 emptyText = "Aucun téléchargement enregistré pour le moment."
+            )
+        }
+
+        // Active Users Leaderboard
+        item {
+            val currentMonthKey = remember { AnalyticsRepository.formatMonthKey() }
+            val monthlyLeader = remember(identifiedUsers) {
+                buildUserLeaderboard(identifiedUsers, LeaderboardPeriod.THIRTY_DAYS, System.currentTimeMillis(), 1).firstOrNull()
+            }
+            val effectiveAwardMsg = if (awardMessageDraft.isNotBlank()) {
+                awardMessageDraft
+            } else if (monthlyLeader != null) {
+                AnalyticsRepository.buildDefaultMonthlyAwardMessage(
+                    winnerLabel = monthlyLeader.user.visitorLabel,
+                    monthKey = currentMonthKey,
+                    score = monthlyLeader.score
+                )
+            } else {
+                ""
+            }
+            UserActivityLeaderboardCard(
+                entries = leaderboard,
+                selectedPeriod = leaderboardPeriod,
+                onSelectPeriod = { leaderboardPeriod = it },
+                currentMonthKey = currentMonthKey,
+                monthlyAward = data.monthlyAward,
+                monthlyLeader = monthlyLeader,
+                awardMessage = effectiveAwardMsg,
+                isSendingAward = isSendingAward,
+                onAwardMessageChange = { awardMessageDraft = it },
+                onSendMonthlyAward = {
+                    if (monthlyLeader != null && !isSendingAward) {
+                        scope.launch {
+                            isSendingAward = true
+                            runCatching {
+                                AnalyticsRepository.sendMonthlyAwardNotificationAsAdmin(
+                                    context = context,
+                                    winner = monthlyLeader.user,
+                                    winnerScore = monthlyLeader.score,
+                                    monthKey = currentMonthKey,
+                                    message = effectiveAwardMsg
+                                )
+                            }.onSuccess { saved ->
+                                onMonthlyAwardUpdated(saved)
+                                awardMessageDraft = ""
+                                Toast.makeText(
+                                    context,
+                                    "Notification envoyée à ${saved.winnerLabel} (#${saved.winnerShortId}).",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }.onFailure { err ->
+                                Toast.makeText(
+                                    context,
+                                    err.message ?: "Impossible d’envoyer la notification.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            isSendingAward = false
+                        }
+                    }
+                }
             )
         }
 
@@ -792,3 +918,319 @@ private fun TopRankingCard(
         }
     }
 }
+
+@Composable
+private fun UserActivityLeaderboardCard(
+    entries: List<UserLeaderboardEntry>,
+    selectedPeriod: LeaderboardPeriod,
+    onSelectPeriod: (LeaderboardPeriod) -> Unit,
+    currentMonthKey: String,
+    monthlyAward: MonthlyAwardConfig?,
+    monthlyLeader: UserLeaderboardEntry?,
+    awardMessage: String,
+    isSendingAward: Boolean,
+    onAwardMessageChange: (String) -> Unit,
+    onSendMonthlyAward: () -> Unit
+) {
+    val theme = LocalAnimstreamTheme.current
+    val borderCol = theme.textOnSurface.copy(alpha = 0.14f)
+    val muted = theme.textOnSurface.copy(alpha = 0.72f)
+    val subtle = theme.textOnSurface.copy(alpha = 0.56f)
+    val leader = entries.firstOrNull()
+    val maxScore = leader?.score?.coerceAtLeast(1) ?: 1
+    val currentMonthLabel = remember(currentMonthKey) { AnalyticsRepository.formatMonthLabelFr(currentMonthKey) }
+    val alreadyAwarded = monthlyAward?.monthKey == currentMonthKey
+
+    Surface(
+        color = theme.surface,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, borderCol, RoundedCornerShape(18.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Star,
+                        contentDescription = null,
+                        tint = theme.gold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Classement des utilisateurs les plus actifs",
+                        color = theme.textOnSurface,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = if (selectedPeriod == LeaderboardPeriod.ALL_TIME) {
+                        "Tous les utilisateurs identifiés depuis le début · 1 vue = 1 pt · 1 téléch. = 2 pts · 1 jour actif = 3 pts."
+                    } else {
+                        "Utilisateurs actifs sur les ${if (selectedPeriod == LeaderboardPeriod.SEVEN_DAYS) 7 else 30} derniers jours, classés par score cumulé (1 vue = 1 pt · 1 téléch. = 2 pts · 1 jour actif = 3 pts)."
+                    },
+                    color = subtle,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                LeaderboardPeriod.values().forEach { period ->
+                    val isSelected = selectedPeriod == period
+                    Surface(
+                        onClick = { onSelectPeriod(period) },
+                        color = if (isSelected) theme.accent else theme.surfaceMuted,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(
+                                1.dp,
+                                if (isSelected) theme.accent else borderCol,
+                                RoundedCornerShape(10.dp)
+                            )
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = period.label,
+                                color = if (isSelected) theme.textOnAccent else muted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (leader == null) {
+                Text(
+                    text = "Aucun utilisateur actif trouvé pour cette période.",
+                    color = subtle,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                // #1 highlight banner
+                Surface(
+                    color = Color(0xFFFBBF24).copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color(0xFFFBBF24).copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "#1 PLUS ACTIF · ${if (leader.user.platform == "android") "ANDROID" else "WEB"}",
+                                color = Color(0xFFFCD34D),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "${leader.user.visitorLabel.ifBlank { "Utilisateur" }} (${leader.user.visitorId.takeLast(4)})",
+                                color = theme.textOnSurface,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${leader.user.activeDaysCount} j actifs · ${leader.user.watchedCount} vus · ${leader.user.downloadedCount} téléch.",
+                                color = muted,
+                                fontSize = 10.sp
+                            )
+                            Text(
+                                text = "Dernière activité : ${formatCommunityDate(leader.user.lastActiveAt)}",
+                                color = subtle,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = leader.score.toString(),
+                                color = Color(0xFFFCD34D),
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "pts",
+                                color = Color(0xFFFCD34D).copy(alpha = 0.8f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    if (selectedPeriod == LeaderboardPeriod.THIRTY_DAYS && monthlyLeader != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            HorizontalDivider(color = Color(0xFFFBBF24).copy(alpha = 0.25f), thickness = 1.dp)
+                            Text(
+                                text = "Notification in-app · Utilisateur du mois ($currentMonthLabel)",
+                                color = Color(0xFFFDE68A),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (alreadyAwarded && monthlyAward != null) {
+                                Text(
+                                    text = "Déjà envoyé à ${monthlyAward.winnerLabel} (#${monthlyAward.winnerShortId}) · ${monthlyAward.winnerScore} pts",
+                                    color = Color(0xFF34D399),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            } else {
+                                OutlinedTextField(
+                                    value = awardMessage,
+                                    onValueChange = { if (it.length <= 500) onAwardMessageChange(it) },
+                                    singleLine = true,
+                                    label = { Text("Message de félicitations", fontSize = 11.sp) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = onSendMonthlyAward,
+                                    enabled = !isSendingAward && awardMessage.isNotBlank(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFFFBBF24),
+                                        contentColor = Color(0xFF0F172A)
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = if (isSendingAward) "Envoi en cours…" else "Féliciter le #1",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    }
+                }
+
+                // Top 10 rows
+                entries.forEach { entry ->
+                    val frac = (entry.score.toFloat() / maxScore.toFloat()).coerceIn(0.06f, 1f)
+                    val rankColor = when (entry.rank) {
+                        1 -> Color(0xFFFBBF24)
+                        2 -> Color(0xFFCBD5E1)
+                        3 -> Color(0xFFF59E0B)
+                        else -> Color(0xFF38BDF8)
+                    }
+                    Surface(
+                        color = theme.surfaceMuted,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, theme.textOnSurface.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(rankColor.copy(alpha = 0.16f))
+                                            .border(1.dp, rankColor.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                    ) {
+                                        Text(
+                                            text = entry.rank.toString(),
+                                            color = rankColor,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${entry.user.visitorLabel.ifBlank { "Utilisateur" }} #${entry.user.visitorId.takeLast(4)} · ${if (entry.user.platform == "android") "Android" else "Web"}",
+                                            color = theme.textOnSurface,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${entry.user.activeDaysCount} j · ${entry.user.watchedCount} vus · ${entry.user.downloadedCount} téléch. · ${formatCommunityDate(entry.user.lastActiveAt)}",
+                                            color = subtle,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "${entry.score} pts",
+                                    color = theme.textOnSurface,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(theme.textOnSurface.copy(alpha = 0.08f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(frac)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(rankColor)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

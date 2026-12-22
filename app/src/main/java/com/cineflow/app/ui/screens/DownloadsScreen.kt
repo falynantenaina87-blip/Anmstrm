@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -166,6 +167,7 @@ fun DownloadsScreen(
     val context = LocalContext.current
     val playlists = remember(downloads) { buildAnimePlaylists(downloads) }
     var selectedPlaylistKey by remember { mutableStateOf<String?>(null) }
+    var showTransferDialog by remember { mutableStateOf(false) }
 
     var wifiOnlyEnabled by remember { mutableStateOf(DownloadPreferences.isWifiOnly(context)) }
     var superSpeedEnabled by remember { mutableStateOf(DownloadPreferences.isSuperSpeed(context)) }
@@ -275,23 +277,49 @@ fun DownloadsScreen(
                         )
                     }
 
-                    if (recoverableCount > 0) {
-                        OutlinedButton(
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
                             onClick = {
                                 triggerHaptic()
-                                onResumeAll(null)
+                                showTransferDialog = true
                             },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = theme.accent,
+                                contentColor = theme.textOnAccent
+                            ),
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Icon(
-                                Icons.Default.PlayArrow,
+                                Icons.Default.Share,
                                 contentDescription = null,
-                                tint = theme.gold,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Tout reprendre", color = theme.textOnBg, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(5.dp))
+                            Text("Transférer", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+
+                        if (recoverableCount > 0) {
+                            OutlinedButton(
+                                onClick = {
+                                    triggerHaptic()
+                                    onResumeAll(null)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    tint = theme.gold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text("Reprendre", color = theme.textOnBg, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -499,6 +527,12 @@ fun DownloadsScreen(
                 }
             }
         }
+        }
+        if (showTransferDialog) {
+            TransferDialog(
+                downloads = downloads,
+                onDismiss = { showTransferDialog = false }
+            )
         }
     }
 }

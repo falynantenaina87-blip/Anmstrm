@@ -44,6 +44,14 @@ service cloud.firestore {
       return ts is timestamp && ts > request.time && ts <= request.time + duration.value(12, 'd');
     }
 
+    function isValidMonthlyAwardExpiry(ts) {
+      return ts is timestamp && ts > request.time && ts <= request.time + duration.value(35, 'd');
+    }
+
+    function isValidAwardNotificationId(id) {
+      return id is string && id.size() == 21 && id.matches('^monthly_award_[0-9]{4}-[0-9]{2}$');
+    }
+
     function isImmutableOptionalExpiry(newData, oldData) {
       return (!('expiresAt' in oldData.keys()) && !('expiresAt' in newData.keys())) ||
         (('expiresAt' in oldData.keys()) && ('expiresAt' in newData.keys()) && newData.expiresAt == oldData.expiresAt);
@@ -234,6 +242,42 @@ service cloud.firestore {
         data.read == false &&
         data.createdAt == request.time &&
         isValidTenDayExpiry(data.expiresAt);
+    }
+
+    function isValidAwardNotificationCreate(data, pathVisitorId, notificationId) {
+      return data.keys().hasAll([
+          'visitorId',
+          'reportId',
+          'workId',
+          'workTitle',
+          'episodeLabel',
+          'message',
+          'read',
+          'createdAt',
+          'expiresAt'
+        ]) &&
+        data.keys().hasOnly([
+          'visitorId',
+          'reportId',
+          'workId',
+          'workTitle',
+          'episodeLabel',
+          'message',
+          'read',
+          'createdAt',
+          'expiresAt'
+        ]) &&
+        data.visitorId == pathVisitorId &&
+        isValidVisitorId(data.visitorId) &&
+        isValidAwardNotificationId(notificationId) &&
+        data.reportId == notificationId &&
+        data.workId == 'monthly_award' &&
+        data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
+        data.episodeLabel is string && data.episodeLabel.size() <= 120 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
+        data.read == false &&
+        data.createdAt == request.time &&
+        isValidMonthlyAwardExpiry(data.expiresAt);
     }
 
     function isValidNotificationReadUpdate(data, pathVisitorId) {
@@ -934,6 +978,37 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidMonthlyAwardConfig(data) {
+      return data.keys().hasAll([
+          'monthKey',
+          'winnerLabel',
+          'winnerShortId',
+          'platform',
+          'winnerScore',
+          'message',
+          'awardedAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'monthKey',
+          'winnerLabel',
+          'winnerShortId',
+          'platform',
+          'winnerScore',
+          'message',
+          'awardedAt',
+          'updatedAt'
+        ]) &&
+        data.monthKey is string && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
+        data.winnerLabel is string && data.winnerLabel.size() >= 1 && data.winnerLabel.size() <= 60 &&
+        data.winnerShortId is string && data.winnerShortId.size() >= 1 && data.winnerShortId.size() <= 8 &&
+        data.platform in ['web', 'android'] &&
+        data.winnerScore is int && data.winnerScore >= 0 && data.winnerScore <= 10000000 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
+        data.awardedAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
     match /admins/{adminUid} {
       allow get: if isSignedIn() && request.auth.uid == adminUid;
       allow list, create, update, delete: if false;
@@ -983,9 +1058,13 @@ service cloud.firestore {
       allow list: if isValidVisitorId(visitorId) && resource.data.visitorId == visitorId;
       allow create: if isValidVisitorId(visitorId) &&
         isValidId(notificationId) &&
-        isAdmin() &&
-        isValidNotificationCreate(incoming(), visitorId) &&
-        getAfter(/databases/$(database)/documents/reports/$(incoming().reportId)).data.status == 'resolved';
+        isAdmin() && (
+          (
+            isValidNotificationCreate(incoming(), visitorId) &&
+            getAfter(/databases/$(database)/documents/reports/$(incoming().reportId)).data.status == 'resolved'
+          ) ||
+          isValidAwardNotificationCreate(incoming(), visitorId, notificationId)
+        );
       allow update: if isValidVisitorId(visitorId) &&
         isValidId(notificationId) &&
         existing().read == false &&
@@ -1200,14 +1279,16 @@ service cloud.firestore {
           (configId == 'monetization' && isValidMonetizationConfig(incoming())) ||
           (configId == 'app_update' && isValidAppUpdateConfig(incoming())) ||
           (configId == 'about_contact' && isValidAboutContactConfig(incoming())) ||
-          (configId == 'published_rating' && isValidPublishedRatingConfig(incoming()))
+          (configId == 'published_rating' && isValidPublishedRatingConfig(incoming())) ||
+          (configId == 'monthly_award' && isValidMonthlyAwardConfig(incoming()))
         );
       allow update: if isValidId(configId) &&
         isAdmin() && (
           (configId == 'monetization' && isValidMonetizationConfig(incoming())) ||
           (configId == 'app_update' && isValidAppUpdateConfig(incoming())) ||
           (configId == 'about_contact' && isValidAboutContactConfig(incoming())) ||
-          (configId == 'published_rating' && isValidPublishedRatingConfig(incoming()))
+          (configId == 'published_rating' && isValidPublishedRatingConfig(incoming())) ||
+          (configId == 'monthly_award' && isValidMonthlyAwardConfig(incoming()))
         );
       allow delete: if isValidId(configId) && isAdmin();
     }

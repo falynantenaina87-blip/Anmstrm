@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -525,14 +526,24 @@ fun NotificationsDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(notifications, key = { it.id }) { notif ->
+                            val isAward = notif.workId == "monthly_award"
                             Surface(
-                                color = if (!notif.read) theme.pillHover else theme.surfaceMuted,
+                                color = when {
+                                    isAward && !notif.read -> Color(0xFFFBBF24).copy(alpha = 0.16f)
+                                    isAward -> Color(0xFFFBBF24).copy(alpha = 0.07f)
+                                    !notif.read -> theme.pillHover
+                                    else -> theme.surfaceMuted
+                                },
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .border(
                                         1.dp,
-                                        if (!notif.read) theme.gold.copy(alpha = 0.55f) else borderCol,
+                                        when {
+                                            isAward -> Color(0xFFFBBF24).copy(alpha = if (!notif.read) 0.7f else 0.35f)
+                                            !notif.read -> theme.gold.copy(alpha = 0.55f)
+                                            else -> borderCol
+                                        },
                                         RoundedCornerShape(12.dp)
                                     )
                                     .clickable {
@@ -551,14 +562,19 @@ fun NotificationsDialog(
                                             modifier = Modifier.weight(1f)
                                         ) {
                                             Icon(
-                                                imageVector = CineFlowIcons.CheckCircle,
+                                                imageVector = if (isAward) Icons.Filled.Star else CineFlowIcons.CheckCircle,
                                                 contentDescription = null,
-                                                tint = Color(0xFF34D399),
+                                                tint = if (isAward) Color(0xFFFBBF24) else Color(0xFF34D399),
                                                 modifier = Modifier.size(16.dp)
                                             )
                                             Text(
-                                                text = notif.workTitle.ifBlank { "Signalement réglé" },
-                                                color = theme.textOnSurface,
+                                                text = if (isAward) {
+                                                    val label = notif.workTitle.ifBlank { "Utilisateur du mois" }
+                                                    if (notif.episodeLabel.isNotBlank()) "$label · ${notif.episodeLabel}" else label
+                                                } else {
+                                                    notif.workTitle.ifBlank { "Signalement réglé" }
+                                                },
+                                                color = if (isAward) Color(0xFFFDE68A) else theme.textOnSurface,
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,

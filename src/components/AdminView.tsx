@@ -409,6 +409,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                   prev ? { ...prev, publishedRating: nextPublished } : prev
                 )
               }
+              onMonthlyAwardUpdated={nextAward =>
+                setAnalyticsBundle(prev =>
+                  prev ? { ...prev, monthlyAward: nextAward } : prev
+                )
+              }
               openReportsCount={openReportsCount}
               resolvedReportsCount={resolvedReportsCount}
               totalCommentsCount={comments.length}

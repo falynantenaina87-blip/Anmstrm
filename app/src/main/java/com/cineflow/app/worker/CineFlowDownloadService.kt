@@ -35,6 +35,7 @@ import androidx.media3.exoplayer.scheduler.Scheduler
 import com.cineflow.app.R
 import com.cineflow.app.data.local.AppDatabase
 import com.cineflow.app.data.local.DownloadStatus
+import com.cineflow.app.data.repository.AnalyticsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -854,6 +855,20 @@ class CineFlowDownloadService : DownloadService(
                                                 progress = 100,
                                                 fileSize = formatFileSize(download.bytesDownloaded).ifBlank { sizeLabel }
                                             )
+                                            runCatching {
+                                                val completedEntity = dao.getDownloadById(episodeKey)
+                                                if (completedEntity != null) {
+                                                    val workId = episodeKey.substringBefore("::S")
+                                                        .ifBlank { completedEntity.filmId.ifBlank { completedEntity.title } }
+                                                    AnalyticsRepository.trackEpisodeDownloaded(
+                                                        appContext,
+                                                        workId,
+                                                        completedEntity.title,
+                                                        episodeKey,
+                                                        completedEntity.posterUrl
+                                                    )
+                                                }
+                                            }
                                             DownloadQueueManager.schedulePendingWork(appContext)
                                         }
                                         Download.STATE_FAILED -> {

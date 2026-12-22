@@ -10,7 +10,8 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
-  updateDoc
+  updateDoc,
+  writeBatch
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { getVisitorIdentity } from '../utils/visitorIdentity';
@@ -20,11 +21,15 @@ import {
   AnalyticsUserRecord,
   AnalyticsWorkRecord,
   AppRatingRecord,
+  buildMonthlyAwardNotificationId,
   DEFAULT_PUBLISHED_RATING,
   formatDayKey,
+  formatMonthLabelFr,
+  MonthlyAwardRecord,
   PublishedRatingConfig,
   RATING_SNOOZE_MS,
-  RatingSummary
+  RatingSummary,
+  UserLeaderboardEntry
 } from '../utils/analyticsLogic';
 import { sanitizeId } from './communityService';
 
@@ -373,24 +378,48 @@ export async function fetchPublishedRating(): Promise<PublishedRatingConfig> {
   }
 }
 
+export async function fetchMonthlyAwardConfig(): Promise<MonthlyAwardRecord | null> {
+  try {
+    const snap = await getDoc(doc(db, 'app_config', 'monthly_award'));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const monthKey = String(data.monthKey || '');
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) return null;
+    return {
+      monthKey,
+      winnerLabel: String(data.winnerLabel || 'Utilisateur'),
+      winnerShortId: String(data.winnerShortId || ''),
+      platform: data.platform === 'android' ? 'android' : 'web',
+      winnerScore: Math.max(0, Math.round(Number(data.winnerScore || 0))),
+      message: String(data.message || ''),
+      awardedAt: toMillis(data.awardedAt)
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface AdminAnalyticsBundle {
   users: AnalyticsUserRecord[];
   daily: AnalyticsDailyRecord[];
   works: AnalyticsWorkRecord[];
   ratings: AppRatingRecord[];
   publishedRating: PublishedRatingConfig;
+  monthlyAward: MonthlyAwardRecord | null;
   loadedAt: number;
 }
 
 export async function fetchAdminAnalyticsBundle(): Promise<AdminAnalyticsBundle> {
   try {
-    const [usersSnap, dailySnap, worksSnap, ratingsSnap, publishedRating] = await Promise.all([
-      getDocs(query(collection(db, 'analytics_users'), limit(500))),
-      getDocs(query(collection(db, 'analytics_daily'), orderBy('dayKey', 'desc'), limit(60))),
-      getDocs(query(collection(db, 'analytics_works'), limit(250))),
-      getDocs(query(collection(db, 'app_ratings'), limit(300))),
-      fetchPublishedRating()
-    ]);
+    const [usersSnap, dailySnap, worksSnap, ratingsSnap, publishedRating, monthlyAward] =
+      await Promise.all([
+        getDocs(query(collection(db, 'analytics_users'), limit(500))),
+        getDocs(query(collection(db, 'analytics_daily'), orderBy('dayKey', 'desc'), limit(60))),
+        getDocs(query(collection(db, 'analytics_works'), limit(250))),
+        getDocs(query(collection(db, 'app_ratings'), limit(300))),
+        fetchPublishedRating(),
+        fetchMonthlyAwardConfig()
+      ]);
 
     const users: AnalyticsUserRecord[] = usersSnap.docs.map(d => {
       const data = d.data();
@@ -453,6 +482,7 @@ export async function fetchAdminAnalyticsBundle(): Promise<AdminAnalyticsBundle>
       works,
       ratings,
       publishedRating,
+      monthlyAward,
       loadedAt: Date.now()
     };
   } catch (err) {
@@ -498,3 +528,67 @@ export async function publishRatingSnapshot(
     handleFirestoreError(err, OperationType.WRITE, 'app_config/published_rating');
   }
 }
+
+export async function sendMonthlyAwardNotification(
+  entry: UserLeaderboardEntry,
+  monthKey: string,
+  message: string
+): Promise<MonthlyAwardRecord> {
+  const safeVisitorId = sanitizeId(entry.user.visitorId, 128);
+  const safeMessage = cleanSingleLine(message, 500);
+  if (safeVisitorId.length < 16) {
+    throw new Error('Identifiant utilisateur invalide.');
+  }
+  if (!safeMessage) {
+    throw new Error('Le message de félicitations ne peut pas être vide.');
+  }
+  const safeMonthKey = /^\d{4}-\d{2}$/.test(monthKey) ? monthKey : formatDayKey().slice(0, 7);
+  const notificationId = buildMonthlyAwardNotificationId(safeMonthKey);
+  const monthLabel = formatMonthLabelFr(safeMonthKey);
+  const winnerLabel = cleanSingleLine(entry.user.visitorLabel || 'Utilisateur', 60) || 'Utilisateur';
+  const winnerShortId = safeVisitorId.slice(-4);
+  const winnerScore = Math.max(0, Math.round(entry.score));
+  const platform: AnalyticsPlatform = entry.user.platform === 'android' ? 'android' : 'web';
+  const expiresAt = Timestamp.fromMillis(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+  const notifRef = doc(db, 'visitors', safeVisitorId, 'notifications', notificationId);
+  const configRef = doc(db, 'app_config', 'monthly_award');
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(notifRef, {
+      visitorId: safeVisitorId,
+      reportId: notificationId,
+      workId: 'monthly_award',
+      workTitle: 'Utilisateur du mois',
+      episodeLabel: monthLabel,
+      message: safeMessage,
+      read: false,
+      createdAt: serverTimestamp(),
+      expiresAt
+    });
+    batch.set(configRef, {
+      monthKey: safeMonthKey,
+      winnerLabel,
+      winnerShortId,
+      platform,
+      winnerScore,
+      message: safeMessage,
+      awardedAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+    await batch.commit();
+    return {
+      monthKey: safeMonthKey,
+      winnerLabel,
+      winnerShortId,
+      platform,
+      winnerScore,
+      message: safeMessage,
+      awardedAt: Date.now()
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `visitors/${safeVisitorId}/notifications/${notificationId}`);
+  }
+}
+

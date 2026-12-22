@@ -82,12 +82,23 @@ data class PublishedRatingConfig(
     val publishedAt: Long = 0L
 )
 
+data class MonthlyAwardConfig(
+    val monthKey: String,
+    val winnerLabel: String,
+    val winnerShortId: String,
+    val platform: String,
+    val winnerScore: Int,
+    val message: String,
+    val awardedAt: Long = 0L
+)
+
 data class AdminAnalyticsSnapshot(
     val users: List<AnalyticsUserItem> = emptyList(),
     val daily: List<AnalyticsDailyItem> = emptyList(),
     val works: List<AnalyticsWorkItem> = emptyList(),
     val ratings: List<AppRatingItem> = emptyList(),
     val publishedRating: PublishedRatingConfig = PublishedRatingConfig(),
+    val monthlyAward: MonthlyAwardConfig? = null,
     val loadedAt: Long = System.currentTimeMillis()
 ) {
     val activeUsersCount: Int
@@ -149,6 +160,7 @@ object AnalyticsRepository {
     private const val COL_RATINGS = "app_ratings"
     private const val COL_APP_CONFIG = "app_config"
     private const val DOC_PUBLISHED_RATING = "published_rating"
+    private const val DOC_MONTHLY_AWARD = "monthly_award"
 
     private const val TAG = "AnimstreamStats"
     private val sessionWatched = mutableSetOf<String>()
@@ -158,6 +170,29 @@ object AnalyticsRepository {
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         sdf.timeZone = TimeZone.getTimeZone("UTC")
         return sdf.format(Date(nowMs))
+    }
+
+    fun formatMonthKey(nowMs: Long = System.currentTimeMillis()): String {
+        val sdf = SimpleDateFormat("yyyy-MM", Locale.US)
+        sdf.timeZone = TimeZone.getTimeZone("UTC")
+        return sdf.format(Date(nowMs))
+    }
+
+    fun formatMonthLabelFr(monthKey: String): String {
+        val parts = monthKey.split("-")
+        if (parts.size != 2) return monthKey
+        val months = listOf(
+            "Janvier", "Février", "Mars", "Avril", "Mai", "Juin",
+            "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"
+        )
+        val mIdx = (parts[1].toIntOrNull() ?: 1) - 1
+        return "${months.getOrElse(mIdx) { parts[1] }} ${parts[0]}"
+    }
+
+    fun buildDefaultMonthlyAwardMessage(winnerLabel: String, monthKey: String, score: Int): String {
+        val safeName = winnerLabel.trim().take(50).ifBlank { "Utilisateur" }
+        val monthLabel = formatMonthLabelFr(monthKey).lowercase(Locale.FRANCE)
+        return "Félicitations $safeName ! Vous êtes l’utilisateur le plus actif d’Animstream en $monthLabel (${score.coerceAtLeast(0)} pts). Merci pour votre fidélité !"
     }
 
     fun formatShortDayLabel(dayKey: String): String {
@@ -466,6 +501,25 @@ object AnalyticsRepository {
         }.getOrElse { PublishedRatingConfig() }
     }
 
+    suspend fun fetchMonthlyAwardConfig(context: Context): MonthlyAwardConfig? = withContext(Dispatchers.IO) {
+        val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext null
+        runCatching {
+            val snap = db.collection(COL_APP_CONFIG).document(DOC_MONTHLY_AWARD).get().awaitAnalytics()
+            if (!snap.exists()) return@runCatching null
+            val monthKey = snap.getString("monthKey").orEmpty()
+            if (!Regex("^\\d{4}-\\d{2}$").matches(monthKey)) return@runCatching null
+            MonthlyAwardConfig(
+                monthKey = monthKey,
+                winnerLabel = cleanSingleLine(snap.getString("winnerLabel").orEmpty(), 60).ifBlank { "Utilisateur" },
+                winnerShortId = cleanSingleLine(snap.getString("winnerShortId").orEmpty(), 8),
+                platform = if (snap.getString("platform") == "android") "android" else "web",
+                winnerScore = (snap.getLong("winnerScore") ?: 0L).toInt().coerceAtLeast(0),
+                message = cleanSingleLine(snap.getString("message").orEmpty(), 500),
+                awardedAt = snap.getTimestamp("awardedAt")?.toDate()?.time ?: 0L
+            )
+        }.getOrNull()
+    }
+
     suspend fun fetchAdminSnapshot(context: Context): AdminAnalyticsSnapshot = withContext(Dispatchers.IO) {
         val db = FirebaseCommunityClient.getFirestore(context)
             ?: throw IllegalStateException("Firebase non configuré.")
@@ -479,6 +533,7 @@ object AnalyticsRepository {
         val worksSnap = db.collection(COL_WORKS).limit(250).get().awaitAnalytics()
         val ratingsSnap = db.collection(COL_RATINGS).limit(300).get().awaitAnalytics()
         val published = fetchPublishedRating(context)
+        val monthlyAward = fetchMonthlyAwardConfig(context)
 
         val users = usersSnap.documents.map { doc ->
             AnalyticsUserItem(
@@ -533,6 +588,7 @@ object AnalyticsRepository {
             works = works,
             ratings = ratings,
             publishedRating = published,
+            monthlyAward = monthlyAward,
             loadedAt = System.currentTimeMillis()
         )
     }
@@ -569,6 +625,71 @@ object AnalyticsRepository {
             starCounts = safeCounts,
             message = safeMsg,
             publishedAt = System.currentTimeMillis()
+        )
+    }
+
+    suspend fun sendMonthlyAwardNotificationAsAdmin(
+        context: Context,
+        winner: AnalyticsUserItem,
+        winnerScore: Int,
+        monthKey: String,
+        message: String
+    ): MonthlyAwardConfig = withContext(Dispatchers.IO) {
+        val db = FirebaseCommunityClient.getFirestore(context)
+            ?: throw IllegalStateException("Firebase non configuré.")
+        val safeVisitorId = winner.visitorId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(128)
+        require(safeVisitorId.length >= 16) { "Identifiant utilisateur invalide." }
+        val safeMessage = cleanSingleLine(message, 500)
+        require(safeMessage.isNotBlank()) { "Le message ne peut pas être vide." }
+
+        val safeMonthKey = if (Regex("^\\d{4}-\\d{2}$").matches(monthKey)) monthKey else formatMonthKey()
+        val notificationId = "monthly_award_$safeMonthKey"
+        val monthLabel = formatMonthLabelFr(safeMonthKey)
+        val winnerLabel = cleanSingleLine(winner.visitorLabel, 60).ifBlank { "Utilisateur" }
+        val winnerShortId = safeVisitorId.takeLast(4)
+        val safeScore = winnerScore.coerceAtLeast(0)
+        val safePlatform = if (winner.platform == "android") "android" else "web"
+        val expiresAt = com.google.firebase.Timestamp(Date(System.currentTimeMillis() + 30L * 24L * 60L * 60L * 1000L))
+
+        val notifRef = db.collection("visitors").document(safeVisitorId).collection("notifications").document(notificationId)
+        val configRef = db.collection(COL_APP_CONFIG).document(DOC_MONTHLY_AWARD)
+
+        val notifPayload = hashMapOf<String, Any>(
+            "visitorId" to safeVisitorId,
+            "reportId" to notificationId,
+            "workId" to "monthly_award",
+            "workTitle" to "Utilisateur du mois",
+            "episodeLabel" to monthLabel,
+            "message" to safeMessage,
+            "read" to false,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "expiresAt" to expiresAt
+        )
+        val configPayload = hashMapOf<String, Any>(
+            "monthKey" to safeMonthKey,
+            "winnerLabel" to winnerLabel,
+            "winnerShortId" to winnerShortId,
+            "platform" to safePlatform,
+            "winnerScore" to safeScore,
+            "message" to safeMessage,
+            "awardedAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        db.batch()
+            .set(notifRef, notifPayload)
+            .set(configRef, configPayload)
+            .commit()
+            .awaitAnalytics()
+
+        MonthlyAwardConfig(
+            monthKey = safeMonthKey,
+            winnerLabel = winnerLabel,
+            winnerShortId = winnerShortId,
+            platform = safePlatform,
+            winnerScore = safeScore,
+            message = safeMessage,
+            awardedAt = System.currentTimeMillis()
         )
     }
 }

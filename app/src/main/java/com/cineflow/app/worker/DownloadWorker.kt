@@ -27,6 +27,7 @@ import com.cineflow.app.data.model.GroupedEpisode
 import com.cineflow.app.data.model.LangueCode
 import com.cineflow.app.data.model.ResolvedLecteur
 import com.cineflow.app.data.model.StatutLecteur
+import com.cineflow.app.data.repository.AnalyticsRepository
 import com.cineflow.app.extractor.StreamResult
 import com.cineflow.app.extractor.WebViewStreamExtractor
 import kotlinx.coroutines.CancellationException
@@ -238,6 +239,16 @@ class DownloadWorker(
                 progress = 100,
                 fileSize = CineFlowDownloadService.formatFileSize(existingDirectFile.length())
             )
+            runCatching {
+                val workId = episodeKey.substringBefore("::S").ifBlank { entity.filmId.ifBlank { entity.title } }
+                AnalyticsRepository.trackEpisodeDownloaded(
+                    applicationContext,
+                    workId,
+                    entity.title,
+                    episodeKey,
+                    entity.posterUrl
+                )
+            }
             DownloadQueueManager.schedulePendingWork(applicationContext)
             return Result.success()
         }
@@ -250,6 +261,16 @@ class DownloadWorker(
                 progress = 100,
                 fileSize = CineFlowDownloadService.formatFileSize(existingDl.bytesDownloaded)
             )
+            runCatching {
+                val workId = episodeKey.substringBefore("::S").ifBlank { entity.filmId.ifBlank { entity.title } }
+                AnalyticsRepository.trackEpisodeDownloaded(
+                    applicationContext,
+                    workId,
+                    entity.title,
+                    episodeKey,
+                    entity.posterUrl
+                )
+            }
             DownloadQueueManager.schedulePendingWork(applicationContext)
             return Result.success()
         }
@@ -293,7 +314,12 @@ class DownloadWorker(
                 statut = StatutLecteur.ACTIF,
                 qualite = entity.targetQuality
             )
-            val primaryLecteur = if (strictLang == null || rawPrimaryLecteur.langue.matchesDownloadLanguage(strictLang)) {
+            val matchingScopedPrimary = scopedFallbackList.firstOrNull {
+                it.urlIframe.trim().equals(rawPrimaryLecteur.urlIframe.trim(), ignoreCase = true)
+            }
+            val primaryLecteur = if (matchingScopedPrimary != null) {
+                matchingScopedPrimary
+            } else if (strictLang == null || rawPrimaryLecteur.langue.matchesDownloadLanguage(strictLang)) {
                 rawPrimaryLecteur
             } else {
                 scopedFallbackList.firstOrNull() ?: rawPrimaryLecteur
@@ -325,7 +351,8 @@ class DownloadWorker(
             )
 
             val failedLecteurIds = mutableSetOf<String>()
-            val maxStreamAttempts = 3
+            // Toujours tenter le 1er lecteur en priorité, puis tous les autres lecteurs de la même langue en cas d'erreur HTTP
+            val maxStreamAttempts = (allLecteurs.size + 1).coerceIn(3, 14)
             var sameServerRefreshedOnce = false
 
             for (streamAttempt in 1..maxStreamAttempts) {
@@ -525,6 +552,16 @@ class DownloadWorker(
                             progress = 100,
                             fileSize = CineFlowDownloadService.formatFileSize(result.totalBytes)
                         )
+                        runCatching {
+                            val workId = episodeKey.substringBefore("::S").ifBlank { entity.filmId.ifBlank { entity.title } }
+                            AnalyticsRepository.trackEpisodeDownloaded(
+                                applicationContext,
+                                workId,
+                                entity.title,
+                                episodeKey,
+                                entity.posterUrl
+                            )
+                        }
                         DownloadQueueManager.schedulePendingWork(applicationContext)
                         return Result.success()
                     } catch (ce: CancellationException) {
@@ -547,10 +584,14 @@ class DownloadWorker(
                     } catch (err: Throwable) {
                         lastDirectError = err
                         val isAuthOrExpired = err is HttpStatusException && err.code in listOf(401, 403, 404, 410)
-                        if (isAuthOrExpired) {
+                        val isHttpOrRecoverableError = err is HttpStatusException || err is IOException
+                        if (isHttpOrRecoverableError) {
                             StreamFreshnessStore.invalidateCachedStream(applicationContext, episodeKey, strictLang?.label)
                         }
-                        if (streamAttempt < maxStreamAttempts && (isAuthOrExpired || allLecteurs.any { !failedLecteurIds.contains(it.id) })) {
+                        val hasRemainingLecteurs = allLecteurs.any {
+                            !failedLecteurIds.contains(it.id) && it.id != extracted.usedLecteur.id
+                        }
+                        if (streamAttempt < maxStreamAttempts && ((isAuthOrExpired && !sameServerRefreshedOnce) || hasRemainingLecteurs)) {
                             if (isAuthOrExpired && !sameServerRefreshedOnce) {
                                 sameServerRefreshedOnce = true
                             } else {
@@ -673,6 +714,16 @@ class DownloadWorker(
                             progress = 100,
                             fileSize = CineFlowDownloadService.formatFileSize(result.totalBytes)
                         )
+                        runCatching {
+                            val workId = episodeKey.substringBefore("::S").ifBlank { entity.filmId.ifBlank { entity.title } }
+                            AnalyticsRepository.trackEpisodeDownloaded(
+                                applicationContext,
+                                workId,
+                                entity.title,
+                                episodeKey,
+                                entity.posterUrl
+                            )
+                        }
                         DownloadQueueManager.schedulePendingWork(applicationContext)
                         return Result.success()
                     } catch (ce: CancellationException) {
@@ -695,10 +746,14 @@ class DownloadWorker(
                     } catch (err: Throwable) {
                         lastHlsError = err
                         val isAuthOrExpired = err is HttpStatusException && err.code in listOf(401, 403, 404, 410)
-                        if (isAuthOrExpired) {
+                        val isHttpOrRecoverableError = err is HttpStatusException || err is IOException
+                        if (isHttpOrRecoverableError) {
                             StreamFreshnessStore.invalidateCachedStream(applicationContext, episodeKey, strictLang?.label)
                         }
-                        if (streamAttempt < maxStreamAttempts && (isAuthOrExpired || allLecteurs.any { !failedLecteurIds.contains(it.id) })) {
+                        val hasRemainingLecteurs = allLecteurs.any {
+                            !failedLecteurIds.contains(it.id) && it.id != extracted.usedLecteur.id
+                        }
+                        if (streamAttempt < maxStreamAttempts && ((isAuthOrExpired && !sameServerRefreshedOnce) || hasRemainingLecteurs)) {
                             if (isAuthOrExpired && !sameServerRefreshedOnce) {
                                 sameServerRefreshedOnce = true
                             } else {
@@ -818,12 +873,26 @@ class DownloadWorker(
                                 progress = 100,
                                 fileSize = CineFlowDownloadService.formatFileSize(snap.bytesDownloaded)
                             )
+                            runCatching {
+                                val workId = episodeKey.substringBefore("::S").ifBlank { entity.filmId.ifBlank { entity.title } }
+                                AnalyticsRepository.trackEpisodeDownloaded(
+                                    applicationContext,
+                                    workId,
+                                    entity.title,
+                                    episodeKey,
+                                    entity.posterUrl
+                                )
+                            }
                             DownloadQueueManager.schedulePendingWork(applicationContext)
                             return Result.success()
                         }
                         Download.STATE_FAILED -> {
-                            // Si le lien a expiré en plein téléchargement ou au démarrage, rafraîchir automatiquement
-                            val canRefreshOrFailover = streamAttempt < maxStreamAttempts
+                            StreamFreshnessStore.invalidateCachedStream(applicationContext, episodeKey, strictLang?.label)
+                            val hasRemainingLecteurs = allLecteurs.any {
+                                !failedLecteurIds.contains(it.id) && it.id != extracted.usedLecteur.id
+                            }
+                            val canRefreshOrFailover = streamAttempt < maxStreamAttempts &&
+                                ((snap.bytesDownloaded > 0L && !sameServerRefreshedOnce) || hasRemainingLecteurs)
                             if (canRefreshOrFailover) {
                                 if (snap.bytesDownloaded > 0L && !sameServerRefreshedOnce) {
                                     // Rafraîchir d'abord le même serveur gagnant (nouveau token)

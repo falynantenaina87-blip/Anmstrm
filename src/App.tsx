@@ -833,9 +833,32 @@ export default function App() {
         item.preDetectStatus === 'ready' &&
         isStreamEntryExpired(item.preDetectedAt, sourceUrl);
 
-      const extractFreshStream = async (forceRefresh: boolean) => {
-        if (lecteursPool.length === 0) return;
-        const detected = await detectStreamsFromLecteurs(item.id, lecteursPool, {
+      const failedLecteurIds = new Set<string>();
+      let currentLecteurId = '';
+      let sameServerRefreshedOnce = false;
+
+      const resolveLecteurIdForStream = (
+        pool: MergedLecteur[],
+        refUrl?: string,
+        srvName?: string
+      ): string => {
+        if (refUrl && refUrl.trim()) {
+          const byUrl = pool.find(l => l.url_iframe && l.url_iframe.trim() === refUrl.trim());
+          if (byUrl) return byUrl.id;
+        }
+        if (srvName && srvName.trim()) {
+          const byName = pool.find(
+            l => l.nom_serveur.trim().toLowerCase() === srvName.trim().toLowerCase()
+          );
+          if (byName) return byName.id;
+        }
+        return pool[0]?.id || '';
+      };
+
+      const extractFreshStream = async (forceRefresh: boolean, poolOverride?: MergedLecteur[]) => {
+        const targetPool = poolOverride && poolOverride.length > 0 ? poolOverride : lecteursPool;
+        if (targetPool.length === 0) return false;
+        const detected = await detectStreamsFromLecteurs(item.id, targetPool, {
           targetQuality: item.quality || 'Auto',
           preferDirectFile: true,
           languageFilter: strictLang,
@@ -853,13 +876,20 @@ export default function App() {
           resolvedLanguage = (normalizeDownloadLanguage(detected.bestStream.language) ||
             strictLang ||
             resolvedLanguage) as LanguageCode;
-        } else if (strictLang) {
-          sourceUrl = '';
-          throw new Error(`Aucune source ${strictLang} détectée sur les serveurs disponibles`);
+          currentLecteurId = resolveLecteurIdForStream(targetPool, refererUrl, resolvedServerName);
+          if (detected.qualities.length > 0) {
+            detectedQualities = detected.qualities;
+          }
+          return true;
         }
         if (detected.qualities.length > 0) {
           detectedQualities = detected.qualities;
         }
+        if (strictLang) {
+          sourceUrl = '';
+          throw new Error(`Aucune source ${strictLang} détectée sur les serveurs disponibles`);
+        }
+        return false;
       };
 
       const needsRobotExtraction =
@@ -871,6 +901,8 @@ export default function App() {
 
       if (needsRobotExtraction) {
         await extractFreshStream(preDetectedExpired || preDetectedMismatch);
+      } else {
+        currentLecteurId = resolveLecteurIdForStream(lecteursPool, refererUrl, resolvedServerName);
       }
 
       if (!sourceUrl) {
@@ -886,26 +918,41 @@ export default function App() {
         return /401|403|404|410|expir|protégé|html reçu|hls invalide/i.test(msg);
       };
 
+      const maxAttempts = Math.min(14, Math.max(2, lecteursPool.length + 1));
       let completedTransfer = false;
-      for (let tokenAttempt = 0; tokenAttempt < 2 && !completedTransfer; tokenAttempt++) {
+      for (let tokenAttempt = 0; tokenAttempt < maxAttempts && !completedTransfer; tokenAttempt++) {
         if (tokenAttempt > 0) {
+          const remainingPool = lecteursPool.filter(l => !failedLecteurIds.has(l.id));
+          if (remainingPool.length === 0) break;
+          const isSwitchingServer = failedLecteurIds.size > 0;
           setDownloads(prev =>
             prev.map(d =>
               d.id === item.id
                 ? {
                     ...d,
                     status: 'detecting',
-                    statusMessage: 'Lien expiré, renouvellement automatique…'
+                    statusMessage: isSwitchingServer
+                      ? `Erreur serveur, essai du lecteur suivant (${remainingPool.length} restant${remainingPool.length > 1 ? 's' : ''})…`
+                      : 'Lien expiré, renouvellement automatique…'
                   }
                 : d
             )
           );
-          await extractFreshStream(true);
+          const ok = await extractFreshStream(true, remainingPool);
+          if (!ok || !sourceUrl) {
+            break;
+          }
         }
 
         const lowerUrl = sourceUrl.toLowerCase();
         if (lowerUrl.includes('.mpd')) {
-          throw new Error('Flux DASH (.mpd) réservé au lecteur natif Android');
+          const mpdErr = new Error('Flux DASH (.mpd) réservé au lecteur natif Android');
+          const failedId = currentLecteurId || resolveLecteurIdForStream(lecteursPool, refererUrl, resolvedServerName);
+          if (failedId) failedLecteurIds.add(failedId);
+          if (lecteursPool.some(l => !failedLecteurIds.has(l.id)) && tokenAttempt + 1 < maxAttempts) {
+            continue;
+          }
+          throw mpdErr;
         }
 
         try {
@@ -1038,8 +1085,22 @@ export default function App() {
           if (controller.signal.aborted) {
             throw transferErr;
           }
-          if (tokenAttempt === 0 && lecteursPool.length > 0 && isTokenExpirationError(transferErr)) {
-            continue;
+          const isAuthExpired = isTokenExpirationError(transferErr);
+          const failedId =
+            currentLecteurId || resolveLecteurIdForStream(lecteursPool, refererUrl, resolvedServerName);
+          const hasOtherLecteurs = lecteursPool.some(
+            l => !failedLecteurIds.has(l.id) && l.id !== failedId
+          );
+
+          if (tokenAttempt + 1 < maxAttempts) {
+            if (isAuthExpired && !sameServerRefreshedOnce && failedId) {
+              sameServerRefreshedOnce = true;
+              continue;
+            }
+            if (hasOtherLecteurs) {
+              if (failedId) failedLecteurIds.add(failedId);
+              continue;
+            }
           }
           throw transferErr;
         }

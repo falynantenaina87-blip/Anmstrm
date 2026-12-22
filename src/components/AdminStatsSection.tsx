@@ -13,6 +13,7 @@ import {
 } from 'recharts';
 import {
   BarChart3,
+  CheckCircle2,
   Download,
   Eye,
   EyeOff,
@@ -24,25 +25,36 @@ import {
   Send,
   Star,
   TrendingUp,
+  Trophy,
   UserCheck,
   UserMinus,
   Users
 } from 'lucide-react';
 import {
   buildDailySeries,
+  buildDefaultMonthlyAwardMessage,
   buildTopWorks,
+  buildUserLeaderboard,
   computeRatingPublishDelta,
   computeRatingSummary,
   computeUserActivitySplit,
-  formatAverageScore
+  formatAverageScore,
+  formatMonthKey,
+  formatMonthLabelFr,
+  LeaderboardPeriod
 } from '../utils/analyticsLogic';
-import { AdminAnalyticsBundle, publishRatingSnapshot } from '../services/analyticsService';
+import {
+  AdminAnalyticsBundle,
+  publishRatingSnapshot,
+  sendMonthlyAwardNotification
+} from '../services/analyticsService';
 
 interface AdminStatsSectionProps {
   bundle: AdminAnalyticsBundle | null;
   isLoading: boolean;
   onRefresh: () => void;
   onPublishedUpdated: (next: AdminAnalyticsBundle['publishedRating']) => void;
+  onMonthlyAwardUpdated?: (next: NonNullable<AdminAnalyticsBundle['monthlyAward']>) => void;
   openReportsCount: number;
   resolvedReportsCount: number;
   totalCommentsCount: number;
@@ -71,6 +83,7 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
   isLoading,
   onRefresh,
   onPublishedUpdated,
+  onMonthlyAwardUpdated,
   openReportsCount,
   resolvedReportsCount,
   totalCommentsCount,
@@ -78,11 +91,15 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
   onNotify
 }) => {
   const [range, setRange] = useState<DayRange>(14);
+  const [leaderboardPeriod, setLeaderboardPeriod] = useState<LeaderboardPeriod>('30d');
   const [publishMessage, setPublishMessage] = useState<string>(
     bundle?.publishedRating.message || 'Merci pour vos retours sur Animstream !'
   );
   const [isPublishing, setIsPublishing] = useState(false);
   const [publishError, setPublishError] = useState<string | null>(null);
+  const [awardMessageDraft, setAwardMessageDraft] = useState<string>('');
+  const [isSendingAward, setIsSendingAward] = useState(false);
+  const [awardError, setAwardError] = useState<string | null>(null);
 
   const metrics = useMemo(() => {
     const users = bundle?.users || [];
@@ -133,6 +150,57 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
       recentRatings: ratings.slice(0, 12)
     };
   }, [bundle, range]);
+
+  const leaderboard = useMemo(
+    () => buildUserLeaderboard(bundle?.users || [], leaderboardPeriod, Date.now(), 10),
+    [bundle?.users, leaderboardPeriod]
+  );
+  const leaderboardLeader = leaderboard[0] || null;
+  const maxLeaderboardScore = leaderboardLeader?.score || 1;
+  const monthlyLeaderboardLeader = useMemo(
+    () => buildUserLeaderboard(bundle?.users || [], '30d', Date.now(), 1)[0] || null,
+    [bundle?.users]
+  );
+  const currentMonthKey = formatMonthKey();
+  const currentMonthLabel = formatMonthLabelFr(currentMonthKey);
+  const monthlyAward = bundle?.monthlyAward || null;
+  const alreadyAwardedThisMonth = monthlyAward?.monthKey === currentMonthKey;
+  const effectiveAwardMessage =
+    awardMessageDraft.trim().length > 0
+      ? awardMessageDraft
+      : monthlyLeaderboardLeader
+        ? buildDefaultMonthlyAwardMessage(
+            monthlyLeaderboardLeader.user.visitorLabel,
+            currentMonthKey,
+            monthlyLeaderboardLeader.score
+          )
+        : '';
+
+  const handleSendMonthlyAward = async () => {
+    if (!monthlyLeaderboardLeader || alreadyAwardedThisMonth) return;
+    setIsSendingAward(true);
+    setAwardError(null);
+    try {
+      const saved = await sendMonthlyAwardNotification(
+        monthlyLeaderboardLeader,
+        currentMonthKey,
+        effectiveAwardMessage
+      );
+      onMonthlyAwardUpdated?.(saved);
+      setAwardMessageDraft('');
+      onNotify?.(
+        `Notification « Utilisateur du mois » envoyée à ${saved.winnerLabel} (#${saved.winnerShortId}).`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message.includes('permission')
+          ? 'Envoi refusé (déjà envoyé ce mois-ci ou droits admin insuffisants).'
+          : 'Impossible d’envoyer la notification pour le moment.';
+      setAwardError(msg);
+    } finally {
+      setIsSendingAward(false);
+    }
+  };
 
   const handlePublish = async (enabled: boolean) => {
     setIsPublishing(true);
@@ -225,7 +293,20 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
       </div>
 
       {/* Primary KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
+        <div className="bg-[var(--as-surface)] border border-sky-400/25 rounded-2xl p-4 space-y-2">
+          <div className="flex items-center justify-between text-sky-300">
+            <span className="text-xs font-semibold">Utilisateurs (ID)</span>
+            <Users className="w-4 h-4 text-sky-400" />
+          </div>
+          <p className="font-display text-2xl font-extrabold text-white tabular-nums">
+            {metrics.userSplit.identifiedCount.toLocaleString('fr-FR')}
+          </p>
+          <p className="text-[11px] text-white/55 tabular-nums">
+            Android {metrics.userSplit.androidCount} · Web {metrics.userSplit.webCount}
+          </p>
+        </div>
+
         <div className="bg-[var(--as-surface)] border border-white/10 rounded-2xl p-4 space-y-2">
           <div className="flex items-center justify-between text-white/65">
             <span className="text-xs font-semibold">Téléchargés</span>
@@ -261,7 +342,7 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
             {metrics.userSplit.active.toLocaleString('fr-FR')}
           </p>
           <p className="text-[11px] text-white/55 tabular-nums">
-            {metrics.userSplit.retentionRate}% sur {metrics.userSplit.total} au total
+            {metrics.userSplit.retentionRate}% sur {metrics.userSplit.identifiedCount} avec ID
           </p>
         </div>
 
@@ -274,11 +355,11 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
             {metrics.userSplit.inactive.toLocaleString('fr-FR')}
           </p>
           <p className="text-[11px] text-white/55 tabular-nums">
-            Android {metrics.userSplit.androidCount} · Web {metrics.userSplit.webCount}
+            Sur {metrics.userSplit.identifiedCount} identifiés
           </p>
         </div>
 
-        <div className="col-span-2 lg:col-span-1 bg-[var(--as-surface)] border border-[var(--as-gold)]/25 rounded-2xl p-4 space-y-2">
+        <div className="bg-[var(--as-surface)] border border-[var(--as-gold)]/25 rounded-2xl p-4 space-y-2">
           <div className="flex items-center justify-between text-[var(--as-gold)]">
             <span className="text-xs font-semibold">Note moyenne</span>
             <Lock className="w-3.5 h-3.5" />
@@ -583,6 +664,211 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
             </div>
           )}
         </div>
+      </div>
+
+      {/* Active Users Leaderboard */}
+      <div className="bg-[var(--as-surface)] border border-white/10 rounded-3xl p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <h3 className="font-display text-base font-extrabold text-white flex items-center gap-2">
+              <Trophy className="w-5 h-5 text-[var(--as-gold)]" />
+              <span>Classement des utilisateurs les plus actifs</span>
+            </h3>
+            <p className="text-xs text-white/60">
+              {leaderboardPeriod === 'all'
+                ? 'Tous les utilisateurs identifiés depuis le début · score cumulé (1 vue = 1 pt · 1 téléch. = 2 pts · 1 jour actif = 3 pts).'
+                : `Utilisateurs actifs sur les ${leaderboardPeriod === '7d' ? '7' : '30'} derniers jours, classés par score cumulé (1 vue = 1 pt · 1 téléch. = 2 pts · 1 jour actif = 3 pts).`}
+            </p>
+          </div>
+
+          <div className="inline-flex items-center p-1 rounded-xl bg-[var(--as-surface-muted)] border border-white/10 shrink-0">
+            {(
+              [
+                { id: '7d', label: '7 jours' },
+                { id: '30d', label: '1 mois' },
+                { id: 'all', label: 'Depuis le début' }
+              ] as const
+            ).map(option => (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => setLeaderboardPeriod(option.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  leaderboardPeriod === option.id
+                    ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
+                    : 'text-white/70 hover:text-white'
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {!leaderboardLeader ? (
+          <p className="py-8 text-center text-xs text-white/55">
+            Aucun utilisateur actif trouvé pour cette période.
+          </p>
+        ) : (
+          <div className="space-y-4">
+            {/* #1 Leader highlight banner */}
+            <div className="bg-amber-400/[0.08] border border-amber-400/30 rounded-2xl p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center shrink-0">
+                    <Trophy className="w-5 h-5 text-amber-300" />
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wide text-amber-300">
+                        #1 plus actif
+                      </span>
+                      <span className="text-[10px] font-semibold uppercase text-white/55">
+                        {leaderboardLeader.user.platform === 'android' ? 'Android' : 'Web'}
+                      </span>
+                    </div>
+                    <p className="font-display text-base font-extrabold text-white truncate">
+                      {leaderboardLeader.user.visitorLabel || 'Utilisateur'}{' '}
+                      <span className="text-xs font-semibold text-white/45 tabular-nums">
+                        ({leaderboardLeader.user.visitorId.slice(-4)})
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-white/65 tabular-nums">
+                      {leaderboardLeader.user.activeDaysCount} j actifs · {leaderboardLeader.user.watchedCount} vus · {leaderboardLeader.user.downloadedCount} téléch. · Dernière activité : {formatDateTime(leaderboardLeader.user.lastActiveAt)}
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <p className="font-display text-2xl font-extrabold text-amber-300 tabular-nums leading-none">
+                    {leaderboardLeader.score.toLocaleString('fr-FR')}
+                  </p>
+                  <p className="text-[11px] font-semibold text-amber-200/75 mt-1">pts</p>
+                </div>
+              </div>
+
+              {/* Monthly award in-app notification control */}
+              {leaderboardPeriod === '30d' && monthlyLeaderboardLeader && (
+                <div className="pt-3 border-t border-amber-400/20 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-bold text-amber-200">
+                      Notification in-app · Utilisateur du mois ({currentMonthLabel})
+                    </span>
+                    <span className="text-white/55">
+                      Apparaît dans la cloche du gagnant (Web & Android, 30 j)
+                    </span>
+                  </div>
+
+                  {alreadyAwardedThisMonth && monthlyAward ? (
+                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>
+                        Déjà envoyé pour {currentMonthLabel} à {monthlyAward.winnerLabel} (#{monthlyAward.winnerShortId}) · {monthlyAward.winnerScore} pts
+                      </span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          maxLength={500}
+                          value={effectiveAwardMessage}
+                          onChange={e => setAwardMessageDraft(e.target.value)}
+                          placeholder="Message de félicitations..."
+                          aria-label="Message de félicitations pour l’utilisateur du mois"
+                          className="flex-1 h-10 bg-[var(--as-surface)] border border-white/15 rounded-xl px-3.5 text-xs text-white placeholder:text-white/40 focus:outline-none focus:border-amber-400"
+                        />
+                        <button
+                          type="button"
+                          disabled={isSendingAward || effectiveAwardMessage.trim().length === 0}
+                          onClick={() => void handleSendMonthlyAward()}
+                          className="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-45 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0"
+                        >
+                          {isSendingAward ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
+                          )}
+                          <span>Féliciter le #1</span>
+                        </button>
+                      </div>
+                      {awardError && (
+                        <p role="alert" className="text-xs font-semibold text-rose-400">
+                          {awardError}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Top 10 ranked rows */}
+            <div className="space-y-2.5">
+              {leaderboard.map(entry => {
+                const pct = Math.max(6, Math.round((entry.score / Math.max(1, maxLeaderboardScore)) * 100));
+                const shortId = entry.user.visitorId.slice(-4);
+                const rankBadgeClass =
+                  entry.rank === 1
+                    ? 'bg-amber-400/20 text-amber-300 border-amber-400/40'
+                    : entry.rank === 2
+                      ? 'bg-slate-300/20 text-slate-200 border-slate-300/35'
+                      : entry.rank === 3
+                        ? 'bg-orange-400/20 text-orange-300 border-orange-400/35'
+                        : 'bg-white/[0.06] text-white/65 border-white/10';
+                const barColorClass =
+                  entry.rank === 1
+                    ? 'bg-amber-400'
+                    : entry.rank === 2
+                      ? 'bg-slate-300'
+                      : entry.rank === 3
+                        ? 'bg-orange-400'
+                        : 'bg-sky-400/80';
+
+                return (
+                  <div
+                    key={entry.user.visitorId}
+                    className="bg-[var(--as-surface-muted)] border border-white/[0.08] rounded-2xl p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className={`w-7 h-7 rounded-xl border text-xs font-extrabold tabular-nums flex items-center justify-center shrink-0 ${rankBadgeClass}`}
+                        >
+                          {entry.rank}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-white truncate">
+                              {entry.user.visitorLabel || 'Utilisateur'}
+                            </span>
+                            <span className="text-[10px] font-semibold text-white/40 tabular-nums shrink-0">
+                              #{shortId}
+                            </span>
+                            <span className="text-[10px] font-semibold uppercase text-white/50 shrink-0">
+                              {entry.user.platform === 'android' ? 'Android' : 'Web'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-white/55 tabular-nums truncate">
+                            {entry.user.activeDaysCount} j actifs · {entry.user.watchedCount} vus · {entry.user.downloadedCount} téléch. · {formatDateTime(entry.user.lastActiveAt)}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-xs font-extrabold text-white tabular-nums shrink-0">
+                        {entry.score.toLocaleString('fr-FR')} <span className="text-white/50 font-semibold">pts</span>
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-white/[0.07] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${barColorClass}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* App Rating (3-day prompt) — Private Results & Publishable Snapshot */}

@@ -332,6 +332,7 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
 
   // Active Search view
   if (searchQuery.trim()) {
+    const isActivelySearching = isLoading && filteredAtoZ.length === 0;
     return (
       <section className="space-y-5 pb-24">
         {renderTopControls()}
@@ -341,19 +342,30 @@ export const HomeCatalog: React.FC<HomeCatalogProps> = ({
               Résultats pour « {searchQuery.trim()} »
             </h2>
             <p className="text-xs text-white/80 tabular-nums mt-0.5">
-              {filteredAtoZ.length} {filteredAtoZ.length > 1 ? 'animés trouvés' : 'animé trouvé'}
+              {isActivelySearching
+                ? 'Recherche en cours…'
+                : isLoading
+                ? `${filteredAtoZ.length} ${filteredAtoZ.length > 1 ? 'animés trouvés' : 'animé trouvé'} · recherche…`
+                : `${filteredAtoZ.length} ${filteredAtoZ.length > 1 ? 'animés trouvés' : 'animé trouvé'}`}
             </p>
           </div>
         </div>
-        <AtoZCatalogList
-          works={visibleAtoZ}
-          totalCount={filteredAtoZ.length}
-          viewMode={viewMode}
-          favoriteIds={favoriteIds}
-          onToggleFavorite={onToggleFavorite}
-          onSelectWork={onSelectWork}
-          onLoadMore={() => setRenderLimit(prev => prev + 80)}
-        />
+        {isActivelySearching ? (
+          <div className="py-16 bg-[var(--as-surface)] text-[var(--as-surface-text)] rounded-[28px] border border-white/10 flex flex-col items-center justify-center gap-3 text-center">
+            <Loader2 className="w-7 h-7 text-[var(--as-gold)] animate-spin" />
+            <p className="font-display font-semibold text-sm">Recherche dans le catalogue…</p>
+          </div>
+        ) : (
+          <AtoZCatalogList
+            works={visibleAtoZ}
+            totalCount={filteredAtoZ.length}
+            viewMode={viewMode}
+            favoriteIds={favoriteIds}
+            onToggleFavorite={onToggleFavorite}
+            onSelectWork={onSelectWork}
+            onLoadMore={() => setRenderLimit(prev => prev + 80)}
+          />
+        )}
       </section>
     );
   }

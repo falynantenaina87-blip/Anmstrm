@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, Check, Heart, Info, Palette, RefreshCw, Trash2, X } from 'lucide-react';
+import { Bell, Check, Heart, Info, Palette, RefreshCw, Trash2, Trophy, X } from 'lucide-react';
 import { AnimstreamScriptWordmark, PopcornBucketIcon } from './IntroSplash';
 import { VisitorNotification } from '../services/communityService';
 
@@ -138,41 +138,63 @@ export const Navbar: React.FC<NavbarProps> = ({
                       Aucune notification pour le moment. Vous serez prévenu ici dès qu’un de vos signalements est réglé.
                     </div>
                   ) : (
-                    notifications.map(notif => (
-                      <div
-                        key={notif.id}
-                        className={`p-4 space-y-2 ${notif.read ? 'bg-transparent' : 'bg-[var(--as-accent)]/40'}`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <p className="text-xs text-white/95 leading-relaxed">{notif.message}</p>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {!notif.read && (
+                    notifications.map(notif => {
+                      const isAward = notif.workId === 'monthly_award';
+                      return (
+                        <div
+                          key={notif.id}
+                          className={`p-4 space-y-2 ${
+                            isAward
+                              ? notif.read
+                                ? 'bg-amber-400/[0.06]'
+                                : 'bg-amber-400/[0.14]'
+                              : notif.read
+                                ? 'bg-transparent'
+                                : 'bg-[var(--as-accent)]/40'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="space-y-1 min-w-0">
+                              {isAward && (
+                                <p className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-amber-300">
+                                  <Trophy className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    {notif.workTitle || 'Utilisateur du mois'}
+                                    {notif.episodeLabel ? ` · ${notif.episodeLabel}` : ''}
+                                  </span>
+                                </p>
+                              )}
+                              <p className="text-xs text-white/95 leading-relaxed">{notif.message}</p>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {!notif.read && (
+                                <button
+                                  type="button"
+                                  onClick={() => onMarkNotificationRead(notif.id)}
+                                  title="Marquer comme lu"
+                                  aria-label="Marquer comme lu"
+                                  className="p-1.5 rounded-lg text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => onMarkNotificationRead(notif.id)}
-                                title="Marquer comme lu"
-                                aria-label="Marquer comme lu"
-                                className="p-1.5 rounded-lg text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                                onClick={() => onDeleteNotification(notif.id)}
+                                title="Supprimer"
+                                aria-label="Supprimer la notification"
+                                className="p-1.5 rounded-lg text-white/60 hover:text-rose-300 hover:bg-white/10 cursor-pointer"
                               >
-                                <Check className="w-3.5 h-3.5" />
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => onDeleteNotification(notif.id)}
-                              title="Supprimer"
-                              aria-label="Supprimer la notification"
-                              className="p-1.5 rounded-lg text-white/60 hover:text-rose-300 hover:bg-white/10 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            </div>
                           </div>
+                          <p className="text-[10px] text-white/60 tabular-nums">
+                            {formatNotifDate(notif.createdAt)}
+                          </p>
                         </div>
-                        <p className="text-[10px] text-white/60 tabular-nums">
-                          {formatNotifDate(notif.createdAt)}
-                        </p>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </div>

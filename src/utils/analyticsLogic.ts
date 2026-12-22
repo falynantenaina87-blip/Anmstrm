@@ -76,6 +76,7 @@ export interface DailySeriesPoint {
 
 export interface UserActivitySplit {
   total: number;
+  identifiedCount: number;
   active: number;
   inactive: number;
   webCount: number;
@@ -131,11 +132,12 @@ export function computeUserActivitySplit(
   nowMs: number = Date.now(),
   activeWindowMs: number = ACTIVE_WINDOW_MS
 ): UserActivitySplit {
+  const identifiedUsers = users.filter(user => user.visitorId.trim().length > 0);
   let active = 0;
   let webCount = 0;
   let androidCount = 0;
 
-  for (const user of users) {
+  for (const user of identifiedUsers) {
     if (nowMs - user.lastActiveAt <= activeWindowMs) {
       active++;
     }
@@ -146,12 +148,13 @@ export function computeUserActivitySplit(
     }
   }
 
-  const total = users.length;
+  const total = identifiedUsers.length;
   const inactive = Math.max(0, total - active);
   const retentionRate = total > 0 ? Math.round((active / total) * 100) : 0;
 
   return {
     total,
+    identifiedCount: total,
     active,
     inactive,
     webCount,
@@ -263,3 +266,125 @@ export function computeDaysUntilRatingPrompt(firstSeenAtMs: number, nowMs: numbe
   if (remainingMs <= 0) return 0;
   return Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
 }
+
+export type LeaderboardPeriod = '7d' | '30d' | 'all';
+
+export interface UserLeaderboardEntry {
+  rank: number;
+  user: AnalyticsUserRecord;
+  score: number;
+}
+
+const LEADERBOARD_WINDOW_MS: Record<Exclude<LeaderboardPeriod, 'all'>, number> = {
+  '7d': 7 * 24 * 60 * 60 * 1000,
+  '30d': 30 * 24 * 60 * 60 * 1000
+};
+
+export function computeUserActivityScore(
+  user: Pick<AnalyticsUserRecord, 'watchedCount' | 'downloadedCount' | 'activeDaysCount'>
+): number {
+  const watched = Number.isFinite(user.watchedCount) ? Math.max(0, user.watchedCount) : 0;
+  const downloaded = Number.isFinite(user.downloadedCount) ? Math.max(0, user.downloadedCount) : 0;
+  const activeDays = Number.isFinite(user.activeDaysCount) ? Math.max(0, user.activeDaysCount) : 0;
+  return watched * 1 + downloaded * 2 + activeDays * 3;
+}
+
+export function buildUserLeaderboard(
+  users: AnalyticsUserRecord[],
+  period: LeaderboardPeriod = '30d',
+  nowMs: number = Date.now(),
+  limit = 10
+): UserLeaderboardEntry[] {
+  const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+  const maxAgeMs = period === 'all' ? null : LEADERBOARD_WINDOW_MS[period];
+
+  const eligible = users.filter(user => {
+    if (!user.visitorId || user.visitorId.trim().length === 0) return false;
+    if (maxAgeMs === null) return true;
+    if (!Number.isFinite(user.lastActiveAt) || user.lastActiveAt <= 0) return false;
+    return nowMs - user.lastActiveAt <= maxAgeMs;
+  });
+
+  return eligible
+    .map(user => ({
+      user,
+      score: computeUserActivityScore(user)
+    }))
+    .sort((a, b) => {
+      const scoreDiff = b.score - a.score;
+      if (scoreDiff !== 0) return scoreDiff;
+      const watchDiff = b.user.watchedCount - a.user.watchedCount;
+      if (watchDiff !== 0) return watchDiff;
+      const dlDiff = b.user.downloadedCount - a.user.downloadedCount;
+      if (dlDiff !== 0) return dlDiff;
+      const daysDiff = b.user.activeDaysCount - a.user.activeDaysCount;
+      if (daysDiff !== 0) return daysDiff;
+      const recencyDiff = b.user.lastActiveAt - a.user.lastActiveAt;
+      if (recencyDiff !== 0) return recencyDiff;
+      return a.user.visitorLabel.localeCompare(b.user.visitorLabel, 'fr');
+    })
+    .slice(0, safeLimit)
+    .map((entry, idx) => ({
+      rank: idx + 1,
+      user: entry.user,
+      score: entry.score
+    }));
+}
+
+export interface MonthlyAwardRecord {
+  monthKey: string;
+  winnerLabel: string;
+  winnerShortId: string;
+  platform: AnalyticsPlatform;
+  winnerScore: number;
+  message: string;
+  awardedAt: number;
+}
+
+const FRENCH_MONTHS = [
+  'Janvier',
+  'Février',
+  'Mars',
+  'Avril',
+  'Mai',
+  'Juin',
+  'Juillet',
+  'Août',
+  'Septembre',
+  'Octobre',
+  'Novembre',
+  'Décembre'
+];
+
+export function formatMonthKey(nowMs: number = Date.now()): string {
+  const date = new Date(nowMs);
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
+export function formatMonthLabelFr(monthKey: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!match) return monthKey;
+  const idx = Number(match[2]) - 1;
+  const monthName = FRENCH_MONTHS[idx] || match[2];
+  return `${monthName} ${match[1]}`;
+}
+
+export function buildMonthlyAwardNotificationId(monthKey: string): string {
+  const safeMonth = /^\d{4}-\d{2}$/.test(monthKey) ? monthKey : formatMonthKey();
+  return `monthly_award_${safeMonth}`;
+}
+
+export function buildDefaultMonthlyAwardMessage(
+  winnerLabel: string,
+  monthKey: string,
+  score: number
+): string {
+  const safeName = (winnerLabel || 'Utilisateur').trim().slice(0, 50) || 'Utilisateur';
+  const monthLabel = formatMonthLabelFr(monthKey).toLowerCase();
+  const safeScore = Number.isFinite(score) ? Math.max(0, Math.round(score)) : 0;
+  return `Félicitations ${safeName} ! Vous êtes l’utilisateur le plus actif d’Animstream en ${monthLabel} (${safeScore} pts). Merci pour votre fidélité !`;
+}
+
+

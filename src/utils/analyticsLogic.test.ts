@@ -7,13 +7,19 @@ import {
   AnalyticsWorkRecord,
   AppRatingRecord,
   buildDailySeries,
+  buildDefaultMonthlyAwardMessage,
+  buildMonthlyAwardNotificationId,
   buildTopWorks,
+  buildUserLeaderboard,
   computeDaysUntilRatingPrompt,
   computeRatingPublishDelta,
   computeRatingSummary,
+  computeUserActivityScore,
   computeUserActivitySplit,
   DEFAULT_PUBLISHED_RATING,
   formatDayKey,
+  formatMonthKey,
+  formatMonthLabelFr,
   formatShortDayLabel,
   shouldShowRatingPrompt,
   THREE_DAYS_MS
@@ -81,12 +87,25 @@ describe('analyticsLogic', () => {
         activeDaysCount: 1,
         watchedCount: 1,
         downloadedCount: 1
+      },
+      {
+        visitorId: '   ',
+        visitorLabel: 'Sans ID',
+        platform: 'web',
+        appVersion: '1.4.7',
+        firstSeenAt: BASE_NOW - 2 * 86400_000,
+        lastActiveAt: BASE_NOW,
+        lastDayKey: '2026-12-19',
+        activeDaysCount: 1,
+        watchedCount: 0,
+        downloadedCount: 0
       }
     ];
 
     const split = computeUserActivitySplit(users, BASE_NOW);
     assert.deepEqual(split, {
       total: 3,
+      identifiedCount: 3,
       active: 2,
       inactive: 1,
       webCount: 1,
@@ -176,4 +195,123 @@ describe('analyticsLogic', () => {
       ['w3', 'w1', 'w2']
     );
   });
+
+  it('computes user activity score and builds filtered leaderboards for 7d, 30d, and all-time', () => {
+    const day = 24 * 60 * 60 * 1000;
+    const users: AnalyticsUserRecord[] = [
+      {
+        visitorId: 'vis_recent_high',
+        visitorLabel: 'Alex',
+        platform: 'android',
+        appVersion: '1.4.8',
+        firstSeenAt: BASE_NOW - 20 * day,
+        lastActiveAt: BASE_NOW - 2 * day,
+        lastDayKey: '2026-12-17',
+        activeDaysCount: 5,
+        watchedCount: 10,
+        downloadedCount: 4
+      },
+      {
+        visitorId: 'vis_month_top',
+        visitorLabel: 'Maya',
+        platform: 'web',
+        appVersion: '1.4.8',
+        firstSeenAt: BASE_NOW - 35 * day,
+        lastActiveAt: BASE_NOW - 12 * day,
+        lastDayKey: '2026-12-07',
+        activeDaysCount: 8,
+        watchedCount: 20,
+        downloadedCount: 6
+      },
+      {
+        visitorId: 'vis_old_legend',
+        visitorLabel: 'Kenji',
+        platform: 'android',
+        appVersion: '1.2.0',
+        firstSeenAt: BASE_NOW - 120 * day,
+        lastActiveAt: BASE_NOW - 45 * day,
+        lastDayKey: '2026-11-04',
+        activeDaysCount: 15,
+        watchedCount: 50,
+        downloadedCount: 10
+      },
+      {
+        visitorId: 'vis_tie_watch',
+        visitorLabel: 'Sora',
+        platform: 'web',
+        appVersion: '1.4.8',
+        firstSeenAt: BASE_NOW - 10 * day,
+        lastActiveAt: BASE_NOW - 1 * day,
+        lastDayKey: '2026-12-18',
+        activeDaysCount: 2,
+        watchedCount: 8,
+        downloadedCount: 2
+      },
+      {
+        visitorId: 'vis_tie_dl',
+        visitorLabel: 'Lina',
+        platform: 'android',
+        appVersion: '1.4.8',
+        firstSeenAt: BASE_NOW - 10 * day,
+        lastActiveAt: BASE_NOW - 1 * day,
+        lastDayKey: '2026-12-18',
+        activeDaysCount: 2,
+        watchedCount: 6,
+        downloadedCount: 3
+      },
+      {
+        visitorId: '  ',
+        visitorLabel: 'Anonyme',
+        platform: 'web',
+        appVersion: '1.4.8',
+        firstSeenAt: BASE_NOW - 1 * day,
+        lastActiveAt: BASE_NOW,
+        lastDayKey: '2026-12-19',
+        activeDaysCount: 99,
+        watchedCount: 99,
+        downloadedCount: 99
+      }
+    ];
+
+    assert.equal(computeUserActivityScore(users[0]), 10 + 4 * 2 + 5 * 3); // 33
+    assert.equal(computeUserActivityScore({ watchedCount: -2, downloadedCount: -1, activeDaysCount: 2 }), 6);
+
+    const sevenDays = buildUserLeaderboard(users, '7d', BASE_NOW, 10);
+    assert.deepEqual(
+      sevenDays.map(e => [e.rank, e.user.visitorId, e.score]),
+      [
+        [1, 'vis_recent_high', 33],
+        [2, 'vis_tie_watch', 18],
+        [3, 'vis_tie_dl', 18]
+      ]
+    );
+
+    const thirtyDays = buildUserLeaderboard(users, '30d', BASE_NOW, 10);
+    assert.deepEqual(
+      thirtyDays.map(e => e.user.visitorId),
+      ['vis_month_top', 'vis_recent_high', 'vis_tie_watch', 'vis_tie_dl']
+    );
+
+    const allTime = buildUserLeaderboard(users, 'all', BASE_NOW, 2);
+    assert.deepEqual(
+      allTime.map(e => [e.rank, e.user.visitorId, e.score]),
+      [
+        [1, 'vis_old_legend', 115],
+        [2, 'vis_month_top', 56]
+      ]
+    );
+  });
+
+  it('builds deterministic monthly award IDs, French month labels, and default congratulatory messages', () => {
+    assert.equal(formatMonthKey(BASE_NOW), '2026-12');
+    assert.equal(formatMonthLabelFr('2026-12'), 'Décembre 2026');
+    assert.equal(formatMonthLabelFr('2027-01'), 'Janvier 2027');
+    assert.equal(buildMonthlyAwardNotificationId('2026-12'), 'monthly_award_2026-12');
+    const msg = buildDefaultMonthlyAwardMessage('Maya', '2026-12', 56);
+    assert.ok(msg.includes('Maya'));
+    assert.ok(msg.includes('décembre 2026'));
+    assert.ok(msg.includes('56 pts'));
+    assert.ok(msg.length <= 500);
+  });
 });
+

@@ -1469,6 +1469,10 @@ private fun AnimstreamApp() {
             return@LaunchedEffect
         }
 
+        // Afficher immédiatement l'état "Recherche en cours…" sans flasher "0 résultat(s)"
+        isSearchingRemote = true
+        searchResults = null
+
         // Anti-rebond + exécution hors thread UI pour garder une frappe instantanée et fluide
         delay(160)
         val (memoryPool, combinedLocal) = withContext(Dispatchers.Default) {
@@ -1496,7 +1500,6 @@ private fun AnimstreamApp() {
         val alreadySynced = prefs.getBoolean("catalog_synced_v1", false) && catalog.isNotEmpty()
         if (!alreadySynced && SupabaseManager.isConfigured) {
             delay(300)
-            isSearchingRemote = true
             val remoteWorks = runCatching {
                 repository.searchCatalogRemote(q)
             }.getOrDefault(emptyList())
@@ -1511,17 +1514,14 @@ private fun AnimstreamApp() {
         // 3. Repli léger TMDB + AniList à la demande uniquement si la recherche locale n'a rien trouvé
         if (q.length >= 3) {
             delay(450)
-            isSearchingRemote = true
             val aliasWorks = runCatching {
                 repository.searchWithExternalAliasFallback(context, q, memoryPool)
             }.getOrDefault(emptyList())
             if (aliasWorks.isNotEmpty()) {
                 searchResults = aliasWorks
             }
-            isSearchingRemote = false
-        } else {
-            isSearchingRemote = false
         }
+        isSearchingRemote = false
     }
 
     BackHandler(enabled = showAdminScreen || isExtracting || selectedEpisode != null || inlinePlaybackState != null || selectedWork != null || searchQuery.isNotBlank()) {
@@ -1628,15 +1628,6 @@ private fun AnimstreamApp() {
                         },
                         onDownloadEpisode = { lecteur, lang, quality ->
                             downloadQueueManager.enqueueEpisode(activeWork, activeEpisode, lecteur, quality, lang)
-                            scope.launch {
-                                AnalyticsRepository.trackEpisodeDownloaded(
-                                    context,
-                                    activeWork.id,
-                                    activeWork.titreSerie,
-                                    activeEpisode.key,
-                                    activeWork.posterUrl
-                                )
-                            }
                             downloadBurstState.trigger(isSuperSpeed = DownloadPreferences.isSuperSpeed(context))
                             val msg = if (!DownloadPreferences.isDownloadAllowed(context)) {
                                 "Ajouté à la file — en attente du Wi-Fi (${lang.label} · ${quality.label})"
@@ -1647,15 +1638,6 @@ private fun AnimstreamApp() {
                         },
                         onBatchDownloadSeason = { episodes, lang, quality ->
                             downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
-                            scope.launch {
-                                AnalyticsRepository.trackBatchEpisodesDownloaded(
-                                    context,
-                                    activeWork.id,
-                                    activeWork.titreSerie,
-                                    episodes.map { it.key },
-                                    activeWork.posterUrl
-                                )
-                            }
                             val isTurbo = DownloadPreferences.isSuperSpeed(context)
                             downloadBurstState.trigger(
                                 if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON
@@ -1778,15 +1760,6 @@ private fun AnimstreamApp() {
                         },
                         onDownloadSeasonBatch = { _, episodes, lang, quality ->
                             downloadQueueManager.enqueueSeasonBatch(activeWork, episodes, lang, quality)
-                            scope.launch {
-                                AnalyticsRepository.trackBatchEpisodesDownloaded(
-                                    context,
-                                    activeWork.id,
-                                    activeWork.titreSerie,
-                                    episodes.map { it.key },
-                                    activeWork.posterUrl
-                                )
-                            }
                             val isTurbo = DownloadPreferences.isSuperSpeed(context)
                             downloadBurstState.trigger(
                                 if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON
@@ -1951,15 +1924,6 @@ private fun AnimstreamApp() {
                                         onOpenWork = { work -> openWorkDetail(work) },
                                         onDownloadSeason = { work, episodes, lang, quality ->
                                             downloadQueueManager.enqueueSeasonBatch(work, episodes, lang, quality)
-                                            scope.launch {
-                                                AnalyticsRepository.trackBatchEpisodesDownloaded(
-                                                    context,
-                                                    work.id,
-                                                    work.titreSerie,
-                                                    episodes.map { it.key },
-                                                    work.posterUrl
-                                                )
-                                            }
                                             val isTurbo = DownloadPreferences.isSuperSpeed(context)
                                             downloadBurstState.trigger(
                                                 if (isTurbo) DownloadBurstStyle.SUPER_SPEED else DownloadBurstStyle.BATCH_SEASON
@@ -2731,8 +2695,11 @@ private fun CatalogHomeContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val searchCount = (searchResults ?: emptyList()).distinctBy { it.id }.size
                     val countLabel = when {
-                        isSearchActive -> "${(searchResults ?: emptyList()).distinctBy { it.id }.size} résultat(s)"
+                        isSearchActive && isSearchingRemote && searchCount == 0 -> "Recherche en cours…"
+                        isSearchActive && isSearchingRemote -> "$searchCount résultat(s) · recherche…"
+                        isSearchActive -> "$searchCount résultat(s)"
                         sectionTab == "favorites" -> "${favorites.size} favori(s)"
                         else -> "${filteredAtoZ.size} animé(s)"
                     }
@@ -2821,11 +2788,30 @@ private fun CatalogHomeContent(
                     val results = remember(searchResults) { (searchResults ?: emptyList()).distinctBy { it.id } }
                     if (results.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = if (isSearchingRemote) "Recherche dans le catalogue…" else "Aucun animé trouvé.",
-                                color = textMuted,
-                                fontSize = 14.sp
-                            )
+                            if (isSearchingRemote) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = theme.gold,
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Text(
+                                        text = "Recherche dans le catalogue…",
+                                        color = textMuted,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = "Aucun animé trouvé.",
+                                    color = textMuted,
+                                    fontSize = 14.sp
+                                )
+                            }
                         }
                     } else if (isListView) {
                         LazyColumn(
