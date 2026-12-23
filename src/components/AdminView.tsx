@@ -39,6 +39,13 @@ import {
   saveMonetizationConfigAsAdmin
 } from '../services/communityService';
 import { isAppObsolete } from '../utils/appConfigHelpers';
+import {
+  clearAdminCache,
+  getAdminCacheSnapshot,
+  loadAdminCacheWithDedupe,
+  subscribeAdminCache,
+  updateAdminCache
+} from '../utils/adminCache';
 
 interface AdminViewProps {
   onExit: () => void;
@@ -77,13 +84,18 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
   const [reportFilter, setReportFilter] = useState<'open' | 'resolved' | 'all'>('open');
   const [commentFilter, setCommentFilter] = useState<'unreplied' | 'all'>('unreplied');
 
-  const [reports, setReports] = useState<AnimeReport[]>([]);
-  const [comments, setComments] = useState<AnimeComment[]>([]);
-  const [analyticsBundle, setAnalyticsBundle] = useState<AdminAnalyticsBundle | null>(null);
+  const initialCache = getAdminCacheSnapshot();
+  const [reports, setReports] = useState<AnimeReport[]>(initialCache.reports);
+  const [comments, setComments] = useState<AnimeComment[]>(initialCache.comments);
+  const [analyticsBundle, setAnalyticsBundle] = useState<AdminAnalyticsBundle | null>(
+    initialCache.analyticsBundle
+  );
   const [isLoadingStats, setIsLoadingStats] = useState(false);
   const [monetizationConfig, setMonetizationConfig] =
-    useState<MonetizationConfig>(DEFAULT_MONETIZATION);
-  const [updateConfig, setUpdateConfig] = useState<AppUpdateConfig>(DEFAULT_APP_UPDATE);
+    useState<MonetizationConfig>(initialCache.monetizationConfig || DEFAULT_MONETIZATION);
+  const [updateConfig, setUpdateConfig] = useState<AppUpdateConfig>(
+    initialCache.updateConfig || DEFAULT_APP_UPDATE
+  );
   const [isSavingConfig, setIsSavingConfig] = useState(false);
   const [isLoadingData, setIsLoadingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
@@ -93,9 +105,23 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
+    const unsub = subscribeAdminCache(snap => {
+      setReports(snap.reports);
+      setComments(snap.comments);
+      setAnalyticsBundle(snap.analyticsBundle);
+      setMonetizationConfig(snap.monetizationConfig);
+      setUpdateConfig(snap.updateConfig);
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
     const unsub = onAuthStateChanged(auth, user => {
       setAdminUser(user);
       setAuthReady(true);
+      if (!user) {
+        clearAdminCache();
+      }
     });
     return unsub;
   }, []);
@@ -106,6 +132,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
     try {
       const bundle = await fetchAdminAnalyticsBundle();
       setAnalyticsBundle(bundle);
+      updateAdminCache({ analyticsBundle: bundle });
     } catch {
       // Laisser les erreurs globales remonter uniquement si les autres appels échouent aussi
     } finally {
@@ -113,38 +140,49 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
     }
   }, [adminUser]);
 
-  const loadAdminData = useCallback(async () => {
+  const loadAdminData = useCallback(async (force = true) => {
     if (!adminUser) return;
-    setIsLoadingData(true);
+    const hasCached = getAdminCacheSnapshot().loadedAt > 0;
+    if (!hasCached || force) {
+      setIsLoadingData(true);
+    }
+    setIsLoadingStats(!getAdminCacheSnapshot().analyticsBundle || force);
     setDataError(null);
-    void loadStatsOnly();
     try {
-      const [fetchedReports, fetchedComments, fetchedMoney, fetchedUpdate] = await Promise.all([
-        fetchAllReportsForAdmin(),
-        fetchRecentCommentsForAdmin(),
-        fetchMonetizationConfig(),
-        fetchAppUpdateConfig()
-      ]);
-      setReports(fetchedReports);
-      setComments(fetchedComments);
-      setMonetizationConfig(fetchedMoney);
-      setUpdateConfig(
-        fetchedUpdate.updatedAt > 0
-          ? fetchedUpdate
-          : { ...fetchedUpdate, latestVersionCode: 14, latestVersionName: '1.4.7' }
-      );
+      await loadAdminCacheWithDedupe(async () => {
+        const [fetchedReports, fetchedComments, fetchedMoney, fetchedUpdate, fetchedStats] =
+          await Promise.all([
+            fetchAllReportsForAdmin(),
+            fetchRecentCommentsForAdmin(),
+            fetchMonetizationConfig(),
+            fetchAppUpdateConfig(),
+            fetchAdminAnalyticsBundle().catch(() => null)
+          ]);
+        const resolvedUpdate =
+          fetchedUpdate.updatedAt > 0
+            ? fetchedUpdate
+            : { ...fetchedUpdate, latestVersionCode: 14, latestVersionName: '1.4.7' };
+        return {
+          reports: fetchedReports,
+          comments: fetchedComments,
+          monetizationConfig: fetchedMoney,
+          updateConfig: resolvedUpdate,
+          ...(fetchedStats ? { analyticsBundle: fetchedStats } : {})
+        };
+      }, force);
     } catch {
       setDataError(
         'Accès refusé ou erreur de chargement. Connectez-vous avec le compte administrateur autorisé.'
       );
     } finally {
       setIsLoadingData(false);
+      setIsLoadingStats(false);
     }
-  }, [adminUser, loadStatsOnly]);
+  }, [adminUser]);
 
   useEffect(() => {
     if (authReady && adminUser) {
-      void loadAdminData();
+      void loadAdminData(false);
     }
   }, [authReady, adminUser, loadAdminData]);
 
@@ -165,13 +203,13 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
     try {
       const note = noteDrafts[report.id] || '';
       await resolveReportAndNotify(report, note);
-      setReports(prev =>
-        prev.map(r =>
-          r.id === report.id
-            ? { ...r, status: 'resolved', adminNote: note.trim(), resolvedAt: Date.now() }
-            : r
-        )
+      const nextReports = reports.map(r =>
+        r.id === report.id
+          ? { ...r, status: 'resolved' as const, adminNote: note.trim(), resolvedAt: Date.now() }
+          : r
       );
+      setReports(nextReports);
+      updateAdminCache({ reports: nextReports });
       onNotify?.(`Signalement réglé. ${report.visitorLabel} a été notifié.`);
     } catch {
       setDataError('Impossible de marquer ce signalement comme réglé.');
@@ -186,13 +224,13 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
     setBusyId(comment.id);
     try {
       await replyToCommentAsAdmin(comment.id, text);
-      setComments(prev =>
-        prev.map(c =>
-          c.id === comment.id
-            ? { ...c, adminReply: text, adminRepliedAt: Date.now() }
-            : c
-        )
+      const nextComments = comments.map(c =>
+        c.id === comment.id
+          ? { ...c, adminReply: text, adminRepliedAt: Date.now() }
+          : c
       );
+      setComments(nextComments);
+      updateAdminCache({ comments: nextComments });
       onNotify?.('Réponse administrateur publiée.');
     } catch {
       setDataError('Impossible d’enregistrer la réponse.');
@@ -205,7 +243,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
     setBusyId(commentId);
     try {
       await deleteCommentAsAdmin(commentId);
-      setComments(prev => prev.filter(c => c.id !== commentId));
+      const nextComments = comments.filter(c => c.id !== commentId);
+      setComments(nextComments);
+      updateAdminCache({ comments: nextComments });
       onNotify?.('Commentaire supprimé.');
     } catch {
       setDataError('Impossible de supprimer ce commentaire.');

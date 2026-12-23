@@ -688,7 +688,7 @@ object CommunityRepository {
                 var query = db.collection("anime_posters")
                     .whereGreaterThan("workId", "")
                     .orderBy("workId")
-                    .limit(500)
+                    .limit(1000)
                 if (lastDoc != null) {
                     query = query.startAfter(lastDoc)
                 }
@@ -710,7 +710,7 @@ object CommunityRepository {
                         )
                     )
                 }
-                if (snap.size() < 500) break
+                if (snap.size() < 1000) break
                 lastDoc = snap.documents.last()
             }
             results

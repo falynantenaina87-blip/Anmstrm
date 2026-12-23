@@ -94,19 +94,26 @@ import {
 } from './utils/themeStore';
 import {
   deleteVisitorNotification,
+  fetchAllReportsForAdmin,
+  fetchAppUpdateConfig,
   fetchMonetizationConfig,
+  fetchRecentCommentsForAdmin,
   markVisitorNotificationRead,
   subscribeToVisitorNotifications,
   VisitorNotification
 } from './services/communityService';
 import {
   ensureLocalFirstSeenAt,
+  fetchAdminAnalyticsBundle,
   recordVisitorHeartbeat,
   snoozeLocalRatingPrompt,
   submitAppRating,
   trackEpisodeDownloaded,
   trackEpisodeWatched
 } from './services/analyticsService';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from './firebase';
+import { clearAdminCache, isAdminEmail, loadAdminCacheWithDedupe } from './utils/adminCache';
 import { shouldShowRatingPrompt } from './utils/analyticsLogic';
 import { AppRatingModal } from './components/AppRatingModal';
 import { CheckCircle2 } from 'lucide-react';
@@ -515,6 +522,37 @@ export default function App() {
       }, 2800);
       return () => window.clearTimeout(timer);
     }
+  }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, user => {
+      if (!user || !isAdminEmail(user.email)) {
+        if (!user) clearAdminCache();
+        return;
+      }
+      void loadAdminCacheWithDedupe(async () => {
+        const [fetchedReports, fetchedComments, fetchedMoney, fetchedUpdate, fetchedStats] =
+          await Promise.all([
+            fetchAllReportsForAdmin(),
+            fetchRecentCommentsForAdmin(),
+            fetchMonetizationConfig(),
+            fetchAppUpdateConfig(),
+            fetchAdminAnalyticsBundle().catch(() => null)
+          ]);
+        const resolvedUpdate =
+          fetchedUpdate.updatedAt > 0
+            ? fetchedUpdate
+            : { ...fetchedUpdate, latestVersionCode: 14, latestVersionName: '1.4.7' };
+        return {
+          reports: fetchedReports,
+          comments: fetchedComments,
+          monetizationConfig: fetchedMoney,
+          updateConfig: resolvedUpdate,
+          ...(fetchedStats ? { analyticsBundle: fetchedStats } : {})
+        };
+      }, false).catch(() => undefined);
+    });
+    return unsub;
   }, []);
 
   const handleSelectWork = useCallback(

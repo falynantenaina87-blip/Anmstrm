@@ -11,6 +11,8 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -143,6 +145,15 @@ data class AdminAnalyticsSnapshot(
             return ((happy.toDouble() / valid.size) * 100.0).roundToInt()
         }
 }
+
+private data class AnalyticsFetchTuple(
+    val usersSnap: com.google.firebase.firestore.QuerySnapshot,
+    val dailySnap: com.google.firebase.firestore.QuerySnapshot,
+    val worksSnap: com.google.firebase.firestore.QuerySnapshot,
+    val ratingsSnap: com.google.firebase.firestore.QuerySnapshot,
+    val published: PublishedRatingConfig,
+    val monthlyAward: MonthlyAwardConfig?
+)
 
 private suspend fun <T> Task<T>.awaitAnalytics(): T = suspendCancellableCoroutine { cont ->
     addOnSuccessListener { result ->
@@ -564,16 +575,28 @@ object AnalyticsRepository {
         val db = FirebaseCommunityClient.getFirestore(context)
             ?: throw IllegalStateException("Firebase non configuré.")
 
-        val usersSnap = db.collection(COL_USERS).limit(500).get().awaitAnalytics()
-        val dailySnap = db.collection(COL_DAILY)
-            .orderBy("dayKey", Query.Direction.DESCENDING)
-            .limit(60)
-            .get()
-            .awaitAnalytics()
-        val worksSnap = db.collection(COL_WORKS).limit(250).get().awaitAnalytics()
-        val ratingsSnap = db.collection(COL_RATINGS).limit(300).get().awaitAnalytics()
-        val published = fetchPublishedRating(context)
-        val monthlyAward = fetchMonthlyAwardConfig(context)
+        val (usersSnap, dailySnap, worksSnap, ratingsSnap, published, monthlyAward) = coroutineScope {
+            val usersDef = async { db.collection(COL_USERS).limit(500).get().awaitAnalytics() }
+            val dailyDef = async {
+                db.collection(COL_DAILY)
+                    .orderBy("dayKey", Query.Direction.DESCENDING)
+                    .limit(60)
+                    .get()
+                    .awaitAnalytics()
+            }
+            val worksDef = async { db.collection(COL_WORKS).limit(250).get().awaitAnalytics() }
+            val ratingsDef = async { db.collection(COL_RATINGS).limit(300).get().awaitAnalytics() }
+            val publishedDef = async { fetchPublishedRating(context) }
+            val monthlyAwardDef = async { fetchMonthlyAwardConfig(context) }
+            AnalyticsFetchTuple(
+                usersDef.await(),
+                dailyDef.await(),
+                worksDef.await(),
+                ratingsDef.await(),
+                publishedDef.await(),
+                monthlyAwardDef.await()
+            )
+        }
 
         val users = usersSnap.documents.map { doc ->
             AnalyticsUserItem(

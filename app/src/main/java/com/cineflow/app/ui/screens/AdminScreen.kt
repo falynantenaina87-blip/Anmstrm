@@ -34,6 +34,7 @@ import com.cineflow.app.data.model.toGroupedWork
 import com.cineflow.app.data.repository.AboutContactConfig
 import com.cineflow.app.data.repository.AboutContactRepository
 import com.cineflow.app.data.repository.AdminAnalyticsSnapshot
+import com.cineflow.app.data.repository.AdminDataCache
 import com.cineflow.app.data.repository.AnalyticsRepository
 import com.cineflow.app.data.repository.AnimeComment
 import com.cineflow.app.data.repository.AnimePosterEntry
@@ -114,22 +115,23 @@ fun AdminScreen(
     var reportFilter by remember { mutableStateOf("open") } // open, resolved, all
     var commentFilter by remember { mutableStateOf("unanswered") } // unanswered, all
 
-    var reports by remember { mutableStateOf<List<AnimeReport>>(emptyList()) }
-    var comments by remember { mutableStateOf<List<AnimeComment>>(emptyList()) }
-    var socialPosts by remember { mutableStateOf<List<SocialPost>>(emptyList()) }
-    var animeRequests by remember { mutableStateOf<List<AnimeRequest>>(emptyList()) }
-    var monetizationConfig by remember { mutableStateOf(MonetizationConfig()) }
-    var appUpdateConfig by remember { mutableStateOf(AppUpdateConfig()) }
-    var aboutContactConfig by remember { mutableStateOf(AboutContactConfig()) }
-    var analyticsSnapshot by remember { mutableStateOf<AdminAnalyticsSnapshot?>(null) }
-    var isLoadingStats by remember { mutableStateOf(false) }
-    var isLoadingData by remember { mutableStateOf(false) }
-    var dataError by remember { mutableStateOf<String?>(null) }
+    val cachedAdmin by AdminDataCache.state.collectAsState()
+    var reports by remember { mutableStateOf(cachedAdmin.reports) }
+    var comments by remember { mutableStateOf(cachedAdmin.comments) }
+    var socialPosts by remember { mutableStateOf(cachedAdmin.socialPosts) }
+    var animeRequests by remember { mutableStateOf(cachedAdmin.animeRequests) }
+    var monetizationConfig by remember { mutableStateOf(cachedAdmin.monetizationConfig) }
+    var appUpdateConfig by remember { mutableStateOf(cachedAdmin.appUpdateConfig) }
+    var aboutContactConfig by remember { mutableStateOf(cachedAdmin.aboutContactConfig) }
+    var analyticsSnapshot by remember { mutableStateOf(cachedAdmin.analyticsSnapshot) }
+    var isLoadingStats by remember { mutableStateOf(cachedAdmin.isLoadingStats) }
+    var isLoadingData by remember { mutableStateOf(cachedAdmin.isLoadingData) }
+    var dataError by remember { mutableStateOf(cachedAdmin.dataError) }
 
-    var catalogTotalCount by remember { mutableIntStateOf(0) }
-    var roomPosterCount by remember { mutableIntStateOf(0) }
-    var firestorePosterIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var isSyncingPosters by remember { mutableStateOf(false) }
+    var catalogTotalCount by remember { mutableIntStateOf(cachedAdmin.catalogTotalCount) }
+    var roomPosterCount by remember { mutableIntStateOf(cachedAdmin.roomPosterCount) }
+    var firestorePosterIds by remember { mutableStateOf(cachedAdmin.firestorePosterIds) }
+    var isSyncingPosters by remember { mutableStateOf(cachedAdmin.isSyncingPosters) }
     var isImportingPosters by remember { mutableStateOf(false) }
     var importStopRequested by remember { mutableStateOf(false) }
     var importForceOverwrite by remember { mutableStateOf(false) }
@@ -139,111 +141,64 @@ fun AdminScreen(
     var importNotFound by remember { mutableIntStateOf(0) }
     var importCurrentTitle by remember { mutableStateOf("") }
     var importStatusMessage by remember { mutableStateOf<String?>(null) }
-    var importError by remember { mutableStateOf<String?>(null) }
+    var importError by remember { mutableStateOf(cachedAdmin.importError) }
 
     val noteDrafts = remember { mutableStateMapOf<String, String>() }
     val replyDrafts = remember { mutableStateMapOf<String, String>() }
     var busyItemId by remember { mutableStateOf<String?>(null) }
     var pendingDeleteComment by remember { mutableStateOf<AnimeComment?>(null) }
 
-    suspend fun syncPosterIndexFromFirestore(): Set<String> {
-        val db = AppDatabase.getDatabase(context)
-        catalogTotalCount = runCatching { db.cachedWorkDao().countAll() }.getOrDefault(0)
-        roomPosterCount = runCatching { db.cachedWorkDao().countWithPoster() }.getOrDefault(0)
-
-        val entries = CommunityRepository.fetchAllPosterEntriesForAdmin(context)
-        val worksBySanitizedId = runCatching {
-            db.cachedWorkDao().getAllAtoZ().associateBy { CommunityRepository.sanitizeId(it.id) }
-        }.getOrDefault(emptyMap())
-
-        entries.forEach { entry ->
-            if (entry.posterUrl.isNotBlank()) {
-                val matchedRoom = worksBySanitizedId[entry.workId]
-                if (matchedRoom != null && matchedRoom.posterUrl.isBlank()) {
-                    runCatching {
-                        db.cachedWorkDao().updateEnrichedMetadata(
-                            id = matchedRoom.id,
-                            posterUrl = entry.posterUrl,
-                            backdropUrl = entry.backdropUrl.ifBlank { entry.posterUrl },
-                            synopsis = entry.synopsis,
-                            tmdbId = entry.tmdbId.takeIf { it > 0 },
-                            rating = entry.rating,
-                            releaseYear = entry.releaseYear
-                        )
-                    }
-                }
+    LaunchedEffect(cachedAdmin) {
+        reports = cachedAdmin.reports
+        comments = cachedAdmin.comments
+        cachedAdmin.comments.forEach { comment ->
+            if (!replyDrafts.containsKey(comment.id) && comment.adminReply.isNotBlank()) {
+                replyDrafts[comment.id] = comment.adminReply
             }
         }
-        roomPosterCount = runCatching { db.cachedWorkDao().countWithPoster() }.getOrDefault(roomPosterCount)
-        val ids = entries.filter { it.posterUrl.isNotBlank() }.map { it.workId }.toSet()
+        socialPosts = cachedAdmin.socialPosts
+        animeRequests = cachedAdmin.animeRequests
+        monetizationConfig = cachedAdmin.monetizationConfig
+        appUpdateConfig = cachedAdmin.appUpdateConfig
+        aboutContactConfig = cachedAdmin.aboutContactConfig
+        analyticsSnapshot = cachedAdmin.analyticsSnapshot
+        isLoadingStats = cachedAdmin.isLoadingStats
+        isLoadingData = cachedAdmin.isLoadingData
+        isSyncingPosters = cachedAdmin.isSyncingPosters
+        catalogTotalCount = cachedAdmin.catalogTotalCount
+        roomPosterCount = cachedAdmin.roomPosterCount
+        firestorePosterIds = cachedAdmin.firestorePosterIds
+        if (cachedAdmin.dataError != null) dataError = cachedAdmin.dataError
+        if (cachedAdmin.importError != null) importError = cachedAdmin.importError
+    }
+
+    LaunchedEffect(cachedAdmin.lastPurgeSeq) {
+        if (cachedAdmin.lastPurgeSeq > 0 && cachedAdmin.lastPurgedCount > 0) {
+            Toast.makeText(
+                context,
+                "${cachedAdmin.lastPurgedCount} élément(s) expiré(s) (>10j) supprimé(s) de la base.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    suspend fun syncPosterIndexFromFirestore(): Set<String> {
+        val ids = AdminDataCache.syncPosterIndexFromFirestore(context)
         firestorePosterIds = ids
         return ids
     }
 
-    fun refreshAdminData() {
+    fun refreshAdminData(force: Boolean = true) {
         if (currentUser == null) return
-        scope.launch {
-            isLoadingData = true
-            dataError = null
-            importError = null
-            val purgedCount = runCatching {
-                val cPurged = CommunityRepository.purgeExpiredDataAsAdmin(context)
-                val sPurged = SocialRepository.purgeExpiredSocialDataAsAdmin(context)
-                cPurged + sPurged
-            }.getOrDefault(0)
-            if (purgedCount > 0) {
-                Toast.makeText(
-                    context,
-                    "$purgedCount élément(s) expiré(s) (>10j) supprimé(s) de la base.",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-            runCatching {
-                val loadedReports = CommunityRepository.fetchAllReportsForAdmin(context)
-                val loadedComments = CommunityRepository.fetchRecentCommentsForAdmin(context)
-                loadedReports to loadedComments
-            }.onSuccess { (r, c) ->
-                reports = r
-                comments = c
-                c.forEach { comment ->
-                    if (!replyDrafts.containsKey(comment.id) && comment.adminReply.isNotBlank()) {
-                        replyDrafts[comment.id] = comment.adminReply
-                    }
-                }
-            }.onFailure { err ->
-                dataError = mapAdminError(err)
-            }
-            runCatching {
-                val loadedPosts = SocialRepository.fetchSocialPosts(context)
-                val loadedRequests = SocialRepository.fetchAnimeRequests(context)
-                loadedPosts to loadedRequests
-            }.onSuccess { (posts, reqs) ->
-                socialPosts = posts
-                animeRequests = reqs
-            }.onFailure { err ->
-                if (dataError.isNullOrBlank()) {
-                    dataError = mapAdminError(err)
-                }
-            }
-            runCatching { syncPosterIndexFromFirestore() }
-                .onFailure { err -> importError = mapAdminError(err) }
-            runCatching { MonetizationRepository.fetchConfig(context) }
-                .onSuccess { monetizationConfig = it }
-            runCatching { AppUpdateRepository.fetchUpdateConfig(context) }
-                .onSuccess { appUpdateConfig = it }
-            runCatching { AboutContactRepository.fetchConfig(context) }
-                .onSuccess { aboutContactConfig = it }
-            isLoadingStats = true
-            runCatching { AnalyticsRepository.fetchAdminSnapshot(context) }
-                .onSuccess { analyticsSnapshot = it }
-                .onFailure { err ->
-                    if (dataError.isNullOrBlank()) {
-                        dataError = mapAdminError(err)
-                    }
-                }
-            isLoadingStats = false
-            isLoadingData = false
-        }
+        dataError = null
+        importError = null
+        AdminDataCache.ensureLoaded(
+            context = context,
+            forceRefresh = force,
+            forcePosterSync = force,
+            forcePurge = force,
+            errorMapper = ::mapAdminError
+        )
     }
 
     fun startPosterBatchImport() {
@@ -393,8 +348,9 @@ fun AdminScreen(
 
     LaunchedEffect(currentUser?.uid) {
         if (currentUser != null) {
-            refreshAdminData()
+            refreshAdminData(force = false)
         } else {
+            AdminDataCache.clear()
             reports = emptyList()
             comments = emptyList()
             socialPosts = emptyList()

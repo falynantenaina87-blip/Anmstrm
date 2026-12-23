@@ -1386,6 +1386,9 @@ private fun AnimstreamApp() {
             }
         }
         launch {
+            com.cineflow.app.data.repository.AdminDataCache.preloadIfAdminSignedIn(context)
+        }
+        launch {
             val cfg = AppUpdateRepository.fetchUpdateConfig(context)
             appUpdateConfig = cfg
             if (cfg.isObsolete(BuildConfig.VERSION_CODE) || cfg.isUpdateAvailable(BuildConfig.VERSION_CODE)) {
