@@ -2018,6 +2018,7 @@ class SupabaseCatalogRepository {
     private fun fetchFromTmdb(work: GroupedWork, apiKey: String): EnrichedMetadata? {
         val preferredType = if (work.type == "film" || work.type == "movie") "movie" else "tv"
         val fallbackType = if (preferredType == "movie") "tv" else "movie"
+        val allowMovieFallback = preferredType == "tv" && work.episodes.size <= 1
 
         val tmdbId = work.tmdbId
         if (tmdbId != null && tmdbId > 0) {
@@ -2025,7 +2026,7 @@ class SupabaseCatalogRepository {
             if (byPreferred != null && (byPreferred["genres"] == null || isTmdbAnimationCandidate(byPreferred))) {
                 return extractTmdbMeta(byPreferred)
             }
-            if (preferredType == "movie") {
+            if (preferredType == "movie" || allowMovieFallback) {
                 val byFallback = tmdbGet("/$fallbackType/$tmdbId?language=fr-FR", apiKey)
                 if (byFallback != null && (byFallback["genres"] == null || isTmdbAnimationCandidate(byFallback))) {
                     return extractTmdbMeta(byFallback)
@@ -2040,19 +2041,23 @@ class SupabaseCatalogRepository {
             CatalogNormalization.stripTrailingSeasonNumber(cleanedPrimary)
         }
 
-        fun searchOneTitle(queryTitle: String, allowYearFilter: Boolean): JsonObject? {
+        fun searchOneTitle(
+            queryTitle: String,
+            allowYearFilter: Boolean,
+            searchType: String = preferredType
+        ): JsonObject? {
             val encoded = URLEncoder.encode(queryTitle, "UTF-8")
             val yearParam = if (allowYearFilter && work.hasExplicitYear && work.releaseYear > 1900) {
-                if (preferredType == "movie") "&year=${work.releaseYear}" else "&first_air_date_year=${work.releaseYear}"
+                if (searchType == "movie") "&year=${work.releaseYear}" else "&first_air_date_year=${work.releaseYear}"
             } else {
                 ""
             }
             val searchEndpoints = buildList {
                 if (yearParam.isNotEmpty()) {
-                    add("/search/$preferredType?query=$encoded$yearParam&language=fr-FR&include_adult=false")
+                    add("/search/$searchType?query=$encoded$yearParam&language=fr-FR&include_adult=false")
                 }
-                add("/search/$preferredType?query=$encoded&language=fr-FR&include_adult=false")
-                add("/search/$preferredType?query=$encoded&include_adult=false")
+                add("/search/$searchType?query=$encoded&language=fr-FR&include_adult=false")
+                add("/search/$searchType?query=$encoded&include_adult=false")
             }
             for (endpoint in searchEndpoints) {
                 val res = tmdbGet(endpoint, apiKey) ?: continue
@@ -2061,9 +2066,9 @@ class SupabaseCatalogRepository {
                     ?: continue
                 val bestItem = selectBestTmdbAnimeCandidate(
                     results = results,
-                    preferredType = preferredType,
+                    preferredType = searchType,
                     targetTitle = queryTitle,
-                    hasExplicitYear = work.hasExplicitYear,
+                    hasExplicitYear = allowYearFilter && work.hasExplicitYear,
                     releaseYear = work.releaseYear
                 )
                 if (bestItem != null) return bestItem
@@ -2084,8 +2089,11 @@ class SupabaseCatalogRepository {
                 CatalogNormalization.normalizeSeriesGroupingKey(queryTitle) ==
                 CatalogNormalization.normalizeSeriesGroupingKey(trailingBase)
 
-            val bestItem = searchOneTitle(queryTitle, allowYearFilter = candSeason == null && !isStrippedBase)
-                ?: continue
+            val bestItem = searchOneTitle(
+                queryTitle = queryTitle,
+                allowYearFilter = candSeason == null && !isStrippedBase,
+                searchType = preferredType
+            ) ?: continue
 
             val resultName = CatalogNormalization.normalizeSeriesGroupingKey(
                 bestItem["name"]?.jsonPrimitive?.contentOrNull
@@ -2111,7 +2119,7 @@ class SupabaseCatalogRepository {
         }
 
         if (impliedSeason != null && trailingBase.length >= 3) {
-            val retried = searchOneTitle(trailingBase, allowYearFilter = false)
+            val retried = searchOneTitle(trailingBase, allowYearFilter = false, searchType = preferredType)
             if (retried != null) {
                 return extractTmdbMeta(retried, impliedSeason)
             }
@@ -2119,6 +2127,17 @@ class SupabaseCatalogRepository {
 
         if (fallbackResult != null) {
             return extractTmdbMeta(fallbackResult.first, fallbackResult.second)
+        }
+
+        // Cas des films d'animation classés en "ANIMÉ" avec 1 seul épisode (ex: Kimi no Na wa., Kimi no Suizou wo Tabetai) :
+        // repli vers /search/movie sans filtre d'année, en exigeant STRICTEMENT le genre 16 (Animation).
+        if (allowMovieFallback) {
+            for (queryTitle in candidates) {
+                val movieMatch = searchOneTitle(queryTitle, allowYearFilter = false, searchType = "movie")
+                if (movieMatch != null) {
+                    return extractTmdbMeta(movieMatch)
+                }
+            }
         }
 
         return null

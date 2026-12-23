@@ -387,4 +387,18 @@ export function buildDefaultMonthlyAwardMessage(
   return `Félicitations ${safeName} ! Vous êtes l’utilisateur le plus actif d’Animstream en ${monthLabel} (${safeScore} pts). Merci pour votre fidélité !`;
 }
 
-
+/**
+ * Détecte si un échec de `updateDoc()` correspond à un document inexistant :
+ * lorsque les règles Firestore limitent `get` à l'admin et lisent `existing()` dans `allow update`,
+ * Firestore renvoie `permission-denied` au lieu de `not-found` pour un nouveau document.
+ */
+export function isFirestoreMissingOrDeniedError(err: unknown): boolean {
+  const code = String((err as { code?: unknown } | null)?.code || '').toLowerCase();
+  const msg = String((err as { message?: unknown } | null)?.message || '');
+  return (
+    code === 'not-found' ||
+    code === 'permission-denied' ||
+    /no document to update/i.test(msg) ||
+    /missing or insufficient permissions/i.test(msg)
+  );
+}

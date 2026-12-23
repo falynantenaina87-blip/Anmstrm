@@ -21,6 +21,7 @@ import {
   formatMonthKey,
   formatMonthLabelFr,
   formatShortDayLabel,
+  isFirestoreMissingOrDeniedError,
   shouldShowRatingPrompt,
   THREE_DAYS_MS
 } from './analyticsLogic';
@@ -313,5 +314,13 @@ describe('analyticsLogic', () => {
     assert.ok(msg.includes('56 pts'));
     assert.ok(msg.length <= 500);
   });
-});
 
+  it('detects missing-document and permission-denied errors on blind update() calls', () => {
+    assert.equal(isFirestoreMissingOrDeniedError({ code: 'not-found' }), true);
+    assert.equal(isFirestoreMissingOrDeniedError({ code: 'permission-denied' }), true);
+    assert.equal(isFirestoreMissingOrDeniedError({ message: 'No document to update: projects/x' }), true);
+    assert.equal(isFirestoreMissingOrDeniedError({ message: 'Missing or insufficient permissions.' }), true);
+    assert.equal(isFirestoreMissingOrDeniedError({ code: 'unavailable', message: 'offline' }), false);
+    assert.equal(isFirestoreMissingOrDeniedError(null), false);
+  });
+});

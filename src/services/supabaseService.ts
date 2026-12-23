@@ -140,7 +140,9 @@ export async function checkConnectionStatus(
 }
 
 export async function fetchTmdbMetadataWithFallback(
-  work: Pick<GroupedWork, 'titre_serie' | 'original_title' | 'type' | 'tmdb_id' | 'has_explicit_year' | 'release_year'>,
+  work: Pick<GroupedWork, 'titre_serie' | 'original_title' | 'type' | 'tmdb_id' | 'has_explicit_year' | 'release_year'> & {
+    episodes?: unknown[];
+  },
   apiKey: string,
   fetcher: typeof tmdbFetchJson = tmdbFetchJson
 ): Promise<{
@@ -152,6 +154,8 @@ export async function fetchTmdbMetadataWithFallback(
 } | null> {
   const preferredType = work.type === 'film' ? 'movie' : 'tv';
   const fallbackType = preferredType === 'movie' ? 'tv' : 'movie';
+  const allowMovieFallback =
+    preferredType === 'tv' && Array.isArray(work.episodes) && work.episodes.length <= 1;
 
   const extract = (data: Record<string, unknown>, impliedSeason?: number) => {
     const posterPath = typeof data.poster_path === 'string' ? data.poster_path : '';
@@ -173,7 +177,7 @@ export async function fetchTmdbMetadataWithFallback(
     if (preferredData && (!Array.isArray(preferredData.genres) || isTmdbAnimationCandidate(preferredData))) {
       return extract(preferredData);
     }
-    if (preferredType === 'movie') {
+    if (preferredType === 'movie' || allowMovieFallback) {
       const byFallback = (await fetcher(`/${fallbackType}/${work.tmdb_id}?language=fr-FR`, apiKey)).data;
       if (byFallback && (!Array.isArray(byFallback.genres) || isTmdbAnimationCandidate(byFallback))) {
         return extract(byFallback);
@@ -190,23 +194,24 @@ export async function fetchTmdbMetadataWithFallback(
 
   const searchOneTitle = async (
     queryTitle: string,
-    allowYearFilter: boolean
+    allowYearFilter: boolean,
+    searchType: 'tv' | 'movie' = preferredType
   ): Promise<Record<string, unknown> | null> => {
     const encoded = encodeURIComponent(queryTitle);
     const yearParam =
       allowYearFilter && work.has_explicit_year && work.release_year > 1900
-        ? preferredType === 'movie'
+        ? searchType === 'movie'
           ? `&year=${work.release_year}`
           : `&first_air_date_year=${work.release_year}`
         : '';
 
     const endpoints: string[] = [];
     if (yearParam) {
-      endpoints.push(`/search/${preferredType}?query=${encoded}${yearParam}&language=fr-FR&include_adult=false`);
+      endpoints.push(`/search/${searchType}?query=${encoded}${yearParam}&language=fr-FR&include_adult=false`);
     }
     endpoints.push(
-      `/search/${preferredType}?query=${encoded}&language=fr-FR&include_adult=false`,
-      `/search/${preferredType}?query=${encoded}&include_adult=false`
+      `/search/${searchType}?query=${encoded}&language=fr-FR&include_adult=false`,
+      `/search/${searchType}?query=${encoded}&include_adult=false`
     );
 
     for (const ep of endpoints) {
@@ -214,9 +219,9 @@ export async function fetchTmdbMetadataWithFallback(
       const results = Array.isArray(res?.results) ? (res?.results as Record<string, unknown>[]) : [];
       const best = selectBestTmdbAnimeCandidate(
         results,
-        preferredType,
+        searchType,
         queryTitle,
-        work.has_explicit_year,
+        allowYearFilter && work.has_explicit_year,
         work.release_year
       );
       if (best) return best;
@@ -235,7 +240,7 @@ export async function fetchTmdbMetadataWithFallback(
       normalizeSeriesGroupingKey(title) === normalizeSeriesGroupingKey(trailingInfo.baseTitle);
 
     // Si on teste le titre SANS chiffre de saison final (fallback), ne pas filtrer par l'année de la saison 2
-    const best = await searchOneTitle(title, candSeason === null && !isStrippedBase);
+    const best = await searchOneTitle(title, candSeason === null && !isStrippedBase, preferredType);
     if (!best) continue;
 
     // Si le titre contenait un chiffre de saison final (ex: "... 2") et que le résultat semble être un doublon/film/autre fiche,
@@ -262,7 +267,7 @@ export async function fetchTmdbMetadataWithFallback(
 
   // Repli explicite sans le chiffre de saison final si tous les essais complets ont échoué ou créé une seconde fiche
   if (impliedSeason && trailingInfo.baseTitle.length >= 3) {
-    const retried = await searchOneTitle(trailingInfo.baseTitle, false);
+    const retried = await searchOneTitle(trailingInfo.baseTitle, false, preferredType);
     if (retried) {
       return extract(retried, impliedSeason);
     }
@@ -270,6 +275,17 @@ export async function fetchTmdbMetadataWithFallback(
 
   if (fallbackResult) {
     return extract(fallbackResult.item, fallbackResult.impliedSeason);
+  }
+
+  // Cas des films d'animation classés en "ANIMÉ" avec 1 seul épisode (ex: Kimi no Na wa., Kimi no Suizou wo Tabetai) :
+  // repli vers /search/movie sans filtre d'année, en exigeant STRICTEMENT le genre 16 (Animation).
+  if (allowMovieFallback) {
+    for (const title of candidates) {
+      const movieMatch = await searchOneTitle(title, false, 'movie');
+      if (movieMatch) {
+        return extract(movieMatch);
+      }
+    }
   }
 
   return null;

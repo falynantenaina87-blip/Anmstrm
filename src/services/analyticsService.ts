@@ -25,6 +25,7 @@ import {
   DEFAULT_PUBLISHED_RATING,
   formatDayKey,
   formatMonthLabelFr,
+  isFirestoreMissingOrDeniedError,
   MonthlyAwardRecord,
   PublishedRatingConfig,
   RATING_SNOOZE_MS,
@@ -76,10 +77,8 @@ function cleanHttpsUrl(raw?: string): string {
   return cleaned.startsWith('https://') ? cleaned : '';
 }
 
-function isNotFoundError(err: unknown): boolean {
-  const code = (err as { code?: string } | null)?.code || '';
-  const msg = (err as { message?: string } | null)?.message || '';
-  return code === 'not-found' || /no document to update/i.test(msg);
+function isMissingOrDeniedError(err: unknown): boolean {
+  return isFirestoreMissingOrDeniedError(err);
 }
 
 export interface LocalRatingPromptState {
@@ -146,7 +145,7 @@ async function upsertUserStatsDelta(
     await updateDoc(ref, updatePayload);
     return false;
   } catch (err) {
-    if (!isNotFoundError(err)) {
+    if (!isMissingOrDeniedError(err)) {
       throw err;
     }
     await setDoc(ref, {
@@ -181,7 +180,7 @@ async function upsertDailyDelta(
   try {
     await updateDoc(ref, updatePayload);
   } catch (err) {
-    if (!isNotFoundError(err)) throw err;
+    if (!isMissingOrDeniedError(err)) throw err;
     await setDoc(ref, {
       dayKey,
       activeUsers: deltas.activeUsers ? 1 : 0,
@@ -200,6 +199,7 @@ async function upsertWorkDelta(
   deltas: { watch?: boolean; download?: boolean }
 ): Promise<void> {
   const workId = sanitizeId(rawWorkId, 128);
+  if (!workId) return;
   const workTitle = cleanSingleLine(rawWorkTitle, 180) || workId;
   const safePoster = cleanHttpsUrl(posterUrl);
   const ref = doc(db, 'analytics_works', workId);
@@ -215,7 +215,7 @@ async function upsertWorkDelta(
   try {
     await updateDoc(ref, updatePayload);
   } catch (err) {
-    if (!isNotFoundError(err)) throw err;
+    if (!isMissingOrDeniedError(err)) throw err;
     await setDoc(ref, {
       workId,
       workTitle,

@@ -298,7 +298,7 @@ fun AdminScreen(
                         val resolvedList = coroutineScope {
                             subChunk.map { work ->
                                 async {
-                                    val entry = if (work.posterUrl.startsWith("https://")) {
+                                    val entry = if (!importForceOverwrite && work.posterUrl.startsWith("https://")) {
                                         AnimePosterEntry(
                                             workId = CommunityRepository.sanitizeId(work.id),
                                             workTitle = work.titreSerie.trim().take(180).ifBlank { "Animé" },
@@ -311,7 +311,17 @@ fun AdminScreen(
                                             source = "tmdb"
                                         )
                                     } else {
-                                        runCatching { repo.fetchExternalPosterEntryForAdminImport(work) }.getOrNull()
+                                        val cleanTarget = if (importForceOverwrite) {
+                                            work.copy(
+                                                posterUrl = "",
+                                                backdropUrl = "",
+                                                tmdbId = null,
+                                                hasExplicitYear = false
+                                            )
+                                        } else {
+                                            work
+                                        }
+                                        runCatching { repo.fetchExternalPosterEntryForAdminImport(cleanTarget) }.getOrNull()
                                     }
                                     work to entry
                                 }

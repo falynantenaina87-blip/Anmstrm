@@ -1556,6 +1556,98 @@ test('selectBestTmdbAnimeCandidate excludes live-action movies and prioritizes J
   assert.equal(calledPaths.some(p => p.includes('/search/multi')), false);
 });
 
+test('fetchTmdbMetadataWithFallback falls back to animated movie (genre 16) for single-episode anime like Kimi no Na wa.', async () => {
+  const calledPaths: string[] = [];
+  const res = await fetchTmdbMetadataWithFallback(
+    {
+      titre_serie: 'Kimi no Na wa.',
+      type: 'anime',
+      has_explicit_year: true,
+      release_year: 1991, // poisoned year from old drama cache
+      episodes: [{ key: 'ep1' }]
+    },
+    'test-key',
+    async path => {
+      calledPaths.push(path);
+      if (path.startsWith('/search/tv')) {
+        return {
+          status: 200,
+          data: {
+            results: [
+              {
+                id: 991,
+                name: 'Kimi no Na wa.',
+                media_type: 'tv',
+                genre_ids: [18], // 1991 NHK live-action drama
+                origin_country: ['JP'],
+                original_language: 'ja',
+                first_air_date: '1991-04-01',
+                poster_path: '/nhk_1991_drama.jpg'
+              }
+            ]
+          }
+        };
+      }
+      if (path.startsWith('/search/movie')) {
+        return {
+          status: 200,
+          data: {
+            results: [
+              {
+                id: 372058,
+                title: 'Your Name.',
+                original_title: 'Kimi no Na wa.',
+                media_type: 'movie',
+                genre_ids: [16, 10749, 18], // 2016 animated movie
+                original_language: 'ja',
+                release_date: '2016-08-26',
+                poster_path: '/your_name_2016.jpg'
+              },
+              {
+                id: 777,
+                title: 'Kimi no Na wa. Live Action',
+                media_type: 'movie',
+                genre_ids: [18],
+                original_language: 'ja',
+                poster_path: '/live_movie.jpg'
+              }
+            ]
+          }
+        };
+      }
+      return { status: 404, data: null };
+    }
+  );
+
+  assert.ok(res);
+  assert.equal(res.tmdb_id, 372058);
+  assert.equal(res.poster_url.endsWith('/your_name_2016.jpg'), true);
+  // Movie fallback must NOT include the poisoned 1991 year filter
+  assert.equal(
+    calledPaths.some(p => p.startsWith('/search/movie') && p.includes('year=1991')),
+    false
+  );
+
+  // Multi-episode anime series must NEVER fall back to /search/movie
+  const multiPaths: string[] = [];
+  const multiRes = await fetchTmdbMetadataWithFallback(
+    {
+      titre_serie: 'Kimi no Na wa.',
+      type: 'anime',
+      has_explicit_year: false,
+      release_year: 0,
+      episodes: [{ key: 'ep1' }, { key: 'ep2' }]
+    },
+    'test-key',
+    async path => {
+      multiPaths.push(path);
+      return { status: 200, data: { results: [] } };
+    }
+  );
+  assert.equal(multiRes, null);
+  assert.equal(multiPaths.some(p => p.startsWith('/search/movie')), false);
+});
+
 
 
 

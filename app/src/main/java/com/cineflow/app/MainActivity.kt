@@ -1379,6 +1379,7 @@ private fun AnimstreamApp() {
         }
         launch {
             AnalyticsRepository.recordDailyHeartbeat(context)
+            AnalyticsRepository.syncCompletedDownloadsBackfill(context)
             if (AnalyticsRepository.shouldShowRatingPrompt(context)) {
                 kotlinx.coroutines.delay(2800L)
                 showRatingDialog = true

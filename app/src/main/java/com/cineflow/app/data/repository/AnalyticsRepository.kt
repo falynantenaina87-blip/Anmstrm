@@ -216,11 +216,17 @@ object AnalyticsRepository {
     private fun safeVersionName(): String =
         cleanSingleLine(BuildConfig.VERSION_NAME.ifBlank { "1.4.7" }, 30).ifBlank { "1.4.7" }
 
-    private fun isNotFound(err: Throwable): Boolean {
-        if (err is FirebaseFirestoreException && err.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+    private fun isNotFoundOrPermissionDenied(err: Throwable): Boolean {
+        if (err is FirebaseFirestoreException &&
+            (err.code == FirebaseFirestoreException.Code.NOT_FOUND ||
+                err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED)
+        ) {
             return true
         }
-        return err.message?.contains("No document to update", ignoreCase = true) == true
+        val msg = err.message.orEmpty()
+        return msg.contains("No document to update", ignoreCase = true) ||
+            msg.contains("PERMISSION_DENIED", ignoreCase = true) ||
+            msg.contains("insufficient permissions", ignoreCase = true)
     }
 
     fun shouldShowRatingPrompt(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -272,7 +278,7 @@ object AnalyticsRepository {
             ref.update(updates).awaitAnalytics()
             false
         } catch (err: Throwable) {
-            if (!isNotFound(err)) throw err
+            if (!isNotFoundOrPermissionDenied(err)) throw err
             val initial = hashMapOf<String, Any>(
                 "visitorId" to identity.visitorId,
                 "visitorLabel" to cleanSingleLine(identity.visitorLabel, 40).ifBlank { "Visiteur" },
@@ -308,7 +314,7 @@ object AnalyticsRepository {
         try {
             ref.update(updates).awaitAnalytics()
         } catch (err: Throwable) {
-            if (!isNotFound(err)) throw err
+            if (!isNotFoundOrPermissionDenied(err)) throw err
             val initial = hashMapOf<String, Any>(
                 "dayKey" to dayKey,
                 "activeUsers" to if (activeUsers) 1 else 0,
@@ -330,6 +336,7 @@ object AnalyticsRepository {
         download: Boolean = false
     ) {
         val workId = CommunityRepository.sanitizeId(rawWorkId)
+        if (workId.isBlank()) return
         val workTitle = cleanSingleLine(rawWorkTitle, 180).ifBlank { workId }
         val safePoster = cleanHttpsUrl(posterUrl)
         val ref = db.collection(COL_WORKS).document(workId)
@@ -345,7 +352,7 @@ object AnalyticsRepository {
         try {
             ref.update(updates).awaitAnalytics()
         } catch (err: Throwable) {
-            if (!isNotFound(err)) throw err
+            if (!isNotFoundOrPermissionDenied(err)) throw err
             val initial = hashMapOf<String, Any>(
                 "workId" to workId,
                 "workTitle" to workTitle,
@@ -449,6 +456,39 @@ object AnalyticsRepository {
             trackEpisodeDownloaded(context, workId, workTitle, epKey, posterUrl)
         }
     }
+
+    /**
+     * Rattrape les épisodes déjà terminés localement qui n'ont jamais été comptabilisés
+     * (ex: échecs silencieux avant le correctif PERMISSION_DENIED sur update()).
+     */
+    suspend fun syncCompletedDownloadsBackfill(context: Context, maxPerRun: Int = 40) =
+        withContext(Dispatchers.IO) {
+            val prefs = context.applicationContext.getSharedPreferences(ANALYTICS_PREFS, Context.MODE_PRIVATE)
+            val alreadyTracked = prefs.getStringSet(KEY_TRACKED_DOWNLOADS, emptySet()).orEmpty()
+            val allLocal = runCatching {
+                com.cineflow.app.data.local.AppDatabase.getDatabase(context)
+                    .downloadDao()
+                    .getAllDownloadsSync()
+            }.getOrDefault(emptyList())
+            val pending = allLocal
+                .filter {
+                    it.status == com.cineflow.app.data.model.DownloadStatus.COMPLETED.name &&
+                        it.id.isNotBlank() &&
+                        it.id !in alreadyTracked
+                }
+                .take(maxPerRun.coerceAtLeast(1))
+            for (entity in pending) {
+                val workId = entity.id.substringBefore("::S")
+                    .ifBlank { entity.filmId.ifBlank { entity.title } }
+                trackEpisodeDownloaded(
+                    context = context,
+                    workId = workId,
+                    workTitle = entity.title,
+                    episodeKey = entity.id,
+                    posterUrl = entity.posterUrl
+                )
+            }
+        }
 
     suspend fun submitAppRating(
         context: Context,
