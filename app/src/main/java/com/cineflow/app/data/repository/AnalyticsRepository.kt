@@ -472,7 +472,7 @@ object AnalyticsRepository {
             }.getOrDefault(emptyList())
             val pending = allLocal
                 .filter {
-                    it.status == com.cineflow.app.data.model.DownloadStatus.COMPLETED.name &&
+                    it.status == com.cineflow.app.data.local.DownloadStatus.COMPLETED.name &&
                         it.id.isNotBlank() &&
                         it.id !in alreadyTracked
                 }

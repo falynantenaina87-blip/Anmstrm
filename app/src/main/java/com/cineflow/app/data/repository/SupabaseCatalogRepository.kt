@@ -2018,7 +2018,8 @@ class SupabaseCatalogRepository {
     private fun fetchFromTmdb(work: GroupedWork, apiKey: String): EnrichedMetadata? {
         val preferredType = if (work.type == "film" || work.type == "movie") "movie" else "tv"
         val fallbackType = if (preferredType == "movie") "tv" else "movie"
-        val allowMovieFallback = preferredType == "tv" && work.episodes.size <= 1
+        val allowMovieFallback =
+            preferredType == "tv" && maxOf(work.episodes.size, work.cachedEpisodesCount) <= 1
 
         val tmdbId = work.tmdbId
         if (tmdbId != null && tmdbId > 0) {
