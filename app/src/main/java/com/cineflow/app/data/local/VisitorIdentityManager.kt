@@ -1,6 +1,7 @@
 package com.cineflow.app.data.local
 
 import android.content.Context
+import android.provider.Settings
 import com.cineflow.app.BuildConfig
 import java.security.MessageDigest
 import java.util.UUID
@@ -11,8 +12,9 @@ data class VisitorIdentity(
 )
 
 /**
- * Identifiant visiteur local généré automatiquement et persisté localement,
- * totalement indépendant de Supabase et sans création de compte.
+ * Identifiant visiteur lié de façon anonyme à l'appareil Android (empreinte SHA-256 salée de ANDROID_ID).
+ * Survit aux désinstallations/réinstallations (Android 8+, même clé de signature) sans exposer
+ * l'identifiant brut ni nécessiter de compte ou d'adresse IP.
  */
 object VisitorIdentityManager {
     private const val PREFS_NAME = "animstream_visitor_prefs"
@@ -21,12 +23,16 @@ object VisitorIdentityManager {
     private const val KEY_SEEN_NOTIF_IDS = "seen_notification_ids"
     private const val KEY_LAST_SEEN_SOCIAL_MS = "last_seen_social_ms"
     private const val KEY_SEEN_SOCIAL_COMMENT_EXPIRY = "seen_social_comment_expiry_v1"
+    private const val DEVICE_ID_SALT = "animstream_android_id_v1:"
+    private const val INVALID_EMULATOR_ANDROID_ID = "9774d56d682e549c"
+    private const val ZERO_ANDROID_ID = "0000000000000000"
 
     private val validVisitorRegex = Regex("^[a-zA-Z0-9_-]{16,128}$")
 
     @Synchronized
     fun getOrCreateIdentity(context: Context): VisitorIdentity {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val appContext = context.applicationContext
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val existingId = prefs.getString(KEY_VISITOR_ID, null)?.trim()
         val existingLabel = prefs.getString(KEY_VISITOR_LABEL, null)?.trim()
 
@@ -38,9 +44,16 @@ object VisitorIdentityManager {
             return VisitorIdentity(visitorId = existingId, visitorLabel = existingLabel)
         }
 
-        val generatedId = "vis_${UUID.randomUUID().toString().replace("-", "")}"
+        // Sur Android 8+, ANDROID_ID reste identique après désinstallation/réinstallation
+        // tant que l'APK garde la même clé de signature. On le hache pour préserver la vie privée.
+        val generatedId = computeDeviceBoundVisitorId(appContext)
+            ?: "vis_${UUID.randomUUID().toString().replace("-", "")}"
         val shortTag = generatedId.takeLast(4).uppercase()
-        val generatedLabel = "Visiteur #$shortTag"
+        val generatedLabel = if (!existingLabel.isNullOrBlank() && existingLabel.length in 3..40) {
+            existingLabel
+        } else {
+            "Visiteur #$shortTag"
+        }
 
         prefs.edit()
             .putString(KEY_VISITOR_ID, generatedId)
@@ -48,6 +61,26 @@ object VisitorIdentityManager {
             .apply()
 
         return VisitorIdentity(visitorId = generatedId, visitorLabel = generatedLabel)
+    }
+
+    private fun computeDeviceBoundVisitorId(context: Context): String? {
+        val androidId = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+        }.getOrNull()?.trim()?.lowercase() ?: return null
+
+        if (androidId.length < 8 ||
+            androidId == INVALID_EMULATOR_ANDROID_ID ||
+            androidId == ZERO_ANDROID_ID
+        ) {
+            return null
+        }
+
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest((DEVICE_ID_SALT + androidId).toByteArray(Charsets.UTF_8))
+            val hex32 = digest.take(16).joinToString("") { "%02x".format(it) }
+            "vis_$hex32"
+        }.getOrNull()
     }
 
     @Synchronized
