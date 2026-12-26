@@ -442,7 +442,7 @@ fun AdminRemoteControlTab(
 
 @Composable
 private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    val theme = LocalThemeColors.current
+    val theme = LocalAnimstreamTheme.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
