@@ -621,3 +621,32 @@ export function buildTopReportedWorks(
     .slice(0, Math.max(1, limit));
 }
 
+export type PlatformFilter = 'all' | 'android' | 'web';
+
+export function filterUsersByPlatform(
+  users: AnalyticsUserRecord[],
+  filter: PlatformFilter
+): AnalyticsUserRecord[] {
+  if (filter === 'all') return users;
+  if (filter === 'android') return users.filter(u => u.platform === 'android');
+  return users.filter(u => u.platform !== 'android');
+}
+
+export function shouldSkipWebAnalyticsHost(hostname: string): boolean {
+  const host = (hostname || '').trim().toLowerCase();
+  if (!host) return false;
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '[::1]'
+  ) {
+    return true;
+  }
+  // Skip AI Studio dev preview reloads so test opens don't inflate user counts.
+  if (host.startsWith('ais-dev-') && host.endsWith('.run.app')) {
+    return true;
+  }
+  return false;
+}

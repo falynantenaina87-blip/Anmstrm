@@ -765,4 +765,18 @@ object AnalyticsRepository {
             awardedAt = System.currentTimeMillis()
         )
     }
+
+    suspend fun deleteAnalyticsUserAsAdmin(
+        context: Context,
+        visitorId: String
+    ) = withContext(Dispatchers.IO) {
+        val db = FirebaseCommunityClient.getFirestore(context)
+            ?: throw IllegalStateException("Firebase non configuré.")
+        val safeVisitorId = visitorId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(128)
+        require(safeVisitorId.length >= 16) { "Identifiant utilisateur invalide." }
+        db.collection(COL_ANALYTICS_USERS)
+            .document(safeVisitorId)
+            .delete()
+            .awaitAnalytics()
+    }
 }

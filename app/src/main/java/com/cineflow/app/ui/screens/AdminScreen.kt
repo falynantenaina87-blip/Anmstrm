@@ -1319,6 +1319,16 @@ fun AdminScreen(
                                 analyticsSnapshot = (analyticsSnapshot ?: AdminAnalyticsSnapshot()).copy(
                                     monthlyAward = award
                                 )
+                            },
+                            onUserDeleted = { visitorId ->
+                                val current = analyticsSnapshot
+                                if (current != null) {
+                                    val updated = current.copy(
+                                        users = current.users.filterNot { it.visitorId == visitorId }
+                                    )
+                                    analyticsSnapshot = updated
+                                    AdminDataCache.updateState { it.copy(analyticsSnapshot = updated) }
+                                }
                             }
                         )
                     }

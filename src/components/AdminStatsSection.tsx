@@ -25,6 +25,7 @@ import {
   RefreshCw,
   Send,
   Star,
+  Trash2,
   TrendingUp,
   Trophy,
   UserCheck,
@@ -39,13 +40,16 @@ import {
   computeRatingPublishDelta,
   computeRatingSummary,
   computeUserActivitySplit,
+  filterUsersByPlatform,
   formatAverageScore,
   formatMonthKey,
   formatMonthLabelFr,
-  LeaderboardPeriod
+  LeaderboardPeriod,
+  PlatformFilter
 } from '../utils/analyticsLogic';
 import {
   AdminAnalyticsBundle,
+  deleteAnalyticsUserAsAdmin,
   publishRatingSnapshot,
   sendMonthlyAwardNotification
 } from '../services/analyticsService';
@@ -58,6 +62,7 @@ interface AdminStatsSectionProps {
   onRefresh: () => void;
   onPublishedUpdated: (next: AdminAnalyticsBundle['publishedRating']) => void;
   onMonthlyAwardUpdated?: (next: NonNullable<AdminAnalyticsBundle['monthlyAward']>) => void;
+  onUserDeleted?: (visitorId: string) => void;
   reports?: Array<{ workId: string; workTitle: string; reason: string; status: string }>;
   blockedVisitorIds?: string[];
   onToggleBlockVisitor?: (visitorId: string) => void;
@@ -90,6 +95,7 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
   onRefresh,
   onPublishedUpdated,
   onMonthlyAwardUpdated,
+  onUserDeleted,
   reports = [],
   blockedVisitorIds = [],
   onToggleBlockVisitor,
@@ -101,6 +107,9 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
 }) => {
   const [range, setRange] = useState<DayRange>(14);
   const [leaderboardPeriod, setLeaderboardPeriod] = useState<LeaderboardPeriod>('30d');
+  const [platformFilter, setPlatformFilter] = useState<PlatformFilter>('all');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [publishMessage, setPublishMessage] = useState<string>(
     bundle?.publishedRating.message || 'Merci pour vos retours sur Animstream !'
   );
@@ -163,15 +172,19 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
     };
   }, [bundle, range]);
 
+  const filteredUsers = useMemo(
+    () => filterUsersByPlatform(bundle?.users || [], platformFilter),
+    [bundle?.users, platformFilter]
+  );
   const leaderboard = useMemo(
-    () => buildUserLeaderboard(bundle?.users || [], leaderboardPeriod, Date.now(), 10),
-    [bundle?.users, leaderboardPeriod]
+    () => buildUserLeaderboard(filteredUsers, leaderboardPeriod, Date.now(), 20),
+    [filteredUsers, leaderboardPeriod]
   );
   const leaderboardLeader = leaderboard[0] || null;
   const maxLeaderboardScore = leaderboardLeader?.score || 1;
   const monthlyLeaderboardLeader = useMemo(
-    () => buildUserLeaderboard(bundle?.users || [], '30d', Date.now(), 1)[0] || null,
-    [bundle?.users]
+    () => buildUserLeaderboard(filteredUsers, '30d', Date.now(), 1)[0] || null,
+    [filteredUsers]
   );
   const currentMonthKey = formatMonthKey();
   const currentMonthLabel = formatMonthLabelFr(currentMonthKey);
@@ -693,27 +706,52 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
             </p>
           </div>
 
-          <div className="inline-flex items-center p-1 rounded-xl bg-[var(--as-surface-muted)] border border-white/10 shrink-0">
-            {(
-              [
-                { id: '7d', label: '7 jours' },
-                { id: '30d', label: '1 mois' },
-                { id: 'all', label: 'Depuis le début' }
-              ] as const
-            ).map(option => (
-              <button
-                key={option.id}
-                type="button"
-                onClick={() => setLeaderboardPeriod(option.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  leaderboardPeriod === option.id
-                    ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
-                    : 'text-white/70 hover:text-white'
-                }`}
-              >
-                {option.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="inline-flex items-center p-1 rounded-xl bg-[var(--as-surface-muted)] border border-white/10">
+              {(
+                [
+                  { id: 'all', label: `Tous (${bundle?.users.length || 0})` },
+                  { id: 'android', label: `Android (${metrics.userSplit.androidCount})` },
+                  { id: 'web', label: `Web (${metrics.userSplit.webCount})` }
+                ] as const
+              ).map(option => (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => setPlatformFilter(option.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    platformFilter === option.id
+                      ? 'bg-[var(--as-gold)] text-slate-950'
+                      : 'text-white/70 hover:text-white'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="inline-flex items-center p-1 rounded-xl bg-[var(--as-surface-muted)] border border-white/10">
+              {(
+                [
+                  { id: '7d', label: '7 jours' },
+                  { id: '30d', label: '1 mois' },
+                  { id: 'all', label: 'Depuis le début' }
+                ] as const
+              ).map(option => (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => setLeaderboardPeriod(option.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    leaderboardPeriod === option.id
+                      ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
+                      : 'text-white/70 hover:text-white'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -899,6 +937,58 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
                         >
                           <Ban className="w-3 h-3" />
                           {blockedVisitorIds.includes(entry.user.visitorId) ? 'Débloquer' : 'Bloquer'}
+                        </button>
+                      )}
+                      {confirmDeleteId === entry.user.visitorId ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={deletingUserId === entry.user.visitorId}
+                            onClick={() => {
+                              void (async () => {
+                                setDeletingUserId(entry.user.visitorId);
+                                try {
+                                  await deleteAnalyticsUserAsAdmin(entry.user.visitorId);
+                                  onUserDeleted?.(entry.user.visitorId);
+                                  setConfirmDeleteId(null);
+                                  onNotify?.(
+                                    `Utilisateur ${entry.user.visitorLabel || `#${shortId}`} supprimé des statistiques.`
+                                  );
+                                } catch (err) {
+                                  onNotify?.(
+                                    err instanceof Error ? err.message : 'Échec de la suppression.'
+                                  );
+                                } finally {
+                                  setDeletingUserId(null);
+                                }
+                              })();
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {deletingUserId === entry.user.visitorId ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              'Confirmer'
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingUserId === entry.user.visitorId}
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[11px] font-semibold text-white/75 cursor-pointer"
+                          >
+                            Annuler
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(entry.user.visitorId)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-rose-500/20 text-[11px] font-semibold text-white/60 hover:text-rose-300 cursor-pointer transition-colors"
+                          title="Supprimer cet utilisateur de test ou doublon"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Supprimer
                         </button>
                       )}
                     </div>

@@ -22,11 +22,13 @@ import {
   computeVersionBreakdown,
   computeWeekdayActivity,
   DEFAULT_PUBLISHED_RATING,
+  filterUsersByPlatform,
   formatDayKey,
   formatMonthKey,
   formatMonthLabelFr,
   formatShortDayLabel,
   isFirestoreMissingOrDeniedError,
+  shouldSkipWebAnalyticsHost,
   shouldShowRatingPrompt,
   THREE_DAYS_MS
 } from './analyticsLogic';
@@ -366,5 +368,21 @@ describe('analyticsLogic', () => {
     assert.equal(topReported[0].workTitle, 'Bleach');
     assert.equal(topReported[0].totalCount, 2);
     assert.equal(topReported[0].topReason, 'lecture');
+  });
+
+  it('skips dev preview web hosts and filters users by platform', () => {
+    assert.equal(shouldSkipWebAnalyticsHost('localhost'), true);
+    assert.equal(shouldSkipWebAnalyticsHost('127.0.0.1'), true);
+    assert.equal(shouldSkipWebAnalyticsHost('ais-dev-abc123.europe-west3.run.app'), true);
+    assert.equal(shouldSkipWebAnalyticsHost('ais-pre-abc123.europe-west3.run.app'), false);
+    assert.equal(shouldSkipWebAnalyticsHost('animstream.example.com'), false);
+
+    const sample: AnalyticsUserRecord[] = [
+      { visitorId: 'vis_a', visitorLabel: 'A', platform: 'android', appVersion: '1.4.8', firstSeenAt: BASE_NOW, lastActiveAt: BASE_NOW, lastDayKey: '2026-12-26', activeDaysCount: 2, watchedCount: 1, downloadedCount: 0 },
+      { visitorId: 'vis_w', visitorLabel: 'W', platform: 'web', appVersion: '1.4.8', firstSeenAt: BASE_NOW, lastActiveAt: BASE_NOW, lastDayKey: '2026-12-26', activeDaysCount: 1, watchedCount: 0, downloadedCount: 0 }
+    ];
+    assert.equal(filterUsersByPlatform(sample, 'all').length, 2);
+    assert.deepEqual(filterUsersByPlatform(sample, 'android').map(u => u.visitorId), ['vis_a']);
+    assert.deepEqual(filterUsersByPlatform(sample, 'web').map(u => u.visitorId), ['vis_w']);
   });
 });

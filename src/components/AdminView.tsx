@@ -566,6 +566,17 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                   prev ? { ...prev, monthlyAward: nextAward } : prev
                 )
               }
+              onUserDeleted={visitorId => {
+                setAnalyticsBundle(prev => {
+                  if (!prev) return prev;
+                  const next = {
+                    ...prev,
+                    users: prev.users.filter(u => u.visitorId !== visitorId)
+                  };
+                  updateAdminCache({ analyticsBundle: next });
+                  return next;
+                });
+              }}
               reports={reports}
               blockedVisitorIds={remoteConfig.blockedVisitorIds}
               onToggleBlockVisitor={visitorId => {

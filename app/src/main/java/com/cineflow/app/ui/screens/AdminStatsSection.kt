@@ -46,6 +46,12 @@ private enum class LeaderboardPeriod(val label: String, val windowMs: Long?) {
     ALL_TIME("Depuis le début", null)
 }
 
+private enum class StatsPlatformFilter(val label: String) {
+    ALL("Tous"),
+    ANDROID("Android"),
+    WEB("Web")
+}
+
 private data class UserLeaderboardEntry(
     val rank: Int,
     val user: AnalyticsUserItem,
@@ -103,7 +109,8 @@ fun AdminStatsSection(
     unrepliedCommentsCount: Int,
     onRefresh: () -> Unit,
     onPublishedUpdated: (PublishedRatingConfig) -> Unit,
-    onMonthlyAwardUpdated: (MonthlyAwardConfig) -> Unit = {}
+    onMonthlyAwardUpdated: (MonthlyAwardConfig) -> Unit = {},
+    onUserDeleted: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -114,6 +121,9 @@ fun AdminStatsSection(
 
     var selectedDays by remember { mutableIntStateOf(14) }
     var leaderboardPeriod by remember { mutableStateOf(LeaderboardPeriod.THIRTY_DAYS) }
+    var platformFilter by remember { mutableStateOf(StatsPlatformFilter.ALL) }
+    var confirmDeleteId by remember { mutableStateOf<String?>(null) }
+    var deletingUserId by remember { mutableStateOf<String?>(null) }
     var isSendingAward by remember { mutableStateOf(false) }
     var awardMessageDraft by remember { mutableStateOf("") }
     var publishMessage by remember(snapshot?.publishedRating?.message) {
@@ -165,8 +175,15 @@ fun AdminStatsSection(
 
     val data = snapshot ?: AdminAnalyticsSnapshot()
     val identifiedUsers = remember(data.users) { data.users.filter { it.visitorId.isNotBlank() } }
-    val leaderboard = remember(identifiedUsers, leaderboardPeriod) {
-        buildUserLeaderboard(identifiedUsers, leaderboardPeriod, System.currentTimeMillis(), 10)
+    val filteredUsers = remember(identifiedUsers, platformFilter) {
+        when (platformFilter) {
+            StatsPlatformFilter.ALL -> identifiedUsers
+            StatsPlatformFilter.ANDROID -> identifiedUsers.filter { it.platform == "android" }
+            StatsPlatformFilter.WEB -> identifiedUsers.filter { it.platform != "android" }
+        }
+    }
+    val leaderboard = remember(filteredUsers, leaderboardPeriod) {
+        buildUserLeaderboard(filteredUsers, leaderboardPeriod, System.currentTimeMillis(), 20)
     }
     val totalUsers = identifiedUsers.size
     val retentionPct = if (totalUsers > 0) ((data.activeUsersCount.toDouble() / totalUsers) * 100.0).roundToInt() else 0
@@ -395,8 +412,8 @@ fun AdminStatsSection(
         // Active Users Leaderboard
         item {
             val currentMonthKey = remember { AnalyticsRepository.formatMonthKey() }
-            val monthlyLeader = remember(identifiedUsers) {
-                buildUserLeaderboard(identifiedUsers, LeaderboardPeriod.THIRTY_DAYS, System.currentTimeMillis(), 1).firstOrNull()
+            val monthlyLeader = remember(filteredUsers) {
+                buildUserLeaderboard(filteredUsers, LeaderboardPeriod.THIRTY_DAYS, System.currentTimeMillis(), 1).firstOrNull()
             }
             val effectiveAwardMsg = if (awardMessageDraft.isNotBlank()) {
                 awardMessageDraft
@@ -413,6 +430,40 @@ fun AdminStatsSection(
                 entries = leaderboard,
                 selectedPeriod = leaderboardPeriod,
                 onSelectPeriod = { leaderboardPeriod = it },
+                selectedPlatform = platformFilter,
+                totalCount = totalUsers,
+                androidCount = data.androidUsersCount,
+                webCount = data.webUsersCount,
+                onSelectPlatform = { platformFilter = it },
+                confirmDeleteId = confirmDeleteId,
+                deletingUserId = deletingUserId,
+                onRequestDelete = { confirmDeleteId = it },
+                onCancelDelete = { confirmDeleteId = null },
+                onConfirmDelete = { user ->
+                    if (deletingUserId == null) {
+                        scope.launch {
+                            deletingUserId = user.visitorId
+                            runCatching {
+                                AnalyticsRepository.deleteAnalyticsUserAsAdmin(context, user.visitorId)
+                            }.onSuccess {
+                                onUserDeleted(user.visitorId)
+                                confirmDeleteId = null
+                                Toast.makeText(
+                                    context,
+                                    "Utilisateur ${user.visitorLabel.ifBlank { "#${user.visitorId.takeLast(4)}" }} supprimé.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }.onFailure { err ->
+                                Toast.makeText(
+                                    context,
+                                    err.message ?: "Échec de la suppression.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            deletingUserId = null
+                        }
+                    }
+                },
                 currentMonthKey = currentMonthKey,
                 monthlyAward = data.monthlyAward,
                 monthlyLeader = monthlyLeader,
@@ -924,6 +975,16 @@ private fun UserActivityLeaderboardCard(
     entries: List<UserLeaderboardEntry>,
     selectedPeriod: LeaderboardPeriod,
     onSelectPeriod: (LeaderboardPeriod) -> Unit,
+    selectedPlatform: StatsPlatformFilter,
+    totalCount: Int,
+    androidCount: Int,
+    webCount: Int,
+    onSelectPlatform: (StatsPlatformFilter) -> Unit,
+    confirmDeleteId: String?,
+    deletingUserId: String?,
+    onRequestDelete: (String) -> Unit,
+    onCancelDelete: () -> Unit,
+    onConfirmDelete: (AnalyticsUserItem) -> Unit,
     currentMonthKey: String,
     monthlyAward: MonthlyAwardConfig?,
     monthlyLeader: UserLeaderboardEntry?,
@@ -980,6 +1041,45 @@ private fun UserActivityLeaderboardCard(
                     fontSize = 11.sp,
                     lineHeight = 14.sp
                 )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    StatsPlatformFilter.ALL to "Tous ($totalCount)",
+                    StatsPlatformFilter.ANDROID to "Android ($androidCount)",
+                    StatsPlatformFilter.WEB to "Web ($webCount)"
+                ).forEach { (filter, label) ->
+                    val isSelected = selectedPlatform == filter
+                    Surface(
+                        onClick = { onSelectPlatform(filter) },
+                        color = if (isSelected) theme.gold else theme.surfaceMuted,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(
+                                1.dp,
+                                if (isSelected) theme.gold else borderCol,
+                                RoundedCornerShape(10.dp)
+                            )
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (isSelected) theme.textOnGold else muted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
 
             Row(
@@ -1225,6 +1325,54 @@ private fun UserActivityLeaderboardCard(
                                         .clip(RoundedCornerShape(50))
                                         .background(rankColor)
                                 )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (confirmDeleteId == entry.user.visitorId) {
+                                    val isDeleting = deletingUserId == entry.user.visitorId
+                                    TextButton(
+                                        onClick = onCancelDelete,
+                                        enabled = !isDeleting,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) {
+                                        Text("Annuler", color = muted, fontSize = 10.sp)
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    Button(
+                                        onClick = { onConfirmDelete(entry.user) },
+                                        enabled = !isDeleting,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFFEF4444),
+                                            contentColor = Color.White
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) {
+                                        Text(
+                                            if (isDeleting) "…" else "Confirmer",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                } else {
+                                    TextButton(
+                                        onClick = { onRequestDelete(entry.user.visitorId) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) {
+                                        Text(
+                                            "Supprimer",
+                                            color = Color(0xFFF87171),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -30,6 +31,7 @@ import {
   PublishedRatingConfig,
   RATING_SNOOZE_MS,
   RatingSummary,
+  shouldSkipWebAnalyticsHost,
   UserLeaderboardEntry
 } from '../utils/analyticsLogic';
 import { sanitizeId } from './communityService';
@@ -231,7 +233,13 @@ async function upsertWorkDelta(
   }
 }
 
+function isSkippedWebAnalyticsContext(): boolean {
+  if (typeof window === 'undefined') return false;
+  return shouldSkipWebAnalyticsHost(window.location.hostname);
+}
+
 export async function recordVisitorHeartbeat(platform: AnalyticsPlatform = 'web'): Promise<void> {
+  if (platform === 'web' && isSkippedWebAnalyticsContext()) return;
   const dayKey = formatDayKey();
   try {
     const lastRecorded = localStorage.getItem(LAST_HEARTBEAT_DAY_KEY);
@@ -261,6 +269,7 @@ export async function recordVisitorHeartbeat(platform: AnalyticsPlatform = 'web'
 }
 
 export async function syncVisitorNickname(platform: AnalyticsPlatform = 'web'): Promise<void> {
+  if (platform === 'web' && isSkippedWebAnalyticsContext()) return;
   const dayKey = formatDayKey();
   await enqueueAnalyticsWrite(async () => {
     try {
@@ -277,6 +286,7 @@ export async function trackEpisodeWatched(
   episodeKey: string,
   posterUrl?: string
 ): Promise<void> {
+  if (isSkippedWebAnalyticsContext()) return;
   const dayKey = formatDayKey();
   const dedupeKey = `${dayKey}::${episodeKey}`;
   if (sessionWatchedEpisodes.has(dedupeKey)) return;
@@ -320,6 +330,7 @@ export async function trackEpisodeDownloaded(
   episodeKey: string,
   posterUrl?: string
 ): Promise<void> {
+  if (isSkippedWebAnalyticsContext()) return;
   const initialTracked = readTrackedDownloadsSet();
   if (initialTracked.has(episodeKey)) return;
 
@@ -610,3 +621,15 @@ export async function sendMonthlyAwardNotification(
   }
 }
 
+export async function deleteAnalyticsUserAsAdmin(visitorId: string): Promise<void> {
+  const safeId = sanitizeId(visitorId, 128);
+  if (safeId.length < 16) {
+    throw new Error('Identifiant utilisateur invalide.');
+  }
+  const path = `analytics_users/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'analytics_users', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
