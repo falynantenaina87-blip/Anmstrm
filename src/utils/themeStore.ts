@@ -101,6 +101,17 @@ export const APP_THEME_PRESETS: AppThemePreset[] = [
       accent: '#B45309',
       gold: '#FACC15'
     }
+  },
+  {
+    id: 'icon-crimson',
+    name: 'Obsidienne & Carmin',
+    description: 'Style officiel de l’icône',
+    colors: {
+      bg: '#0B0C10',
+      surface: '#15171F',
+      accent: '#E11D48',
+      gold: '#FB7185'
+    }
   }
 ];
 

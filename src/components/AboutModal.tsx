@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   ExternalLink,
   HeartHandshake,
-  Info,
   Loader2,
   Mail,
   Palette,
@@ -10,6 +9,7 @@ import {
   Star,
   X
 } from 'lucide-react';
+import { AnimstreamLogoMark } from './IntroSplash';
 import {
   AboutContactConfig,
   DEFAULT_ABOUT_CONTACT,
@@ -88,17 +88,15 @@ export const AboutModal: React.FC<AboutModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-lg bg-[var(--as-surface-muted)] border border-white/15 rounded-3xl shadow-2xl overflow-hidden my-auto">
-        <div className="px-6 py-4 bg-[var(--as-surface)] border-b border-white/10 flex items-center justify-between gap-3">
+      <div className="w-full max-w-lg bg-[var(--as-surface-muted)] border border-white/12 rounded-3xl shadow-2xl overflow-hidden my-auto">
+        <div className="px-6 py-4 bg-[var(--as-surface)] border-b border-white/[0.08] flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-[var(--as-gold)]/15 text-[var(--as-gold)] flex items-center justify-center shrink-0">
-              <Info className="w-5 h-5" />
-            </div>
+            <AnimstreamLogoMark className="w-10 h-10" rounded="rounded-xl" />
             <div>
               <h2 id="about-modal-title" className="font-display text-lg font-extrabold text-white">
                 {about.appTitle}
               </h2>
-              <p className="text-xs text-white/70">Informations & préférences</p>
+              <p className="text-xs text-white/60">Informations · Note · Préférences</p>
             </div>
           </div>
 

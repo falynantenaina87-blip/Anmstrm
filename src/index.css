@@ -28,10 +28,16 @@
   html,
   body {
     background-color: var(--as-bg);
+    background-image:
+      radial-gradient(ellipse 90% 55% at 50% -15%, color-mix(in srgb, var(--as-accent) 26%, transparent), transparent 68%),
+      radial-gradient(ellipse 65% 45% at 100% 10%, color-mix(in srgb, var(--as-gold) 8%, transparent), transparent 60%);
+    background-attachment: fixed;
     color: var(--as-text);
     font-family: var(--font-sans);
     overflow-x: clip;
     transition: background-color 180ms ease;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   h1,
@@ -54,11 +60,11 @@
 @keyframes animstream-intro-mark {
   0% {
     opacity: 0;
-    transform: scale(0.82) translateY(8px);
+    transform: scale(0.86) translateY(8px);
   }
   65% {
     opacity: 1;
-    transform: scale(1.03) translateY(0);
+    transform: scale(1.02) translateY(0);
   }
   100% {
     opacity: 1;
@@ -78,12 +84,12 @@
 }
 
 .animstream-mark-enter {
-  animation: animstream-intro-mark 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: animstream-intro-mark 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .animstream-bar-enter {
   transform-origin: left center;
-  animation: animstream-intro-bar 0.9s cubic-bezier(0.16, 1, 0.3, 1) 0.15s forwards;
+  animation: animstream-intro-bar 0.85s cubic-bezier(0.16, 1, 0.3, 1) 0.1s forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

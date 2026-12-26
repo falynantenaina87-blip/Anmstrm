@@ -49,6 +49,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -2239,62 +2240,66 @@ private fun AnimstreamApp() {
 }
 
 @Composable
-private fun PopcornBucketIcon(size: Dp, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(size)) {
-        val u = this.size.minDimension / 64f
-
-        // Overflowing popcorn puffs
-        drawCircle(color = Color(0xFFFDE047), radius = 6f * u, center = Offset(22f * u, 18f * u))
-        drawCircle(color = Color(0xFFFEF08A), radius = 7f * u, center = Offset(31f * u, 14f * u))
-        drawCircle(color = Color(0xFFFACC15), radius = 6f * u, center = Offset(40f * u, 17f * u))
-        drawCircle(color = Color(0xFFFDE047), radius = 5.5f * u, center = Offset(26f * u, 22f * u))
-        drawCircle(color = Color(0xFFFEF08A), radius = 5.5f * u, center = Offset(36f * u, 22f * u))
-        drawCircle(color = Color(0xFFFACC15), radius = 4.5f * u, center = Offset(17f * u, 23f * u))
-        drawCircle(color = Color(0xFFFDE047), radius = 4.5f * u, center = Offset(45f * u, 23f * u))
-
-        // Bucket body
-        val bucketPath = Path().apply {
-            moveTo(16f * u, 25f * u)
-            lineTo(48f * u, 25f * u)
-            lineTo(43f * u, 56f * u)
-            lineTo(21f * u, 56f * u)
-            close()
+private fun AnimstreamBrandIcon(size: Dp, modifier: Modifier = Modifier) {
+    val corner = (size * 0.24f)
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(corner))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF0E1017), Color(0xFF07080C))
+                )
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(corner)),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val s = this.size.minDimension / 108f
+            val aLeft = Path().apply {
+                moveTo(54f * s, 24f * s)
+                lineTo(30f * s, 80f * s)
+                lineTo(39.5f * s, 80f * s)
+                lineTo(45f * s, 66.5f * s)
+                lineTo(53f * s, 66.5f * s)
+                lineTo(53f * s, 58.5f * s)
+                lineTo(48.2f * s, 58.5f * s)
+                lineTo(54f * s, 43.2f * s)
+                lineTo(61.8f * s, 56.5f * s)
+                lineTo(70.2f * s, 56.5f * s)
+                close()
+            }
+            drawPath(
+                path = aLeft,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFFFB7185), Color(0xFFE11D48), Color(0xFFBE123C)),
+                    start = Offset(30f * s, 24f * s),
+                    end = Offset(76f * s, 80f * s)
+                )
+            )
+            val aRight = Path().apply {
+                moveTo(55f * s, 58.5f * s)
+                lineTo(78f * s, 58.5f * s)
+                lineTo(55f * s, 73.5f * s)
+                lineTo(55f * s, 66.8f * s)
+                lineTo(65.5f * s, 60.8f * s)
+                lineTo(55f * s, 60.8f * s)
+                close()
+                moveTo(66.5f * s, 67.5f * s)
+                lineTo(72.5f * s, 80f * s)
+                lineTo(63f * s, 80f * s)
+                lineTo(59.4f * s, 71.8f * s)
+                close()
+            }
+            drawPath(
+                path = aRight,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFFFB7185), Color(0xFFE11D48)),
+                    start = Offset(55f * s, 58f * s),
+                    end = Offset(78f * s, 80f * s)
+                )
+            )
         }
-        drawPath(path = bucketPath, color = Color(0xFFF8FAFC))
-        drawPath(path = bucketPath, color = Color(0xFF2D192B), style = Stroke(width = 1.5f * u))
-
-        // Red vertical stripes
-        val stripe1 = Path().apply {
-            moveTo(22.5f * u, 25f * u)
-            lineTo(28.5f * u, 25f * u)
-            lineTo(30f * u, 56f * u)
-            lineTo(25f * u, 56f * u)
-            close()
-        }
-        drawPath(path = stripe1, color = HeartRed)
-
-        val stripe2 = Path().apply {
-            moveTo(35.5f * u, 25f * u)
-            lineTo(41.5f * u, 25f * u)
-            lineTo(39f * u, 56f * u)
-            lineTo(34f * u, 56f * u)
-            close()
-        }
-        drawPath(path = stripe2, color = HeartRed)
-
-        // Bucket top rim
-        drawRoundRect(
-            color = Color(0xFFEF4444),
-            topLeft = Offset(14.5f * u, 23f * u),
-            size = Size(35f * u, 4.5f * u),
-            cornerRadius = CornerRadius(2f * u, 2f * u)
-        )
-
-        // Floating popcorn kernels
-        drawCircle(color = Color(0xFFFDE047), radius = 2.2f * u, center = Offset(11f * u, 31f * u))
-        drawCircle(color = Color(0xFFFEF08A), radius = 2.0f * u, center = Offset(52f * u, 28f * u))
-        drawCircle(color = Color(0xFFFACC15), radius = 2.3f * u, center = Offset(53f * u, 38f * u))
-        drawCircle(color = Color(0xFFFEF08A), radius = 2.0f * u, center = Offset(12f * u, 43f * u))
     }
 }
 
@@ -2349,15 +2354,14 @@ private fun AnimstreamIntroOverlay(onFinished: () -> Unit) {
                 this.alpha = alpha.value
             }
         ) {
-            PopcornBucketIcon(size = 86.dp)
+            AnimstreamBrandIcon(size = 84.dp)
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "ANIMESTREAM",
-                color = theme.gold,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Black,
-                fontStyle = FontStyle.Italic,
-                letterSpacing = 2.sp
+                text = "Animstream",
+                color = Color.White,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-0.5).sp
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
@@ -2537,32 +2541,33 @@ private fun CatalogHomeContent(
                         }
                         .padding(end = 6.dp)
                 ) {
-                    PopcornBucketIcon(size = 36.dp)
+                    AnimstreamBrandIcon(size = 34.dp)
                     Text(
-                        text = "ANIMESTREAM",
-                        color = theme.gold,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Black,
-                        fontStyle = FontStyle.Italic,
-                        letterSpacing = 0.8.sp,
+                        text = "Animstream",
+                        color = Color.White,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.4).sp,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
+                var headerMenuExpanded by remember { mutableStateOf(false) }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(1.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     IconButton(
                         onClick = onOpenNotifications,
-                        modifier = Modifier.size(35.dp)
+                        modifier = Modifier.size(40.dp)
                     ) {
                         BadgedBox(
                             badge = {
                                 if (unreadNotificationsCount > 0) {
-                                    Badge(containerColor = HeartRed) {
+                                    Badge(containerColor = Color(0xFFE11D48)) {
                                         Text("$unreadNotificationsCount", color = Color.White, fontSize = 9.sp)
                                     }
                                 }
@@ -2571,59 +2576,100 @@ private fun CatalogHomeContent(
                             Icon(
                                 imageVector = CineFlowIcons.Notifications,
                                 contentDescription = "Notifications",
-                                tint = theme.gold,
-                                modifier = Modifier.size(20.dp)
+                                tint = Color.White.copy(alpha = 0.88f),
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                     }
 
-                    IconButton(
-                        onClick = onOpenThemeCustomizer,
-                        modifier = Modifier.size(35.dp)
-                    ) {
-                        Icon(
-                            imageVector = CineFlowIcons.Palette,
-                            contentDescription = "Personnaliser les couleurs",
-                            tint = theme.gold,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onOpenAbout,
-                        modifier = Modifier.size(35.dp)
-                    ) {
-                        Icon(
-                            imageVector = CineFlowIcons.Info,
-                            contentDescription = "À propos et contact",
-                            tint = theme.gold,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onRetry,
-                        modifier = Modifier.size(35.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Actualiser",
-                            tint = theme.gold,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    if (showDonateButton) {
-                        IconButton(
-                            onClick = onOpenDonate,
-                            modifier = Modifier.size(35.dp)
+                    Box {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .clickable { headerMenuExpanded = true }
                         ) {
-                            Icon(
-                                imageVector = CineFlowIcons.Favorite,
-                                contentDescription = "Soutenir Animstream",
-                                tint = HeartRed,
-                                modifier = Modifier.size(21.dp)
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "Menu",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = headerMenuExpanded,
+                            onDismissRequest = { headerMenuExpanded = false },
+                            containerColor = theme.surfaceMuted
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Actualiser", color = theme.textOnSurface, fontSize = 14.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        tint = theme.gold,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    headerMenuExpanded = false
+                                    onRetry()
+                                }
                             )
+                            DropdownMenuItem(
+                                text = { Text("Apparence & couleurs", color = theme.textOnSurface, fontSize = 14.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = CineFlowIcons.Palette,
+                                        contentDescription = null,
+                                        tint = theme.gold,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    headerMenuExpanded = false
+                                    onOpenThemeCustomizer()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("À propos & note", color = theme.textOnSurface, fontSize = 14.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = CineFlowIcons.Info,
+                                        contentDescription = null,
+                                        tint = theme.gold,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    headerMenuExpanded = false
+                                    onOpenAbout()
+                                }
+                            )
+                            if (showDonateButton) {
+                                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                                DropdownMenuItem(
+                                    text = { Text("Soutenir Animstream", color = Color(0xFFFDA4AF), fontSize = 14.sp) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = CineFlowIcons.Favorite,
+                                            contentDescription = null,
+                                            tint = Color(0xFFE11D48),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        headerMenuExpanded = false
+                                        onOpenDonate()
+                                    }
+                                )
+                            }
                         }
                     }
                 }

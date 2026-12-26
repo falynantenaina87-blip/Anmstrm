@@ -1739,6 +1739,14 @@ export default function App() {
       {showIntro && <IntroSplash onFinish={() => setShowIntro(false)} />}
 
       <Navbar
+        activeTab={primaryTab}
+        onSelectTab={tab => {
+          setIsAdminOpen(false);
+          setPrimaryTab(tab);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        showSocialTab={remoteControl.socialEnabled}
+        downloadsCount={downloads.length}
         onBrandClick={() => {
           setIsAdminOpen(false);
           setPrimaryTab('anime');
@@ -1865,12 +1873,12 @@ export default function App() {
         )}
       </main>
 
-      <footer className="w-full py-3 px-4 pb-24 text-center">
+      <footer className="w-full py-4 px-4 pb-24 md:pb-8 text-center">
         <button
           ref={versionButtonRef}
           type="button"
           onClick={handleVersionClick}
-          className="text-xs font-medium text-white/55 tracking-wide select-none bg-transparent border-0 p-0 cursor-default focus:outline-none"
+          className="text-xs font-medium text-white/45 hover:text-white/70 tracking-wide select-none bg-transparent border-0 p-0 cursor-default focus:outline-none transition-colors"
         >
           v{__APP_VERSION__}
         </button>
@@ -1884,6 +1892,7 @@ export default function App() {
             setPrimaryTab(tab);
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
+          showSocialTab={remoteControl.socialEnabled}
           downloadsCount={downloads.length}
         />
       )}

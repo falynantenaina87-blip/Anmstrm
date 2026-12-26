@@ -1,72 +1,75 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 
 interface IntroSplashProps {
   onFinish: () => void;
 }
 
-export const PopcornBucketIcon: React.FC<{ className?: string }> = ({ className = 'w-10 h-10' }) => (
-  <svg
-    viewBox="0 0 64 64"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    className={className}
-    aria-hidden="true"
-  >
-    {/* Overflowing popcorn puffs */}
-    <circle cx="22" cy="18" r="6" fill="#FDE047" />
-    <circle cx="31" cy="14" r="7" fill="#FEF08A" />
-    <circle cx="40" cy="17" r="6" fill="#FACC15" />
-    <circle cx="26" cy="22" r="5.5" fill="#FDE047" />
-    <circle cx="36" cy="22" r="5.5" fill="#FEF08A" />
-    <circle cx="17" cy="23" r="4.5" fill="#FACC15" />
-    <circle cx="45" cy="23" r="4.5" fill="#FDE047" />
-    {/* Bucket body */}
-    <path d="M16 25H48L43 56H21L16 25Z" fill="#F8FAFC" stroke="#2D192B" strokeWidth="1.5" />
-    {/* Red stripes */}
-    <path d="M22.5 25L25 56H30L28.5 25H22.5Z" fill="#DC2626" />
-    <path d="M35.5 25L34 56H39L41.5 25H35.5Z" fill="#DC2626" />
-    {/* Bucket rim */}
-    <rect x="14.5" y="23" width="35" height="4.5" rx="2" fill="#EF4444" />
-    {/* Floating kernels */}
-    <circle cx="11" cy="31" r="2.2" fill="#FDE047" />
-    <circle cx="52" cy="28" r="2" fill="#FEF08A" />
-    <circle cx="53" cy="38" r="2.3" fill="#FACC15" />
-    <circle cx="12" cy="43" r="2" fill="#FEF08A" />
-  </svg>
-);
+/**
+ * Official Animstream geometric "A" play-chevron app icon.
+ * Uses the real launcher/menu icon (/favicon.png) with an exact inline SVG fallback.
+ */
+export const AnimstreamLogoMark: React.FC<{ className?: string; rounded?: string }> = ({
+  className = 'w-9 h-9',
+  rounded = 'rounded-xl'
+}) => {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  return (
+    <span
+      className={`relative inline-flex items-center justify-center overflow-hidden bg-[#0A0B0F] ring-1 ring-white/15 shadow-md shrink-0 ${rounded} ${className}`}
+      aria-hidden="true"
+    >
+      {!imgFailed ? (
+        <img
+          src="/favicon.png"
+          alt=""
+          onError={() => setImgFailed(true)}
+          className="w-full h-full object-cover scale-[1.06]"
+        />
+      ) : (
+        <svg viewBox="0 0 108 108" fill="none" xmlns="http://www.w3.org/2000/svg" className="w-full h-full">
+          <defs>
+            <linearGradient id="as-mark-grad" x1="30" y1="24" x2="78" y2="80" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#FB7185" />
+              <stop offset="55%" stopColor="#E11D48" />
+              <stop offset="100%" stopColor="#BE123C" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M54 24 L30 80 L39.5 80 L45 66.5 L53 66.5 L53 58.5 L48.2 58.5 L54 43.2 L61.8 56.5 L70.2 56.5 L54 24 Z"
+            fill="url(#as-mark-grad)"
+          />
+          <path
+            d="M55 58.5 L78 58.5 L55 73.5 L55 66.8 L65.5 60.8 L55 60.8 Z M66.5 67.5 L72.5 80 L63 80 L59.4 71.8 Z"
+            fill="url(#as-mark-grad)"
+          />
+        </svg>
+      )}
+    </span>
+  );
+};
 
 export const AnimstreamScriptWordmark: React.FC<{ className?: string }> = ({
-  className = 'h-7 w-auto'
+  className = 'text-lg sm:text-xl'
 }) => (
-  <svg
-    viewBox="0 0 210 38"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    className={className}
-    aria-label="ANIMESTREAM"
+  <span
+    className={`font-display font-extrabold tracking-[-0.02em] leading-none text-white whitespace-nowrap select-none ${className}`}
   >
-    <text
-      x="2"
-      y="28"
-      fill="var(--as-gold, #EAB84B)"
-      fontFamily="Outfit, 'Plus Jakarta Sans', sans-serif"
-      fontSize="24"
-      fontWeight="900"
-      fontStyle="italic"
-      letterSpacing="1.8"
-    >
-      ANIMESTREAM
-    </text>
-  </svg>
+    Anim<span className="text-[#FB7185]">stream</span>
+  </span>
+);
+
+export const PopcornBucketIcon: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
+  <AnimstreamLogoMark className={className} />
 );
 
 export const AnimstreamMark: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
-  <PopcornBucketIcon className={className} />
+  <AnimstreamLogoMark className={className} />
 );
 
 export const IntroSplash: React.FC<IntroSplashProps> = ({ onFinish }) => {
   useEffect(() => {
-    const timer = window.setTimeout(onFinish, 1200);
+    const timer = window.setTimeout(onFinish, 1050);
     return () => window.clearTimeout(timer);
   }, [onFinish]);
 
@@ -74,19 +77,19 @@ export const IntroSplash: React.FC<IntroSplashProps> = ({ onFinish }) => {
     <div
       onClick={onFinish}
       role="presentation"
-      className="fixed inset-0 z-50 bg-[var(--as-surface)] flex flex-col items-center justify-center px-6 cursor-pointer select-none"
+      className="fixed inset-0 z-50 bg-[#090A0F] flex flex-col items-center justify-center px-6 cursor-pointer select-none"
     >
       <div className="animstream-mark-enter flex flex-col items-center text-center">
-        <div className="relative mb-4">
-          <div className="absolute -inset-6 rounded-full bg-[var(--as-gold)]/20 blur-2xl pointer-events-none" />
-          <PopcornBucketIcon className="relative w-20 h-20 drop-shadow-2xl" />
+        <div className="relative mb-5">
+          <div className="absolute -inset-8 rounded-full bg-[#E11D48]/18 blur-3xl pointer-events-none" />
+          <AnimstreamLogoMark className="relative w-20 h-20 shadow-2xl ring-white/20" rounded="rounded-2xl" />
         </div>
-        <AnimstreamScriptWordmark className="h-9 w-auto" />
-        <p className="mt-2 text-xs text-white/75 tracking-wide">
-          Streaming & hors-ligne animés
+        <AnimstreamScriptWordmark className="text-3xl" />
+        <p className="mt-2 text-xs text-white/55 tracking-wide">
+          Streaming & hors-ligne
         </p>
-        <div className="mt-6 w-36 h-1 rounded-full bg-white/15 overflow-hidden">
-          <div className="animstream-bar-enter h-full w-full bg-gradient-to-r from-[#DC2626] via-[var(--as-gold)] to-[#FEF08A] rounded-full" />
+        <div className="mt-6 w-32 h-[3px] rounded-full bg-white/10 overflow-hidden">
+          <div className="animstream-bar-enter h-full w-full bg-gradient-to-r from-[#BE123C] via-[#E11D48] to-[#FB7185] rounded-full" />
         </div>
       </div>
     </div>
