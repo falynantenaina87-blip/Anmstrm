@@ -373,8 +373,21 @@ private fun AnimstreamApp() {
     ) { }
 
     var visitorIdentity by remember { mutableStateOf(VisitorIdentityManager.getOrCreateIdentity(context)) }
+    var showNicknameOnboarding by remember {
+        mutableStateOf(!VisitorIdentityManager.hasCompletedNicknamePrompt(context))
+    }
     var visitorNotifications by remember { mutableStateOf<List<VisitorNotification>>(emptyList()) }
     var showNotificationsDialog by remember { mutableStateOf(false) }
+    val liveRemoteConfig by com.cineflow.app.data.repository.RemoteControlRepository.remoteConfig.collectAsState()
+    LaunchedEffect(liveRemoteConfig.socialEnabled) {
+        if (!liveRemoteConfig.socialEnabled && activeTab == "social") {
+            activeTab = "catalog"
+        }
+    }
+    DisposableEffect(Unit) {
+        val reg = com.cineflow.app.data.repository.RemoteControlRepository.observeRemoteConfig(context)
+        onDispose { reg?.remove() }
+    }
 
     var socialPosts by remember { mutableStateOf<List<SocialPost>>(emptyList()) }
     var animeRequests by remember { mutableStateOf<List<AnimeRequest>>(emptyList()) }
@@ -1418,6 +1431,9 @@ private fun AnimstreamApp() {
                                 monetizationConfig = MonetizationRepository.fetchConfig(context)
                             }
                             runCatching {
+                                com.cineflow.app.data.repository.RemoteControlRepository.fetchRemoteConfig(context)
+                            }
+                            runCatching {
                                 val cfg = AppUpdateRepository.fetchUpdateConfig(context)
                                 appUpdateConfig = cfg
                                 if (cfg.isObsolete(BuildConfig.VERSION_CODE) || cfg.isUpdateAvailable(BuildConfig.VERSION_CODE)) {
@@ -1451,7 +1467,7 @@ private fun AnimstreamApp() {
                     if (newlySeen.isNotEmpty()) {
                         Toast.makeText(
                             context,
-                            "Bonne nouvelle : ${newlySeen.size} signalement(s) réglé(s) !",
+                            "Vous avez ${newlySeen.size} nouvelle(s) notification(s) !",
                             Toast.LENGTH_LONG
                         ).show()
                     }
@@ -1693,6 +1709,7 @@ private fun AnimstreamApp() {
                         isLoadingEpisodes = isLoadingEpisodes,
                         isLoadingSeasonQualities = isLoadingSeasonQualities,
                         inlinePlaybackState = effectiveInlineState,
+                        commentsEnabled = liveRemoteConfig.commentsEnabled,
                         onBack = {
                             detailOpenJob?.cancel()
                             closeInlinePlayer()
@@ -1851,22 +1868,24 @@ private fun AnimstreamApp() {
                                                 activeTab = "catalog"
                                             }
                                         )
-                                        FloatingDockItem(
-                                            label = "Social",
-                                            selected = activeTab == "social",
-                                            badgeCount = unreadSocialCount,
-                                            onClick = {
-                                                triggerHaptic()
-                                                activeTab = "social"
-                                                val newestTs = maxOf(
-                                                    System.currentTimeMillis(),
-                                                    socialPosts.maxOfOrNull { it.createdAt } ?: 0L
-                                                )
-                                                VisitorIdentityManager.markSocialSeen(context, newestTs)
-                                                lastSeenSocialAt = newestTs
-                                                loadSocial(silent = socialPosts.isNotEmpty())
-                                            }
-                                        )
+                                        if (liveRemoteConfig.socialEnabled) {
+                                            FloatingDockItem(
+                                                label = "Social",
+                                                selected = activeTab == "social",
+                                                badgeCount = unreadSocialCount,
+                                                onClick = {
+                                                    triggerHaptic()
+                                                    activeTab = "social"
+                                                    val newestTs = maxOf(
+                                                        System.currentTimeMillis(),
+                                                        socialPosts.maxOfOrNull { it.createdAt } ?: 0L
+                                                    )
+                                                    VisitorIdentityManager.markSocialSeen(context, newestTs)
+                                                    lastSeenSocialAt = newestTs
+                                                    loadSocial(silent = socialPosts.isNotEmpty())
+                                                }
+                                            )
+                                        }
                                         FloatingDockItem(
                                             label = "Offline",
                                             selected = activeTab == "downloads",
@@ -1918,7 +1937,9 @@ private fun AnimstreamApp() {
                                         onWifiOnlyChanged = { enabled ->
                                             downloadQueueManager.onWifiOnlyModeChanged(enabled)
                                         },
-                                         onSuperSpeedChanged = { enabled ->
+                                        transferEnabled = liveRemoteConfig.transferEnabled,
+                                        superSpeedAllowed = liveRemoteConfig.superSpeedEnabled,
+                                        onSuperSpeedChanged = { enabled ->
                                             if (enabled) {
                                                 downloadBurstState.trigger(DownloadBurstStyle.SUPER_SPEED)
                                             }
@@ -2185,19 +2206,93 @@ private fun AnimstreamApp() {
                 )
             }
 
-            val liveRemoteConfig by com.cineflow.app.data.repository.RemoteControlRepository.remoteConfig.collectAsState()
             val liveBroadcastConfig by com.cineflow.app.data.repository.RemoteControlRepository.broadcastConfig.collectAsState()
             var dismissedBroadcastTick by remember { mutableIntStateOf(0) }
             val shouldDisplayBroadcast = remember(liveBroadcastConfig, dismissedBroadcastTick) {
                 com.cineflow.app.data.repository.RemoteControlRepository.shouldShowBroadcast(context, liveBroadcastConfig)
             }
+            val isCurrentVisitorBlocked = liveRemoteConfig.isVisitorBlocked(visitorIdentity.visitorId)
 
-            if (liveRemoteConfig.maintenanceEnabled && !showAdminScreen && !showIntro) {
+            if (isCurrentVisitorBlocked && !showAdminScreen && !showIntro) {
+                AlertDialog(
+                    onDismissRequest = { },
+                    title = { Text("Accès suspendu", fontWeight = FontWeight.Bold) },
+                    text = {
+                        Text(
+                            "Votre accès à Animstream a été restreint par l’administrateur.\nIdentifiant : ${visitorIdentity.visitorId.takeLast(8)}"
+                        )
+                    },
+                    confirmButton = { }
+                )
+            } else if (liveRemoteConfig.maintenanceEnabled && !showAdminScreen && !showIntro) {
                 AlertDialog(
                     onDismissRequest = { },
                     title = { Text("Maintenance en cours", fontWeight = FontWeight.Bold) },
                     text = { Text(liveRemoteConfig.maintenanceMessage) },
                     confirmButton = { }
+                )
+            } else if (showNicknameOnboarding && !showIntro && !showAdminScreen) {
+                var nicknameDraft by remember {
+                    mutableStateOf(
+                        if (visitorIdentity.visitorLabel.startsWith("Visiteur #")) ""
+                        else visitorIdentity.visitorLabel
+                    )
+                }
+                var nicknameError by remember { mutableStateOf<String?>(null) }
+                AlertDialog(
+                    onDismissRequest = {
+                        VisitorIdentityManager.markNicknamePromptSeen(context)
+                        showNicknameOnboarding = false
+                    },
+                    title = { Text("Choisis ton pseudo", fontWeight = FontWeight.Bold) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Il apparaîtra dans tes commentaires et dans le classement.",
+                                fontSize = 13.sp
+                            )
+                            OutlinedTextField(
+                                value = nicknameDraft,
+                                onValueChange = {
+                                    nicknameDraft = it.take(30)
+                                    nicknameError = null
+                                },
+                                label = { Text("Pseudo (3 à 30 caractères)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (nicknameError != null) {
+                                Text(nicknameError!!, color = Color(0xFFF87171), fontSize = 12.sp)
+                            }
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            VisitorIdentityManager.markNicknamePromptSeen(context)
+                            showNicknameOnboarding = false
+                        }) {
+                            Text("Plus tard")
+                        }
+                    },
+                    confirmButton = {
+                        Button(onClick = {
+                            runCatching {
+                                VisitorIdentityManager.updateVisitorLabel(context, nicknameDraft)
+                            }.onSuccess { updated ->
+                                VisitorIdentityManager.markNicknamePromptSeen(context)
+                                visitorIdentity = updated
+                                showNicknameOnboarding = false
+                                scope.launch {
+                                    AnalyticsRepository.syncVisitorNickname(context)
+                                }
+                                Toast.makeText(context, "Pseudo enregistré : ${updated.visitorLabel}", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                nicknameError = err.localizedMessage ?: "Au moins 3 caractères requis."
+                            }
+                        }) {
+                            Text("Valider")
+                        }
+                    }
                 )
             } else if (shouldDisplayBroadcast && !showIntro && !showAdminScreen) {
                 AlertDialog(

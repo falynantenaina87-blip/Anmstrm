@@ -64,6 +64,7 @@ interface DetailModalProps {
   savedProgressMap?: Record<string, PlaybackProgress>;
   onSaveProgress?: (episodeKey: string, positionSec: number, durationSec: number) => void;
   onNotify?: (msg: string) => void;
+  commentsEnabled?: boolean;
 }
 
 const EPISODES_PER_PAGE = 50;
@@ -82,7 +83,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   downloadedLanguageMap,
   savedProgressMap,
   onSaveProgress,
-  onNotify
+  onNotify,
+  commentsEnabled = true
 }) => {
   const [selectedSeason, setSelectedSeason] = useState<number>(work.seasons[0] || 1);
   const [episodePage, setEpisodePage] = useState<number>(0);
@@ -857,11 +859,17 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             })}
           </div>
 
-          <WorkCommentsSection
-            workId={work.id}
-            workTitle={work.titre_serie}
-            onNotify={onNotify}
-          />
+          {commentsEnabled ? (
+            <WorkCommentsSection
+              workId={work.id}
+              workTitle={work.titre_serie}
+              onNotify={onNotify}
+            />
+          ) : (
+            <p className="text-xs text-white/50 text-center py-4 border-t border-white/10">
+              Les commentaires sont temporairement désactivés par l’administrateur.
+            </p>
+          )}
         </div>
       </div>
 

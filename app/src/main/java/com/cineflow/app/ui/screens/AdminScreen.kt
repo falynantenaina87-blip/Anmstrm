@@ -1276,6 +1276,7 @@ fun AdminScreen(
                     AdminRemoteControlTab(
                         initialRemote = remoteControlConfig,
                         initialBroadcast = broadcastConfig,
+                        knownUsers = analyticsSnapshot?.users.orEmpty(),
                         onRemoteSaved = { saved ->
                             remoteControlConfig = saved
                             AdminDataCache.updateState { it.copy(remoteControlConfig = saved) }

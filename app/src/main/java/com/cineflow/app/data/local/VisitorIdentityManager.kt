@@ -122,6 +122,16 @@ object VisitorIdentityManager {
         prefs.edit().putBoolean(KEY_SEEN_SOCIAL_COMMENT_EXPIRY, true).apply()
     }
 
+    fun hasCompletedNicknamePrompt(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean("nickname_prompt_seen_v1", false)
+    }
+
+    fun markNicknamePromptSeen(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("nickname_prompt_seen_v1", true).apply()
+    }
+
     @Synchronized
     fun markNotificationsNotified(context: Context, ids: Collection<String>): Set<String> {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

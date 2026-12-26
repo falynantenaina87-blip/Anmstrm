@@ -24,7 +24,8 @@ import { AdminRemoteControlPanel } from './AdminRemoteControlPanel';
 import { AdminAnalyticsBundle, fetchAdminAnalyticsBundle } from '../services/analyticsService';
 import {
   fetchBroadcastConfig,
-  fetchRemoteControlConfig
+  fetchRemoteControlConfig,
+  saveRemoteControlConfigAsAdmin
 } from '../services/remoteControlService';
 import {
   BroadcastNotificationConfig,
@@ -535,6 +536,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
             <AdminRemoteControlPanel
               initialRemote={remoteConfig}
               initialBroadcast={broadcastConfig}
+              knownUsers={(analyticsBundle?.users || []).map(u => ({
+                visitorId: u.visitorId,
+                visitorLabel: u.visitorLabel || `Visiteur #${u.visitorId.slice(-4)}`,
+                platform: u.platform
+              }))}
               onRemoteSaved={saved => {
                 setRemoteConfig(saved);
                 updateAdminCache({ remoteControlConfig: saved });
@@ -561,6 +567,31 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                 )
               }
               reports={reports}
+              blockedVisitorIds={remoteConfig.blockedVisitorIds}
+              onToggleBlockVisitor={visitorId => {
+                const isBlocked = remoteConfig.blockedVisitorIds.includes(visitorId);
+                const nextBlocked = isBlocked
+                  ? remoteConfig.blockedVisitorIds.filter(id => id !== visitorId)
+                  : Array.from(new Set([...remoteConfig.blockedVisitorIds, visitorId])).slice(0, 200);
+                setIsSavingConfig(true);
+                void saveRemoteControlConfigAsAdmin({
+                  ...remoteConfig,
+                  blockedVisitorIds: nextBlocked
+                })
+                  .then(saved => {
+                    setRemoteConfig(saved);
+                    updateAdminCache({ remoteControlConfig: saved });
+                    onNotify?.(
+                      isBlocked
+                        ? 'Utilisateur débloqué.'
+                        : 'Utilisateur bloqué de l’application.'
+                    );
+                  })
+                  .catch(err => {
+                    onNotify?.(err instanceof Error ? err.message : 'Erreur lors de la mise à jour.');
+                  })
+                  .finally(() => setIsSavingConfig(false));
+              }}
               openReportsCount={openReportsCount}
               resolvedReportsCount={resolvedReportsCount}
               totalCommentsCount={comments.length}

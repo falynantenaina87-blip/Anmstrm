@@ -396,6 +396,16 @@ object AnalyticsRepository {
         }
     }
 
+    suspend fun syncVisitorNickname(context: Context) = withContext(Dispatchers.IO) {
+        val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext
+        val dayKey = formatDayKey()
+        runCatching {
+            upsertUserDelta(db, context, dayKey, activeDay = false)
+        }.onFailure { err ->
+            Log.w(TAG, "syncVisitorNickname failed: ${err.message}", err)
+        }
+    }
+
     suspend fun trackEpisodeWatched(
         context: Context,
         workId: String,

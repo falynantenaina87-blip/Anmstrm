@@ -39,9 +39,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cineflow.app.data.repository.AnalyticsUserItem
 import com.cineflow.app.data.repository.BroadcastNotificationConfig
+import com.cineflow.app.data.repository.CommunityRepository
 import com.cineflow.app.data.repository.RemoteControlConfig
 import com.cineflow.app.data.repository.RemoteControlRepository
 import com.cineflow.app.ui.theme.LocalAnimstreamTheme
@@ -51,6 +54,7 @@ import kotlinx.coroutines.launch
 fun AdminRemoteControlTab(
     initialRemote: RemoteControlConfig,
     initialBroadcast: BroadcastNotificationConfig,
+    knownUsers: List<AnalyticsUserItem> = emptyList(),
     onRemoteSaved: (RemoteControlConfig) -> Unit,
     onBroadcastSaved: (BroadcastNotificationConfig) -> Unit,
     onMessage: (String) -> Unit
@@ -69,6 +73,12 @@ fun AdminRemoteControlTab(
     var bcDraft by remember { mutableStateOf(initialBroadcast) }
     var savingRemote by remember { mutableStateOf(false) }
     var savingBroadcast by remember { mutableStateOf(false) }
+
+    var dmVisitorId by remember { mutableStateOf("") }
+    var dmTitle by remember { mutableStateOf("Message de l'équipe") }
+    var dmMessage by remember { mutableStateOf("") }
+    var sendingDm by remember { mutableStateOf(false) }
+    var togglingBlockId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(initialRemote) {
         draft = initialRemote
@@ -434,6 +444,197 @@ fun AdminRemoteControlTab(
                             Text("Envoyer à tous", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
+                }
+            }
+        }
+
+        // Message privé à un utilisateur & blocage rapide
+        Surface(
+            color = theme.surface,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Notifications, contentDescription = null, tint = theme.accent)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Message privé & Blocage rapide",
+                        color = theme.textOnSurface,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                }
+                Text(
+                    "Sélectionnez un utilisateur récent pour lui envoyer une notification privée (cloche) ou suspendre/rétablir son accès.",
+                    color = theme.textOnSurface.copy(alpha = 0.7f),
+                    fontSize = 12.sp
+                )
+
+                val recentUsers = remember(knownUsers) {
+                    knownUsers.sortedByDescending { it.lastActiveAt }.take(12)
+                }
+                if (recentUsers.isNotEmpty()) {
+                    val blockedSet = remember(draft.blockedVisitorIds) {
+                        draft.blockedVisitorIds.map { it.trim() }.toSet()
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        recentUsers.forEach { user ->
+                            val isBlocked = blockedSet.contains(user.visitorId.trim())
+                            val shortId = user.visitorId.takeLast(4)
+                            val displayName = user.visitorLabel.ifBlank { "Utilisateur" }
+                            val platformLabel = if (user.platform == "android") "Android" else "Web"
+                            Surface(
+                                color = Color.White.copy(alpha = 0.04f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isBlocked) Color(0xFFF87171).copy(alpha = 0.5f)
+                                    else if (dmVisitorId.trim() == user.visitorId.trim()) theme.accent.copy(alpha = 0.6f)
+                                    else Color.White.copy(alpha = 0.06f)
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = "$displayName #$shortId",
+                                            color = theme.textOnSurface,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "$platformLabel · ${if (isBlocked) "Bloqué" else "Actif"}",
+                                            color = if (isBlocked) Color(0xFFF87171) else theme.textOnSurface.copy(alpha = 0.7f),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(
+                                            onClick = { dmVisitorId = user.visitorId },
+                                            modifier = Modifier.height(32.dp)
+                                        ) {
+                                            Text("Message", fontSize = 11.sp)
+                                        }
+                                        Button(
+                                            onClick = {
+                                                scope.launch {
+                                                    togglingBlockId = user.visitorId
+                                                    val current = draft.blockedVisitorIds.toMutableList()
+                                                    val targetId = user.visitorId.trim()
+                                                    val nowBlocked = if (current.any { it.trim() == targetId }) {
+                                                        current.removeAll { it.trim() == targetId }
+                                                        false
+                                                    } else {
+                                                        current.add(targetId)
+                                                        true
+                                                    }
+                                                    val updatedDraft = draft.copy(
+                                                        disabledServers = RemoteControlRepository.parseBoundedTokenList(disabledServersText, 30, 60, true),
+                                                        serverPriorityOrder = RemoteControlRepository.parseBoundedTokenList(priorityServersText, 30, 60, true),
+                                                        pinnedWorkIds = RemoteControlRepository.parseBoundedTokenList(pinnedWorksText, 20, 160, false),
+                                                        hiddenWorkIds = RemoteControlRepository.parseBoundedTokenList(hiddenWorksText, 100, 160, false),
+                                                        blockedVisitorIds = current.distinct().take(200)
+                                                    )
+                                                    runCatching {
+                                                        RemoteControlRepository.saveRemoteConfigAsAdmin(context, updatedDraft)
+                                                    }.onSuccess { saved ->
+                                                        draft = saved
+                                                        blockedVisitorsText = saved.blockedVisitorIds.joinToString("\n")
+                                                        onRemoteSaved(saved)
+                                                        onMessage(if (nowBlocked) "$displayName bloqué." else "$displayName débloqué.")
+                                                    }.onFailure { err ->
+                                                        onMessage(err.localizedMessage ?: "Erreur lors de la mise à jour.")
+                                                    }
+                                                    togglingBlockId = null
+                                                }
+                                            },
+                                            enabled = togglingBlockId == null && !savingRemote,
+                                            modifier = Modifier.height(32.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (isBlocked) Color(0xFF10B981) else Color(0xFFEF4444),
+                                                contentColor = Color.White
+                                            )
+                                        ) {
+                                            if (togglingBlockId == user.visitorId) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(12.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = Color.White
+                                                )
+                                            } else {
+                                                Text(if (isBlocked) "Débloquer" else "Bloquer", fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = dmVisitorId,
+                    onValueChange = { dmVisitorId = it.take(128) },
+                    label = { Text("visitorId du destinataire") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = dmTitle,
+                    onValueChange = { dmTitle = it.take(180) },
+                    label = { Text("Titre du message") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = dmMessage,
+                    onValueChange = { dmMessage = it.take(500) },
+                    label = { Text("Contenu du message privé") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2
+                )
+                Button(
+                    onClick = {
+                        scope.launch {
+                            sendingDm = true
+                            runCatching {
+                                CommunityRepository.sendDirectMessageToVisitor(
+                                    context = context,
+                                    rawVisitorId = dmVisitorId,
+                                    rawTitle = dmTitle,
+                                    rawMessage = dmMessage
+                                )
+                            }.onSuccess {
+                                dmMessage = ""
+                                onMessage("Message privé envoyé.")
+                            }.onFailure { err ->
+                                onMessage(err.localizedMessage ?: "Erreur lors de l'envoi.")
+                            }
+                            sendingDm = false
+                        }
+                    },
+                    enabled = !sendingDm && dmVisitorId.trim().length >= 16 && dmMessage.trim().isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = theme.accent)
+                ) {
+                    if (sendingDm) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text("Envoyer le message privé", fontWeight = FontWeight.Bold)
                 }
             }
         }

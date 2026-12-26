@@ -12,6 +12,7 @@ import {
   YAxis
 } from 'recharts';
 import {
+  Ban,
   BarChart3,
   CheckCircle2,
   Download,
@@ -49,6 +50,7 @@ import {
   sendMonthlyAwardNotification
 } from '../services/analyticsService';
 import { AdminAdvancedStatsCards } from './AdminAdvancedStatsCards';
+import { sendDirectMessageToVisitor } from '../services/communityService';
 
 interface AdminStatsSectionProps {
   bundle: AdminAnalyticsBundle | null;
@@ -57,6 +59,8 @@ interface AdminStatsSectionProps {
   onPublishedUpdated: (next: AdminAnalyticsBundle['publishedRating']) => void;
   onMonthlyAwardUpdated?: (next: NonNullable<AdminAnalyticsBundle['monthlyAward']>) => void;
   reports?: Array<{ workId: string; workTitle: string; reason: string; status: string }>;
+  blockedVisitorIds?: string[];
+  onToggleBlockVisitor?: (visitorId: string) => void;
   openReportsCount: number;
   resolvedReportsCount: number;
   totalCommentsCount: number;
@@ -87,6 +91,8 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
   onPublishedUpdated,
   onMonthlyAwardUpdated,
   reports = [],
+  blockedVisitorIds = [],
+  onToggleBlockVisitor,
   openReportsCount,
   resolvedReportsCount,
   totalCommentsCount,
@@ -103,6 +109,9 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
   const [awardMessageDraft, setAwardMessageDraft] = useState<string>('');
   const [isSendingAward, setIsSendingAward] = useState(false);
   const [awardError, setAwardError] = useState<string | null>(null);
+  const [dmTargetId, setDmTargetId] = useState<string | null>(null);
+  const [dmDraft, setDmDraft] = useState<string>('');
+  const [isSendingDm, setIsSendingDm] = useState(false);
 
   const metrics = useMemo(() => {
     const users = bundle?.users || [];
@@ -866,6 +875,71 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
                         style={{ width: `${pct}%` }}
                       />
                     </div>
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDmTargetId(prev => (prev === entry.user.visitorId ? null : entry.user.visitorId));
+                          setDmDraft('');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[11px] font-semibold text-white/85 cursor-pointer transition-colors"
+                      >
+                        <Send className="w-3 h-3 text-[var(--as-gold)]" />
+                        Message
+                      </button>
+                      {onToggleBlockVisitor && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleBlockVisitor(entry.user.visitorId)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                            blockedVisitorIds.includes(entry.user.visitorId)
+                              ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                              : 'bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
+                          }`}
+                        >
+                          <Ban className="w-3 h-3" />
+                          {blockedVisitorIds.includes(entry.user.visitorId) ? 'Débloquer' : 'Bloquer'}
+                        </button>
+                      )}
+                    </div>
+                    {dmTargetId === entry.user.visitorId && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          maxLength={500}
+                          value={dmDraft}
+                          onChange={e => setDmDraft(e.target.value)}
+                          placeholder={`Message privé à ${entry.user.visitorLabel || 'Utilisateur'}…`}
+                          className="flex-1 h-9 rounded-lg bg-[#0C0E14] border border-white/15 px-3 text-xs text-white placeholder:text-white/40 focus:outline-none focus:border-[var(--as-accent)]"
+                        />
+                        <button
+                          type="button"
+                          disabled={isSendingDm || !dmDraft.trim()}
+                          onClick={() => {
+                            void (async () => {
+                              setIsSendingDm(true);
+                              try {
+                                await sendDirectMessageToVisitor(
+                                  entry.user.visitorId,
+                                  'Message de l’administrateur',
+                                  dmDraft
+                                );
+                                setDmDraft('');
+                                setDmTargetId(null);
+                                onNotify?.(`Message envoyé à ${entry.user.visitorLabel || `#${shortId}`}.`);
+                              } catch (err) {
+                                onNotify?.(err instanceof Error ? err.message : 'Échec d’envoi.');
+                              } finally {
+                                setIsSendingDm(false);
+                              }
+                            })();
+                          }}
+                          className="h-9 px-3 rounded-lg bg-[var(--as-accent)] text-[var(--as-accent-text)] text-xs font-bold disabled:opacity-50 cursor-pointer shrink-0"
+                        >
+                          {isSendingDm ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Envoyer'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}

@@ -162,7 +162,9 @@ fun DownloadsScreen(
     onDelete: (String) -> Unit,
     onResumeAll: (Set<String>?) -> Unit = {},
     onWifiOnlyChanged: (Boolean) -> Unit = {},
-    onSuperSpeedChanged: (Boolean) -> Unit = {}
+    onSuperSpeedChanged: (Boolean) -> Unit = {},
+    transferEnabled: Boolean = true,
+    superSpeedAllowed: Boolean = true
 ) {
     val context = LocalContext.current
     val playlists = remember(downloads) { buildAnimePlaylists(downloads) }
@@ -281,25 +283,27 @@ fun DownloadsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(
-                            onClick = {
-                                triggerHaptic()
-                                showTransferDialog = true
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = theme.accent,
-                                contentColor = theme.textOnAccent
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text("Transférer", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        if (transferEnabled) {
+                            Button(
+                                onClick = {
+                                    triggerHaptic()
+                                    showTransferDialog = true
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = theme.accent,
+                                    contentColor = theme.textOnAccent
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Transférer", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
 
                         if (recoverableCount > 0) {
@@ -329,13 +333,15 @@ fun DownloadsScreen(
             DownloadModesCard(
                 wifiOnlyEnabled = wifiOnlyEnabled,
                 isWifiConnected = isWifiConnected,
-                superSpeedEnabled = superSpeedEnabled,
+                superSpeedEnabled = superSpeedAllowed && superSpeedEnabled,
+                superSpeedAllowed = superSpeedAllowed,
                 onToggleWifiOnly = { enabled ->
                     wifiOnlyEnabled = enabled
                     DownloadPreferences.setWifiOnly(context, enabled)
                     onWifiOnlyChanged(enabled)
                 },
                 onToggleSuperSpeed = { enabled ->
+                    if (!superSpeedAllowed) return@DownloadModesCard
                     superSpeedEnabled = enabled
                     DownloadPreferences.setSuperSpeed(context, enabled)
                     onSuperSpeedChanged(enabled)
@@ -528,7 +534,7 @@ fun DownloadsScreen(
             }
         }
         }
-        if (showTransferDialog) {
+        if (transferEnabled && showTransferDialog) {
             TransferDialog(
                 downloads = downloads,
                 onDismiss = { showTransferDialog = false }
@@ -542,6 +548,7 @@ private fun DownloadModesCard(
     wifiOnlyEnabled: Boolean,
     isWifiConnected: Boolean,
     superSpeedEnabled: Boolean,
+    superSpeedAllowed: Boolean = true,
     onToggleWifiOnly: (Boolean) -> Unit,
     onToggleSuperSpeed: (Boolean) -> Unit
 ) {
@@ -674,6 +681,7 @@ private fun DownloadModesCard(
                 )
             }
 
+            if (superSpeedAllowed) {
             HorizontalDivider(
                 color = borderCol,
                 modifier = Modifier.padding(vertical = 6.dp)
@@ -765,6 +773,7 @@ private fun DownloadModesCard(
                         uncheckedTrackColor = theme.textOnSurface.copy(alpha = 0.15f)
                     )
                 )
+            }
             }
         }
     }

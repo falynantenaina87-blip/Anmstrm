@@ -280,6 +280,46 @@ service cloud.firestore {
         isValidMonthlyAwardExpiry(data.expiresAt);
     }
 
+    function isValidDirectMessageNotificationId(id) {
+      return id is string && id.size() >= 6 && id.size() <= 48 && id.matches('^dm_[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDirectMessageNotificationCreate(data, pathVisitorId, notificationId) {
+      return data.keys().hasAll([
+          'visitorId',
+          'reportId',
+          'workId',
+          'workTitle',
+          'episodeLabel',
+          'message',
+          'read',
+          'createdAt',
+          'expiresAt'
+        ]) &&
+        data.keys().hasOnly([
+          'visitorId',
+          'reportId',
+          'workId',
+          'workTitle',
+          'episodeLabel',
+          'message',
+          'read',
+          'createdAt',
+          'expiresAt'
+        ]) &&
+        data.visitorId == pathVisitorId &&
+        isValidVisitorId(data.visitorId) &&
+        isValidDirectMessageNotificationId(notificationId) &&
+        data.reportId == notificationId &&
+        data.workId == 'direct_message' &&
+        data.workTitle is string && data.workTitle.size() >= 1 && data.workTitle.size() <= 180 &&
+        data.episodeLabel is string && data.episodeLabel.size() <= 120 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
+        data.read == false &&
+        data.createdAt == request.time &&
+        isValidMonthlyAwardExpiry(data.expiresAt);
+    }
+
     function isValidNotificationReadUpdate(data, pathVisitorId) {
       return data.keys().hasAll([
           'visitorId',
@@ -1208,7 +1248,8 @@ service cloud.firestore {
             isValidNotificationCreate(incoming(), visitorId) &&
             getAfter(/databases/$(database)/documents/reports/$(incoming().reportId)).data.status == 'resolved'
           ) ||
-          isValidAwardNotificationCreate(incoming(), visitorId, notificationId)
+          isValidAwardNotificationCreate(incoming(), visitorId, notificationId) ||
+          isValidDirectMessageNotificationCreate(incoming(), visitorId, notificationId)
         );
       allow update: if isValidVisitorId(visitorId) &&
         isValidId(notificationId) &&

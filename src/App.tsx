@@ -69,7 +69,13 @@ import { SupportModal } from './components/SupportModal';
 import { AdminAccessModal } from './components/AdminAccessModal';
 import { AdminView } from './components/AdminView';
 import { ThemeCustomizerModal } from './components/ThemeCustomizerModal';
-import { getVisitorIdentity } from './utils/visitorIdentity';
+import { NicknameOnboardingModal } from './components/NicknameOnboardingModal';
+import {
+  getVisitorIdentity,
+  hasCompletedNicknamePrompt,
+  markNicknamePromptSeen,
+  updateVisitorLabel
+} from './utils/visitorIdentity';
 import {
   DEFAULT_MONETIZATION_CONFIG,
   hasDonateInfo,
@@ -108,6 +114,7 @@ import {
   recordVisitorHeartbeat,
   snoozeLocalRatingPrompt,
   submitAppRating,
+  syncVisitorNickname,
   trackEpisodeDownloaded,
   trackEpisodeWatched
 } from './services/analyticsService';
@@ -121,15 +128,19 @@ import {
   fetchRemoteControlConfig,
   getCachedBroadcastConfig,
   getCachedRemoteControlConfig,
-  getDismissedBroadcastIds
+  getDismissedBroadcastIds,
+  subscribeRemoteControlConfig
 } from './services/remoteControlService';
 import {
   BroadcastNotificationConfig,
+  isVisitorBlocked,
+  isWorkHidden,
+  isWorkPinned,
   RemoteControlConfig,
   shouldShowBroadcast
 } from './utils/remoteControlLogic';
 import { AppRatingModal } from './components/AppRatingModal';
-import { BellRing, CheckCircle2, Megaphone, Wrench, X } from 'lucide-react';
+import { Ban, BellRing, CheckCircle2, Megaphone, Wrench, X } from 'lucide-react';
 
 const ADMIN_REQUIRED_CLICKS = 21;
 const ADMIN_IDLE_WAIT_MS = 5000;
@@ -237,7 +248,10 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [isAdminOpen, setIsAdminOpen] = useState(false);
-  const [visitorIdentity] = useState(() => getVisitorIdentity());
+  const [visitorIdentity, setVisitorIdentity] = useState(() => getVisitorIdentity());
+  const [showNicknameOnboarding, setShowNicknameOnboarding] = useState(
+    () => !hasCompletedNicknamePrompt()
+  );
   const [notifications, setNotifications] = useState<VisitorNotification[]>([]);
   const [remoteControl, setRemoteControl] = useState<RemoteControlConfig>(() =>
     getCachedRemoteControlConfig()
@@ -554,8 +568,16 @@ export default function App() {
         }
       }
     );
+    const unsubRemote = subscribeRemoteControlConfig(cfg => {
+      if (!active) return;
+      setRemoteControl(cfg);
+      if (!cfg.socialEnabled) {
+        setPrimaryTab(prev => (prev === 'social' ? 'anime' : prev));
+      }
+    });
     return () => {
       active = false;
+      unsubRemote();
     };
   }, []);
 
@@ -1811,6 +1833,21 @@ export default function App() {
             }}
             onNotify={showToast}
           />
+        ) : isVisitorBlocked(remoteControl, visitorIdentity.visitorId) ? (
+          <div className="max-w-lg mx-auto my-16 bg-[#11131B] border border-rose-500/30 rounded-3xl p-8 text-center space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-rose-500/15 text-rose-400 flex items-center justify-center mx-auto">
+              <Ban className="w-7 h-7" />
+            </div>
+            <h1 className="font-display text-2xl font-extrabold text-white">
+              Accès suspendu
+            </h1>
+            <p className="text-sm text-zinc-300">
+              Votre accès à Animstream a été restreint par l’administrateur.
+            </p>
+            <p className="text-xs text-zinc-500">
+              Identifiant : {visitorIdentity.visitorId.slice(-8)}
+            </p>
+          </div>
         ) : remoteControl.maintenanceEnabled ? (
           <div className="max-w-lg mx-auto my-16 bg-[#11131B] border border-amber-500/30 rounded-3xl p-8 text-center space-y-4">
             <div className="w-14 h-14 rounded-2xl bg-amber-500/15 text-amber-400 flex items-center justify-center mx-auto">
@@ -1830,10 +1867,11 @@ export default function App() {
             onTogglePauseResume={handleTogglePauseResume}
             onDeleteDownload={handleDeleteDownload}
             onResumeAll={handleResumeAllFailedOrPaused}
+            transferEnabled={remoteControl.transferEnabled}
           />
         ) : primaryTab === 'social' && remoteControl.socialEnabled ? (
           <SocialView
-            works={groupedWorks}
+            works={groupedWorks.filter(w => !isWorkHidden(remoteControl, w.id))}
             onOpenWork={work => {
               void handleSelectWork(work);
             }}
@@ -1841,12 +1879,19 @@ export default function App() {
           />
         ) : (
           <HomeCatalog
-            works={groupedWorks}
-            popularWorks={popularWorks}
-            newestWorks={newestWorks}
-            favoriteWorks={favoriteWorks}
+            works={groupedWorks.filter(w => !isWorkHidden(remoteControl, w.id))}
+            popularWorks={[
+              ...groupedWorks.filter(
+                w => !isWorkHidden(remoteControl, w.id) && isWorkPinned(remoteControl, w.id)
+              ),
+              ...popularWorks.filter(
+                w => !isWorkHidden(remoteControl, w.id) && !isWorkPinned(remoteControl, w.id)
+              )
+            ]}
+            newestWorks={newestWorks.filter(w => !isWorkHidden(remoteControl, w.id))}
+            favoriteWorks={favoriteWorks.filter(w => !isWorkHidden(remoteControl, w.id))}
             favoriteIds={favoriteIds}
-            resumeItems={resumeItems}
+            resumeItems={resumeItems.filter(r => !isWorkHidden(remoteControl, r.work.id))}
             activeFilter={animeFilter}
             onChangeFilter={filter => {
               setIsAdminOpen(false);
@@ -1923,6 +1968,27 @@ export default function App() {
         onClose={() => setShowSupportModal(false)}
       />
 
+      {!showIntro && !isAdminOpen && !isVisitorBlocked(remoteControl, visitorIdentity.visitorId) && showNicknameOnboarding && (
+        <NicknameOnboardingModal
+          initialLabel={visitorIdentity.visitorLabel}
+          onSave={newLabel => {
+            try {
+              const updated = updateVisitorLabel(newLabel);
+              setVisitorIdentity(updated);
+              setShowNicknameOnboarding(false);
+              void syncVisitorNickname('web');
+              showToast(`Pseudo enregistré : ${updated.visitorLabel}`);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Pseudo invalide.');
+            }
+          }}
+          onSkip={() => {
+            markNicknamePromptSeen();
+            setShowNicknameOnboarding(false);
+          }}
+        />
+      )}
+
       {selectedWork && !activeEpisodeContext && (
         <DetailModal
           work={selectedWork}
@@ -1965,6 +2031,7 @@ export default function App() {
           savedProgressMap={playbackProgressMap}
           onSaveProgress={handleSavePlaybackProgress}
           onNotify={showToast}
+          commentsEnabled={remoteControl.commentsEnabled}
         />
       )}
 

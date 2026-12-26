@@ -5,6 +5,7 @@ import com.cineflow.app.data.FirebaseCommunityClient
 import com.cineflow.app.ui.components.SocialVideoUrlHelper
 import com.google.android.gms.tasks.Task
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -203,6 +204,45 @@ object RemoteControlRepository {
                 cfg
             }
         }.getOrElse { _remoteConfig.value }
+    }
+
+    fun observeRemoteConfig(context: Context): ListenerRegistration? {
+        val db = FirebaseCommunityClient.getFirestore(context) ?: return null
+        return runCatching {
+            db.collection(COLLECTION_APP_CONFIG)
+                .document(DOC_REMOTE_CONTROL)
+                .addSnapshotListener { doc, err ->
+                    if (err != null || doc == null) return@addSnapshotListener
+                    if (!doc.exists()) {
+                        _remoteConfig.value = RemoteControlConfig()
+                        return@addSnapshotListener
+                    }
+                    val defaults = RemoteControlConfig()
+                    _remoteConfig.value = RemoteControlConfig(
+                        bannerEnabled = doc.getBoolean("bannerEnabled") ?: false,
+                        bannerText = cleanSingleLine(doc.getString("bannerText").orEmpty(), 240),
+                        bannerLevel = normalizeLevel(doc.getString("bannerLevel")),
+                        bannerActionLabel = cleanSingleLine(doc.getString("bannerActionLabel").orEmpty(), 40),
+                        bannerActionUrl = cleanSafeHttpsUrl(doc.getString("bannerActionUrl").orEmpty(), 500),
+                        maintenanceEnabled = doc.getBoolean("maintenanceEnabled") ?: false,
+                        maintenanceMessage = cleanText(doc.getString("maintenanceMessage").orEmpty(), 500)
+                            .ifBlank { defaults.maintenanceMessage },
+                        superSpeedEnabled = doc.getBoolean("superSpeedEnabled") ?: true,
+                        socialEnabled = doc.getBoolean("socialEnabled") ?: true,
+                        commentsEnabled = doc.getBoolean("commentsEnabled") ?: true,
+                        transferEnabled = doc.getBoolean("transferEnabled") ?: true,
+                        ratingPromptEnabled = doc.getBoolean("ratingPromptEnabled") ?: true,
+                        disabledServers = readStringList(doc.get("disabledServers"), 30, 60, true),
+                        serverPriorityOrder = readStringList(doc.get("serverPriorityOrder"), 30, 60, true),
+                        pinnedWorkIds = readStringList(doc.get("pinnedWorkIds"), 20, 160, false),
+                        hiddenWorkIds = readStringList(doc.get("hiddenWorkIds"), 100, 160, false),
+                        blockedVisitorIds = readStringList(doc.get("blockedVisitorIds"), 200, 128, false),
+                        supabaseUrlOverride = cleanSafeHttpsUrl(doc.getString("supabaseUrlOverride").orEmpty(), 200),
+                        supabaseAnonKeyOverride = cleanSingleLine(doc.getString("supabaseAnonKeyOverride").orEmpty(), 400),
+                        updatedAt = doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
+                    )
+                }
+        }.getOrNull()
     }
 
     suspend fun saveRemoteConfigAsAdmin(

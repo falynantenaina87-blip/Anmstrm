@@ -260,6 +260,17 @@ export async function recordVisitorHeartbeat(platform: AnalyticsPlatform = 'web'
   });
 }
 
+export async function syncVisitorNickname(platform: AnalyticsPlatform = 'web'): Promise<void> {
+  const dayKey = formatDayKey();
+  await enqueueAnalyticsWrite(async () => {
+    try {
+      await upsertUserStatsDelta(platform, dayKey, { activeDay: false });
+    } catch {
+      // Silent best-effort sync
+    }
+  });
+}
+
 export async function trackEpisodeWatched(
   workId: string,
   workTitle: string,

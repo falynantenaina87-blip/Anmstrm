@@ -423,6 +423,49 @@ object CommunityRepository {
         batch.commit().awaitResult()
     }
 
+    suspend fun sendDirectMessageToVisitor(
+        context: Context,
+        rawVisitorId: String,
+        rawTitle: String,
+        rawMessage: String
+    ) = withContext(Dispatchers.IO) {
+        val db = FirebaseCommunityClient.getFirestore(context)
+            ?: throw IllegalStateException("Firebase non configuré.")
+        val visitorId = rawVisitorId.trim()
+        if (!Regex("^[a-zA-Z0-9_-]{16,128}$").matches(visitorId)) {
+            throw IllegalArgumentException("Identifiant visiteur (visitorId) invalide.")
+        }
+        val title = rawTitle.replace("\r", " ").replace("\n", " ").trim().take(180)
+            .ifBlank { "Message de l’administrateur" }
+        val message = rawMessage.replace("\r", "").trim().take(500)
+        if (message.isEmpty()) {
+            throw IllegalArgumentException("Veuillez saisir un message avant d’envoyer.")
+        }
+        val suffix = java.util.UUID.randomUUID().toString().replace("-", "").take(6)
+        val notifId = "dm_${System.currentTimeMillis()}_$suffix".take(48)
+        val expiryMs = System.currentTimeMillis() + 30L * 24L * 60L * 60L * 1000L
+        val expiryTs = com.google.firebase.Timestamp(java.util.Date(expiryMs))
+
+        db.collection("visitors")
+            .document(visitorId)
+            .collection("notifications")
+            .document(notifId)
+            .set(
+                hashMapOf<String, Any?>(
+                    "visitorId" to visitorId,
+                    "reportId" to notifId,
+                    "workId" to "direct_message",
+                    "workTitle" to title,
+                    "episodeLabel" to "Message privé",
+                    "message" to message,
+                    "read" to false,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "expiresAt" to expiryTs
+                )
+            )
+            .awaitResult()
+    }
+
     suspend fun fetchRecentCommentsForAdmin(context: Context): List<AnimeComment> =
         withContext(Dispatchers.IO) {
             val db = FirebaseCommunityClient.getFirestore(context)

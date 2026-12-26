@@ -5,6 +5,7 @@ import {
   getDocs,
   increment,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -110,42 +111,65 @@ function saveCachedRemoteControlConfig(cfg: RemoteControlConfig): void {
   }
 }
 
+function parseRemoteControlData(d: Record<string, unknown>): RemoteControlConfig {
+  return {
+    bannerEnabled: Boolean(d.bannerEnabled),
+    bannerText: cleanSingleLine(String(d.bannerText || ''), 240),
+    bannerLevel: normalizeRemoteLevel(d.bannerLevel),
+    bannerActionLabel: cleanSingleLine(String(d.bannerActionLabel || ''), 40),
+    bannerActionUrl: sanitizeHttpsUrl(String(d.bannerActionUrl || ''), 500),
+    maintenanceEnabled: Boolean(d.maintenanceEnabled),
+    maintenanceMessage:
+      cleanText(String(d.maintenanceMessage || ''), 500) ||
+      DEFAULT_REMOTE_CONTROL_CONFIG.maintenanceMessage,
+    superSpeedEnabled: d.superSpeedEnabled !== false,
+    socialEnabled: d.socialEnabled !== false,
+    commentsEnabled: d.commentsEnabled !== false,
+    transferEnabled: d.transferEnabled !== false,
+    ratingPromptEnabled: d.ratingPromptEnabled !== false,
+    disabledServers: normalizeStringArray(d.disabledServers, 30, 60, true),
+    serverPriorityOrder: normalizeStringArray(d.serverPriorityOrder, 30, 60, true),
+    pinnedWorkIds: normalizeStringArray(d.pinnedWorkIds, 20, 160, false),
+    hiddenWorkIds: normalizeStringArray(d.hiddenWorkIds, 100, 160, false),
+    blockedVisitorIds: normalizeStringArray(d.blockedVisitorIds, 200, 128, false),
+    supabaseUrlOverride: sanitizeHttpsUrl(String(d.supabaseUrlOverride || ''), 200),
+    supabaseAnonKeyOverride: cleanSingleLine(String(d.supabaseAnonKeyOverride || ''), 400),
+    updatedAt: toMillis(d.updatedAt)
+  };
+}
+
 export async function fetchRemoteControlConfig(): Promise<RemoteControlConfig> {
   try {
     const snap = await getDoc(doc(db, 'app_config', 'remote_control'));
     if (!snap.exists()) {
       return DEFAULT_REMOTE_CONTROL_CONFIG;
     }
-    const d = snap.data();
-    const cfg: RemoteControlConfig = {
-      bannerEnabled: Boolean(d.bannerEnabled),
-      bannerText: cleanSingleLine(String(d.bannerText || ''), 240),
-      bannerLevel: normalizeRemoteLevel(d.bannerLevel),
-      bannerActionLabel: cleanSingleLine(String(d.bannerActionLabel || ''), 40),
-      bannerActionUrl: sanitizeHttpsUrl(String(d.bannerActionUrl || ''), 500),
-      maintenanceEnabled: Boolean(d.maintenanceEnabled),
-      maintenanceMessage:
-        cleanText(String(d.maintenanceMessage || ''), 500) ||
-        DEFAULT_REMOTE_CONTROL_CONFIG.maintenanceMessage,
-      superSpeedEnabled: d.superSpeedEnabled !== false,
-      socialEnabled: d.socialEnabled !== false,
-      commentsEnabled: d.commentsEnabled !== false,
-      transferEnabled: d.transferEnabled !== false,
-      ratingPromptEnabled: d.ratingPromptEnabled !== false,
-      disabledServers: normalizeStringArray(d.disabledServers, 30, 60, true),
-      serverPriorityOrder: normalizeStringArray(d.serverPriorityOrder, 30, 60, true),
-      pinnedWorkIds: normalizeStringArray(d.pinnedWorkIds, 20, 160, false),
-      hiddenWorkIds: normalizeStringArray(d.hiddenWorkIds, 100, 160, false),
-      blockedVisitorIds: normalizeStringArray(d.blockedVisitorIds, 200, 128, false),
-      supabaseUrlOverride: sanitizeHttpsUrl(String(d.supabaseUrlOverride || ''), 200),
-      supabaseAnonKeyOverride: cleanSingleLine(String(d.supabaseAnonKeyOverride || ''), 400),
-      updatedAt: toMillis(d.updatedAt)
-    };
+    const cfg = parseRemoteControlData(snap.data() as Record<string, unknown>);
     saveCachedRemoteControlConfig(cfg);
     return cfg;
   } catch {
     return getCachedRemoteControlConfig();
   }
+}
+
+export function subscribeRemoteControlConfig(
+  onUpdate: (cfg: RemoteControlConfig) => void
+): () => void {
+  return onSnapshot(
+    doc(db, 'app_config', 'remote_control'),
+    snap => {
+      if (!snap.exists()) {
+        onUpdate(DEFAULT_REMOTE_CONTROL_CONFIG);
+        return;
+      }
+      const cfg = parseRemoteControlData(snap.data() as Record<string, unknown>);
+      saveCachedRemoteControlConfig(cfg);
+      onUpdate(cfg);
+    },
+    () => {
+      // Keep cached/current config silently if offline or denied
+    }
+  );
 }
 
 export async function saveRemoteControlConfigAsAdmin(

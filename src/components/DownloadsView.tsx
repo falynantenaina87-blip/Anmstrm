@@ -22,6 +22,7 @@ interface DownloadsViewProps {
   onTogglePauseResume: (id: string) => void;
   onDeleteDownload: (id: string) => void;
   onResumeAll?: (onlyIds?: string[]) => void;
+  transferEnabled?: boolean;
 }
 
 export const DownloadsView: React.FC<DownloadsViewProps> = ({
@@ -29,7 +30,8 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
   onPlayOffline,
   onTogglePauseResume,
   onDeleteDownload,
-  onResumeAll
+  onResumeAll,
+  transferEnabled = true
 }) => {
   const [selectedPlaylistKey, setSelectedPlaylistKey] = useState<string | null>(null);
   const [showTransferModal, setShowTransferModal] = useState(false);
@@ -87,14 +89,16 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                 <span>Reprendre · {recoverableCount}</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setShowTransferModal(true)}
-              className="min-h-[40px] px-4 rounded-xl bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Share2 className="w-4 h-4" />
-              <span>Transférer</span>
-            </button>
+            {transferEnabled && (
+              <button
+                type="button"
+                onClick={() => setShowTransferModal(true)}
+                className="min-h-[40px] px-4 rounded-xl bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Share2 className="w-4 h-4" />
+                <span>Transférer</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -113,7 +117,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
         )}
       </div>
 
-      {showTransferModal && (
+      {transferEnabled && showTransferModal && (
         <TransferModal downloads={downloads} onClose={() => setShowTransferModal(false)} />
       )}
 

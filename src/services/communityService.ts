@@ -378,6 +378,41 @@ export async function resolveReportAndNotify(
   }
 }
 
+export async function sendDirectMessageToVisitor(
+  rawVisitorId: string,
+  rawTitle: string,
+  rawMessage: string
+): Promise<void> {
+  const visitorId = rawVisitorId.trim();
+  if (!/^[a-zA-Z0-9_-]{16,128}$/.test(visitorId)) {
+    throw new Error('Identifiant visiteur (visitorId) invalide.');
+  }
+  const title = rawTitle.replace(/[\r\n]/g, ' ').trim().slice(0, 180) || 'Message de l’administrateur';
+  const message = rawMessage.replace(/\r/g, '').trim().slice(0, 500);
+  if (!message) {
+    throw new Error('Veuillez saisir un message avant d’envoyer.');
+  }
+  const rand = Math.random().toString(36).slice(2, 8);
+  const notifId = `dm_${Date.now()}_${rand}`.slice(0, 48);
+  const expiresAt = Timestamp.fromMillis(Date.now() + 30 * 24 * 60 * 60 * 1000);
+  const path = `visitors/${visitorId}/notifications/${notifId}`;
+  try {
+    await setDoc(doc(db, 'visitors', visitorId, 'notifications', notifId), {
+      visitorId,
+      reportId: notifId,
+      workId: 'direct_message',
+      workTitle: title,
+      episodeLabel: 'Message privé',
+      message,
+      read: false,
+      createdAt: serverTimestamp(),
+      expiresAt
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function fetchRecentCommentsForAdmin(): Promise<AnimeComment[]> {
   const path = 'comments';
   try {

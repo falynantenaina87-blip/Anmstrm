@@ -81,6 +81,7 @@ fun SeriesDetailScreen(
     onTryNextInlineLecteur: () -> Unit = {},
     onSeasonSelected: (Int) -> Unit = {},
     onHydrateVisibleEpisodes: (season: Int, episodeKeys: Set<String>) -> Unit = { _, _ -> },
+    commentsEnabled: Boolean = true,
     onDownloadSeasonBatch: (season: Int, episodes: List<GroupedEpisode>, preferredLanguage: LangueCode, quality: DownloadQuality) -> Unit
 ) {
     val context = LocalContext.current
@@ -861,43 +862,56 @@ fun SeriesDetailScreen(
                 }
             }
 
-            workCommentsSectionItems(
-                comments = comments,
-                isLoading = isLoadingComments,
-                error = commentsError,
-                visitorLabel = visitorIdentity.visitorLabel,
-                draftText = commentDraft,
-                isPosting = isPostingComment,
-                onDraftChange = { commentDraft = it },
-                onOpenReport = { showReportDialog = true },
-                onPostComment = {
-                    val trimmed = commentDraft.trim()
-                    if (trimmed.isEmpty() || isPostingComment) return@workCommentsSectionItems
-                    if (!FirebaseCommunityClient.isConfigured(context)) {
-                        commentsError = "Service de commentaires non configuré dans ce build."
-                        return@workCommentsSectionItems
-                    }
-                    scope.launch {
-                        isPostingComment = true
-                        commentsError = null
-                        runCatching {
-                            CommunityRepository.createComment(
-                                context = context,
-                                workId = work.id,
-                                workTitle = work.titreSerie,
-                                content = trimmed
-                            )
-                        }.onSuccess { created ->
-                            comments = listOf(created) + comments
-                            commentDraft = ""
-                            Toast.makeText(context, "Commentaire publié.", Toast.LENGTH_SHORT).show()
-                        }.onFailure { err ->
-                            commentsError = err.localizedMessage ?: "Échec de publication."
+            if (commentsEnabled) {
+                workCommentsSectionItems(
+                    comments = comments,
+                    isLoading = isLoadingComments,
+                    error = commentsError,
+                    visitorLabel = visitorIdentity.visitorLabel,
+                    draftText = commentDraft,
+                    isPosting = isPostingComment,
+                    onDraftChange = { commentDraft = it },
+                    onOpenReport = { showReportDialog = true },
+                    onPostComment = {
+                        val trimmed = commentDraft.trim()
+                        if (trimmed.isEmpty() || isPostingComment) return@workCommentsSectionItems
+                        if (!FirebaseCommunityClient.isConfigured(context)) {
+                            commentsError = "Service de commentaires non configuré dans ce build."
+                            return@workCommentsSectionItems
                         }
-                        isPostingComment = false
+                        scope.launch {
+                            isPostingComment = true
+                            commentsError = null
+                            runCatching {
+                                CommunityRepository.createComment(
+                                    context = context,
+                                    workId = work.id,
+                                    workTitle = work.titreSerie,
+                                    content = trimmed
+                                )
+                            }.onSuccess { created ->
+                                comments = listOf(created) + comments
+                                commentDraft = ""
+                                Toast.makeText(context, "Commentaire publié.", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                commentsError = err.localizedMessage ?: "Échec de publication."
+                            }
+                            isPostingComment = false
+                        }
                     }
+                )
+            } else {
+                item(key = "comments_disabled_notice") {
+                    Text(
+                        text = "Les commentaires sont temporairement désactivés par l’administrateur.",
+                        color = mutedOnBg,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                    )
                 }
-            )
+            }
         }
     }
 }
