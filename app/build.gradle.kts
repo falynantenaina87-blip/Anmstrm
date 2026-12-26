@@ -98,7 +98,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.cineflow.app"
+        applicationId = "com.anmstrm.player"
         minSdk = 26
         targetSdk = 35
         versionCode = 15
