@@ -774,7 +774,7 @@ object AnalyticsRepository {
             ?: throw IllegalStateException("Firebase non configuré.")
         val safeVisitorId = visitorId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(128)
         require(safeVisitorId.length >= 16) { "Identifiant utilisateur invalide." }
-        db.collection(COL_ANALYTICS_USERS)
+        db.collection(COL_USERS)
             .document(safeVisitorId)
             .delete()
             .awaitAnalytics()
