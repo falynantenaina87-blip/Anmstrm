@@ -8,6 +8,13 @@ import {
   MonetizationConfig
 } from '../services/communityService';
 
+import {
+  BroadcastNotificationConfig,
+  DEFAULT_BROADCAST_CONFIG,
+  DEFAULT_REMOTE_CONTROL_CONFIG,
+  RemoteControlConfig
+} from '../utils/remoteControlLogic';
+
 export const ADMIN_EMAIL = 'julianomail08@gmail.com';
 export const ADMIN_CACHE_TTL_MS = 2 * 60 * 1000;
 
@@ -16,6 +23,8 @@ export interface AdminCacheState {
   comments: AnimeComment[];
   monetizationConfig: MonetizationConfig;
   updateConfig: AppUpdateConfig;
+  remoteControlConfig: RemoteControlConfig;
+  broadcastConfig: BroadcastNotificationConfig;
   analyticsBundle: AdminAnalyticsBundle | null;
   loadedAt: number;
 }
@@ -25,6 +34,8 @@ const INITIAL_CACHE_STATE: AdminCacheState = {
   comments: [],
   monetizationConfig: DEFAULT_MONETIZATION,
   updateConfig: { ...DEFAULT_APP_UPDATE, latestVersionCode: 14, latestVersionName: '1.4.7' },
+  remoteControlConfig: DEFAULT_REMOTE_CONTROL_CONFIG,
+  broadcastConfig: DEFAULT_BROADCAST_CONFIG,
   analyticsBundle: null,
   loadedAt: 0
 };

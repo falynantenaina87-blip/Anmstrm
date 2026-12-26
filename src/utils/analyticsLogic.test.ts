@@ -9,13 +9,18 @@ import {
   buildDailySeries,
   buildDefaultMonthlyAwardMessage,
   buildMonthlyAwardNotificationId,
+  buildTopReportedWorks,
   buildTopWorks,
   buildUserLeaderboard,
+  computeActivationMetrics,
   computeDaysUntilRatingPrompt,
+  computePeriodComparison,
   computeRatingPublishDelta,
   computeRatingSummary,
   computeUserActivityScore,
   computeUserActivitySplit,
+  computeVersionBreakdown,
+  computeWeekdayActivity,
   DEFAULT_PUBLISHED_RATING,
   formatDayKey,
   formatMonthKey,
@@ -322,5 +327,44 @@ describe('analyticsLogic', () => {
     assert.equal(isFirestoreMissingOrDeniedError({ message: 'Missing or insufficient permissions.' }), true);
     assert.equal(isFirestoreMissingOrDeniedError({ code: 'unavailable', message: 'offline' }), false);
     assert.equal(isFirestoreMissingOrDeniedError(null), false);
+  });
+
+  it('computes version breakdown, activation metrics, period comparison, weekday activity, and top reported works', () => {
+    const sampleUsers = [
+      { visitorId: 'vis_1', visitorLabel: 'A', platform: 'android' as const, appVersion: '1.4.8', firstSeenAt: BASE_NOW, lastActiveAt: BASE_NOW, lastDayKey: '2026-12-22', activeDaysCount: 3, watchedCount: 4, downloadedCount: 2 },
+      { visitorId: 'vis_2', visitorLabel: 'B', platform: 'android' as const, appVersion: '1.4.8', firstSeenAt: BASE_NOW, lastActiveAt: BASE_NOW, lastDayKey: '2026-12-22', activeDaysCount: 1, watchedCount: 0, downloadedCount: 0 },
+      { visitorId: 'vis_3', visitorLabel: 'C', platform: 'web' as const, appVersion: '1.4.6', firstSeenAt: BASE_NOW, lastActiveAt: BASE_NOW, lastDayKey: '2026-12-22', activeDaysCount: 2, watchedCount: 2, downloadedCount: 0 }
+    ];
+    const versions = computeVersionBreakdown(sampleUsers);
+    assert.equal(versions[0].version, '1.4.8');
+    assert.equal(versions[0].count, 2);
+    assert.equal(versions[0].percent, 67);
+
+    const activation = computeActivationMetrics(sampleUsers);
+    assert.equal(activation.returningUsers, 2);
+    assert.equal(activation.activatedUsers, 2);
+    assert.equal(activation.avgWatchedPerUser, 2);
+
+    const dailyDocs = [
+      { dayKey: '2026-12-19', activeUsers: 5, newUsers: 2, watchedEpisodes: 10, downloadedEpisodes: 4, updatedAt: BASE_NOW },
+      { dayKey: '2026-12-12', activeUsers: 2, newUsers: 1, watchedEpisodes: 5, downloadedEpisodes: 2, updatedAt: BASE_NOW }
+    ];
+    const cmp = computePeriodComparison(dailyDocs, 7, BASE_NOW);
+    assert.equal(cmp.currentWatched, 10);
+    assert.equal(cmp.previousWatched, 5);
+    assert.equal(cmp.watchedDeltaPct, 100);
+
+    const weekdays = computeWeekdayActivity(dailyDocs);
+    assert.equal(weekdays.length, 7);
+    assert.ok(weekdays.reduce((acc, w) => acc + w.interactions, 0) === 21);
+
+    const topReported = buildTopReportedWorks([
+      { workId: 'w1', workTitle: 'Bleach', reason: 'lecture', status: 'open' },
+      { workId: 'w1', workTitle: 'Bleach', reason: 'lecture', status: 'resolved' },
+      { workId: 'w2', workTitle: 'Naruto', reason: 'langue', status: 'open' }
+    ]);
+    assert.equal(topReported[0].workTitle, 'Bleach');
+    assert.equal(topReported[0].totalCount, 2);
+    assert.equal(topReported[0].topReason, 'lecture');
   });
 });

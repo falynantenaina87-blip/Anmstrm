@@ -1378,9 +1378,11 @@ private fun AnimstreamApp() {
             publishedRatingConfig = AnalyticsRepository.fetchPublishedRating(context)
         }
         launch {
+            val remoteCfg = com.cineflow.app.data.repository.RemoteControlRepository.fetchRemoteConfig(context)
+            com.cineflow.app.data.repository.RemoteControlRepository.fetchBroadcastConfig(context)
             AnalyticsRepository.recordDailyHeartbeat(context)
             AnalyticsRepository.syncCompletedDownloadsBackfill(context)
-            if (AnalyticsRepository.shouldShowRatingPrompt(context)) {
+            if (remoteCfg.ratingPromptEnabled && AnalyticsRepository.shouldShowRatingPrompt(context)) {
                 kotlinx.coroutines.delay(2800L)
                 showRatingDialog = true
             }
@@ -2178,6 +2180,39 @@ private fun AnimstreamApp() {
                     onLater = {
                         AnalyticsRepository.snoozeRatingPrompt(context)
                         showRatingDialog = false
+                    }
+                )
+            }
+
+            val liveRemoteConfig by com.cineflow.app.data.repository.RemoteControlRepository.remoteConfig.collectAsState()
+            val liveBroadcastConfig by com.cineflow.app.data.repository.RemoteControlRepository.broadcastConfig.collectAsState()
+            var dismissedBroadcastTick by remember { mutableIntStateOf(0) }
+            val shouldDisplayBroadcast = remember(liveBroadcastConfig, dismissedBroadcastTick) {
+                com.cineflow.app.data.repository.RemoteControlRepository.shouldShowBroadcast(context, liveBroadcastConfig)
+            }
+
+            if (liveRemoteConfig.maintenanceEnabled && !showAdminScreen && !showIntro) {
+                AlertDialog(
+                    onDismissRequest = { },
+                    title = { Text("Maintenance en cours", fontWeight = FontWeight.Bold) },
+                    text = { Text(liveRemoteConfig.maintenanceMessage) },
+                    confirmButton = { }
+                )
+            } else if (shouldDisplayBroadcast && !showIntro && !showAdminScreen) {
+                AlertDialog(
+                    onDismissRequest = {
+                        com.cineflow.app.data.repository.RemoteControlRepository.dismissBroadcast(context, liveBroadcastConfig.broadcastId)
+                        dismissedBroadcastTick++
+                    },
+                    title = { Text(liveBroadcastConfig.title.ifBlank { "Annonce Animstream" }, fontWeight = FontWeight.Bold) },
+                    text = { Text(liveBroadcastConfig.message) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            com.cineflow.app.data.repository.RemoteControlRepository.dismissBroadcast(context, liveBroadcastConfig.broadcastId)
+                            dismissedBroadcastTick++
+                        }) {
+                            Text("Compris")
+                        }
                     }
                 )
             }

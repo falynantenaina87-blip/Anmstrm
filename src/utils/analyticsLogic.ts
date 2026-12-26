@@ -402,3 +402,222 @@ export function isFirestoreMissingOrDeniedError(err: unknown): boolean {
     /missing or insufficient permissions/i.test(msg)
   );
 }
+
+export interface VersionBreakdownEntry {
+  version: string;
+  count: number;
+  percent: number;
+  androidCount: number;
+  webCount: number;
+}
+
+export function computeVersionBreakdown(users: AnalyticsUserRecord[]): VersionBreakdownEntry[] {
+  const map = new Map<string, { count: number; androidCount: number; webCount: number }>();
+  let total = 0;
+  for (const user of users) {
+    if (!user.visitorId || user.visitorId.trim().length === 0) continue;
+    const version = (user.appVersion || '').trim() || 'inconnue';
+    const cur = map.get(version) || { count: 0, androidCount: 0, webCount: 0 };
+    cur.count += 1;
+    if (user.platform === 'android') cur.androidCount += 1;
+    else cur.webCount += 1;
+    map.set(version, cur);
+    total += 1;
+  }
+  return Array.from(map.entries())
+    .map(([version, stats]) => ({
+      version,
+      count: stats.count,
+      percent: total > 0 ? Math.round((stats.count / total) * 100) : 0,
+      androidCount: stats.androidCount,
+      webCount: stats.webCount
+    }))
+    .sort((a, b) => b.count - a.count || b.version.localeCompare(a.version, 'fr'));
+}
+
+export interface ActivationMetrics {
+  returningUsers: number;
+  returningRate: number;
+  activatedUsers: number;
+  activationRate: number;
+  avgWatchedPerUser: number;
+  avgDownloadedPerUser: number;
+}
+
+export function computeActivationMetrics(users: AnalyticsUserRecord[]): ActivationMetrics {
+  const identified = users.filter(u => u.visitorId && u.visitorId.trim().length > 0);
+  const total = identified.length;
+  if (total === 0) {
+    return {
+      returningUsers: 0,
+      returningRate: 0,
+      activatedUsers: 0,
+      activationRate: 0,
+      avgWatchedPerUser: 0,
+      avgDownloadedPerUser: 0
+    };
+  }
+  let returningUsers = 0;
+  let activatedUsers = 0;
+  let totalWatched = 0;
+  let totalDownloaded = 0;
+  for (const u of identified) {
+    if (u.activeDaysCount >= 2) returningUsers += 1;
+    if (u.watchedCount > 0 || u.downloadedCount > 0) activatedUsers += 1;
+    totalWatched += Math.max(0, u.watchedCount);
+    totalDownloaded += Math.max(0, u.downloadedCount);
+  }
+  return {
+    returningUsers,
+    returningRate: Math.round((returningUsers / total) * 100),
+    activatedUsers,
+    activationRate: Math.round((activatedUsers / total) * 100),
+    avgWatchedPerUser: Math.round((totalWatched / total) * 10) / 10,
+    avgDownloadedPerUser: Math.round((totalDownloaded / total) * 10) / 10
+  };
+}
+
+export interface PeriodComparison {
+  currentWatched: number;
+  previousWatched: number;
+  watchedDeltaPct: number | null;
+  currentDownloaded: number;
+  previousDownloaded: number;
+  downloadedDeltaPct: number | null;
+  currentActiveSum: number;
+  previousActiveSum: number;
+  activeDeltaPct: number | null;
+}
+
+function computeDeltaPct(current: number, previous: number): number | null {
+  if (previous <= 0) return current > 0 ? 100 : null;
+  return Math.round(((current - previous) / previous) * 100);
+}
+
+export function computePeriodComparison(
+  dailyDocs: AnalyticsDailyRecord[],
+  days: number,
+  nowMs: number = Date.now()
+): PeriodComparison {
+  const safeDays = Math.max(1, Math.min(30, Math.floor(days)));
+  const dayMs = 24 * 60 * 60 * 1000;
+  const byDay = new Map<string, AnalyticsDailyRecord>();
+  for (const d of dailyDocs) byDay.set(d.dayKey, d);
+
+  let currentWatched = 0;
+  let currentDownloaded = 0;
+  let currentActiveSum = 0;
+  let previousWatched = 0;
+  let previousDownloaded = 0;
+  let previousActiveSum = 0;
+
+  for (let i = 0; i < safeDays; i++) {
+    const cur = byDay.get(formatDayKey(nowMs - i * dayMs));
+    if (cur) {
+      currentWatched += Math.max(0, cur.watchedEpisodes);
+      currentDownloaded += Math.max(0, cur.downloadedEpisodes);
+      currentActiveSum += Math.max(0, cur.activeUsers);
+    }
+    const prev = byDay.get(formatDayKey(nowMs - (i + safeDays) * dayMs));
+    if (prev) {
+      previousWatched += Math.max(0, prev.watchedEpisodes);
+      previousDownloaded += Math.max(0, prev.downloadedEpisodes);
+      previousActiveSum += Math.max(0, prev.activeUsers);
+    }
+  }
+
+  return {
+    currentWatched,
+    previousWatched,
+    watchedDeltaPct: computeDeltaPct(currentWatched, previousWatched),
+    currentDownloaded,
+    previousDownloaded,
+    downloadedDeltaPct: computeDeltaPct(currentDownloaded, previousDownloaded),
+    currentActiveSum,
+    previousActiveSum,
+    activeDeltaPct: computeDeltaPct(currentActiveSum, previousActiveSum)
+  };
+}
+
+export interface WeekdayActivityEntry {
+  weekdayIndex: number; // 0 = Lun .. 6 = Dim
+  label: string;
+  activeUsers: number;
+  interactions: number;
+}
+
+const WEEKDAY_LABELS = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
+
+export function computeWeekdayActivity(dailyDocs: AnalyticsDailyRecord[]): WeekdayActivityEntry[] {
+  const buckets = WEEKDAY_LABELS.map((label, weekdayIndex) => ({
+    weekdayIndex,
+    label,
+    activeUsers: 0,
+    interactions: 0
+  }));
+
+  for (const doc of dailyDocs) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(doc.dayKey);
+    if (!match) continue;
+    const utcDay = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))).getUTCDay();
+    const mondayIdx = (utcDay + 6) % 7;
+    buckets[mondayIdx].activeUsers += Math.max(0, doc.activeUsers);
+    buckets[mondayIdx].interactions +=
+      Math.max(0, doc.watchedEpisodes) + Math.max(0, doc.downloadedEpisodes);
+  }
+
+  return buckets;
+}
+
+export interface ReportedWorkSummary {
+  workId: string;
+  workTitle: string;
+  totalCount: number;
+  openCount: number;
+  topReason: string;
+}
+
+export function buildTopReportedWorks(
+  reports: Array<{ workId: string; workTitle: string; reason: string; status: string }>,
+  limit = 6
+): ReportedWorkSummary[] {
+  const map = new Map<
+    string,
+    { workTitle: string; totalCount: number; openCount: number; reasons: Map<string, number> }
+  >();
+  for (const r of reports) {
+    const key = r.workId || r.workTitle;
+    if (!key) continue;
+    const cur = map.get(key) || {
+      workTitle: r.workTitle || r.workId,
+      totalCount: 0,
+      openCount: 0,
+      reasons: new Map<string, number>()
+    };
+    cur.totalCount += 1;
+    if (r.status === 'open') cur.openCount += 1;
+    cur.reasons.set(r.reason, (cur.reasons.get(r.reason) || 0) + 1);
+    map.set(key, cur);
+  }
+  return Array.from(map.entries())
+    .map(([workId, data]) => {
+      let topReason = 'autre';
+      let topReasonCount = -1;
+      for (const [reason, count] of data.reasons.entries()) {
+        if (count > topReasonCount) {
+          topReason = reason;
+          topReasonCount = count;
+        }
+      }
+      return {
+        workId,
+        workTitle: data.workTitle,
+        totalCount: data.totalCount,
+        openCount: data.openCount,
+        topReason
+      };
+    })
+    .sort((a, b) => b.openCount - a.openCount || b.totalCount - a.totalCount)
+    .slice(0, Math.max(1, limit));
+}
+

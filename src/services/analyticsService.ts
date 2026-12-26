@@ -33,6 +33,10 @@ import {
   UserLeaderboardEntry
 } from '../utils/analyticsLogic';
 import { sanitizeId } from './communityService';
+import {
+  AnalyticsServerRecord,
+  fetchAnalyticsServersForAdmin
+} from './remoteControlService';
 
 const FIRST_SEEN_KEY = 'animstream_first_seen_at';
 const LAST_HEARTBEAT_DAY_KEY = 'animstream_last_heartbeat_day';
@@ -404,6 +408,7 @@ export interface AdminAnalyticsBundle {
   daily: AnalyticsDailyRecord[];
   works: AnalyticsWorkRecord[];
   ratings: AppRatingRecord[];
+  servers: AnalyticsServerRecord[];
   publishedRating: PublishedRatingConfig;
   monthlyAward: MonthlyAwardRecord | null;
   loadedAt: number;
@@ -411,12 +416,13 @@ export interface AdminAnalyticsBundle {
 
 export async function fetchAdminAnalyticsBundle(): Promise<AdminAnalyticsBundle> {
   try {
-    const [usersSnap, dailySnap, worksSnap, ratingsSnap, publishedRating, monthlyAward] =
+    const [usersSnap, dailySnap, worksSnap, ratingsSnap, servers, publishedRating, monthlyAward] =
       await Promise.all([
         getDocs(query(collection(db, 'analytics_users'), limit(500))),
         getDocs(query(collection(db, 'analytics_daily'), orderBy('dayKey', 'desc'), limit(60))),
         getDocs(query(collection(db, 'analytics_works'), limit(250))),
         getDocs(query(collection(db, 'app_ratings'), limit(300))),
+        fetchAnalyticsServersForAdmin(),
         fetchPublishedRating(),
         fetchMonthlyAwardConfig()
       ]);
@@ -481,6 +487,7 @@ export async function fetchAdminAnalyticsBundle(): Promise<AdminAnalyticsBundle>
       daily,
       works,
       ratings,
+      servers,
       publishedRating,
       monthlyAward,
       loadedAt: Date.now()

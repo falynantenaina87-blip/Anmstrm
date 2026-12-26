@@ -115,8 +115,21 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from './firebase';
 import { clearAdminCache, isAdminEmail, loadAdminCacheWithDedupe } from './utils/adminCache';
 import { shouldShowRatingPrompt } from './utils/analyticsLogic';
+import {
+  dismissBroadcastId,
+  fetchBroadcastConfig,
+  fetchRemoteControlConfig,
+  getCachedBroadcastConfig,
+  getCachedRemoteControlConfig,
+  getDismissedBroadcastIds
+} from './services/remoteControlService';
+import {
+  BroadcastNotificationConfig,
+  RemoteControlConfig,
+  shouldShowBroadcast
+} from './utils/remoteControlLogic';
 import { AppRatingModal } from './components/AppRatingModal';
-import { CheckCircle2 } from 'lucide-react';
+import { BellRing, CheckCircle2, Megaphone, Wrench, X } from 'lucide-react';
 
 const ADMIN_REQUIRED_CLICKS = 21;
 const ADMIN_IDLE_WAIT_MS = 5000;
@@ -226,6 +239,15 @@ export default function App() {
   const [isAdminOpen, setIsAdminOpen] = useState(false);
   const [visitorIdentity] = useState(() => getVisitorIdentity());
   const [notifications, setNotifications] = useState<VisitorNotification[]>([]);
+  const [remoteControl, setRemoteControl] = useState<RemoteControlConfig>(() =>
+    getCachedRemoteControlConfig()
+  );
+  const [broadcastConfig, setBroadcastConfig] = useState<BroadcastNotificationConfig>(() =>
+    getCachedBroadcastConfig()
+  );
+  const [dismissedBroadcastIds, setDismissedBroadcastIds] = useState<string[]>(() =>
+    getDismissedBroadcastIds()
+  );
   const knownNotifIdsRef = useRef<Set<string>>(new Set());
   const initialNotifLoadRef = useRef(true);
 
@@ -514,14 +536,27 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let active = true;
     void recordVisitorHeartbeat('web');
-    const state = ensureLocalFirstSeenAt();
-    if (shouldShowRatingPrompt(state.firstSeenAt, state.snoozedUntil, state.submitted)) {
-      const timer = window.setTimeout(() => {
-        setShowRatingModal(true);
-      }, 2800);
-      return () => window.clearTimeout(timer);
-    }
+    void Promise.all([fetchRemoteControlConfig(), fetchBroadcastConfig()]).then(
+      ([remoteCfg, bcCfg]) => {
+        if (!active) return;
+        setRemoteControl(remoteCfg);
+        setBroadcastConfig(bcCfg);
+        const state = ensureLocalFirstSeenAt();
+        if (
+          remoteCfg.ratingPromptEnabled &&
+          shouldShowRatingPrompt(state.firstSeenAt, state.snoozedUntil, state.submitted)
+        ) {
+          window.setTimeout(() => {
+            if (active) setShowRatingModal(true);
+          }, 2800);
+        }
+      }
+    );
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -531,14 +566,23 @@ export default function App() {
         return;
       }
       void loadAdminCacheWithDedupe(async () => {
-        const [fetchedReports, fetchedComments, fetchedMoney, fetchedUpdate, fetchedStats] =
-          await Promise.all([
-            fetchAllReportsForAdmin(),
-            fetchRecentCommentsForAdmin(),
-            fetchMonetizationConfig(),
-            fetchAppUpdateConfig(),
-            fetchAdminAnalyticsBundle().catch(() => null)
-          ]);
+        const [
+          fetchedReports,
+          fetchedComments,
+          fetchedMoney,
+          fetchedUpdate,
+          fetchedRemote,
+          fetchedBroadcast,
+          fetchedStats
+        ] = await Promise.all([
+          fetchAllReportsForAdmin(),
+          fetchRecentCommentsForAdmin(),
+          fetchMonetizationConfig(),
+          fetchAppUpdateConfig(),
+          fetchRemoteControlConfig(),
+          fetchBroadcastConfig(),
+          fetchAdminAnalyticsBundle().catch(() => null)
+        ]);
         const resolvedUpdate =
           fetchedUpdate.updatedAt > 0
             ? fetchedUpdate
@@ -548,6 +592,8 @@ export default function App() {
           comments: fetchedComments,
           monetizationConfig: fetchedMoney,
           updateConfig: resolvedUpdate,
+          remoteControlConfig: fetchedRemote,
+          broadcastConfig: fetchedBroadcast,
           ...(fetchedStats ? { analyticsBundle: fetchedStats } : {})
         };
       }, false).catch(() => undefined);
@@ -1718,16 +1764,57 @@ export default function App() {
       />
 
       <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6">
+        {remoteControl.bannerEnabled && remoteControl.bannerText && !isAdminOpen && (
+          <div
+            className={`mb-4 rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm ${
+              remoteControl.bannerLevel === 'alert'
+                ? 'bg-rose-950/60 border-rose-500/40 text-rose-100'
+                : remoteControl.bannerLevel === 'promo'
+                ? 'bg-amber-950/50 border-amber-500/40 text-amber-100'
+                : 'bg-sky-950/50 border-sky-500/35 text-sky-100'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Megaphone className="w-4 h-4 shrink-0" />
+              <span className="font-medium">{remoteControl.bannerText}</span>
+            </div>
+            {remoteControl.bannerActionLabel && remoteControl.bannerActionUrl && (
+              <a
+                href={remoteControl.bannerActionUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="shrink-0 px-3 py-1 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-bold transition-colors"
+              >
+                {remoteControl.bannerActionLabel}
+              </a>
+            )}
+          </div>
+        )}
+
         {isAdminOpen ? (
           <AdminView
             onExit={() => {
               setIsAdminOpen(false);
-              void fetchMonetizationConfig()
-                .then(cfg => setMonetizationConfig(cfg))
-                .catch(() => undefined);
+              void Promise.all([
+                fetchMonetizationConfig().then(cfg => setMonetizationConfig(cfg)),
+                fetchRemoteControlConfig().then(cfg => setRemoteControl(cfg)),
+                fetchBroadcastConfig().then(cfg => setBroadcastConfig(cfg))
+              ]).catch(() => undefined);
             }}
             onNotify={showToast}
           />
+        ) : remoteControl.maintenanceEnabled ? (
+          <div className="max-w-lg mx-auto my-16 bg-[#11131B] border border-amber-500/30 rounded-3xl p-8 text-center space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-amber-500/15 text-amber-400 flex items-center justify-center mx-auto">
+              <Wrench className="w-7 h-7" />
+            </div>
+            <h1 className="font-display text-2xl font-extrabold text-white">
+              Maintenance en cours
+            </h1>
+            <p className="text-sm text-zinc-300 whitespace-pre-line">
+              {remoteControl.maintenanceMessage}
+            </p>
+          </div>
         ) : primaryTab === 'offline' ? (
           <DownloadsView
             downloads={downloads}
@@ -1736,7 +1823,7 @@ export default function App() {
             onDeleteDownload={handleDeleteDownload}
             onResumeAll={handleResumeAllFailedOrPaused}
           />
-        ) : primaryTab === 'social' ? (
+        ) : primaryTab === 'social' && remoteControl.socialEnabled ? (
           <SocialView
             works={groupedWorks}
             onOpenWork={work => {
@@ -1939,6 +2026,72 @@ export default function App() {
           setShowRatingModal(false);
         }}
       />
+
+      {!showIntro &&
+        !isAdminOpen &&
+        shouldShowBroadcast(broadcastConfig, 'web', dismissedBroadcastIds) && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+            <div className="w-full max-w-md bg-[#11131B] border border-white/15 rounded-3xl p-6 space-y-4 shadow-2xl">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                      broadcastConfig.level === 'alert'
+                        ? 'bg-rose-500/20 text-rose-400'
+                        : broadcastConfig.level === 'promo'
+                        ? 'bg-amber-500/20 text-amber-400'
+                        : 'bg-sky-500/20 text-sky-400'
+                    }`}
+                  >
+                    <BellRing className="w-5 h-5" />
+                  </div>
+                  <h2 className="font-display text-lg font-bold text-white">
+                    {broadcastConfig.title || 'Annonce Animstream'}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Fermer"
+                  onClick={() =>
+                    setDismissedBroadcastIds(dismissBroadcastId(broadcastConfig.broadcastId))
+                  }
+                  className="p-1.5 rounded-xl text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              {broadcastConfig.message && (
+                <p className="text-sm text-zinc-300 leading-relaxed whitespace-pre-line">
+                  {broadcastConfig.message}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+                {broadcastConfig.actionLabel && broadcastConfig.actionUrl && (
+                  <a
+                    href={broadcastConfig.actionUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() =>
+                      setDismissedBroadcastIds(dismissBroadcastId(broadcastConfig.broadcastId))
+                    }
+                    className="px-4 py-2 rounded-xl bg-[var(--as-accent)] text-[var(--as-accent-text)] text-xs font-bold"
+                  >
+                    {broadcastConfig.actionLabel}
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDismissedBroadcastIds(dismissBroadcastId(broadcastConfig.broadcastId))
+                  }
+                  className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+                >
+                  Compris
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
       {toastMessage && (
         <div

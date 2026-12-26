@@ -29,6 +29,9 @@ data class AdminCachedState(
     val monetizationConfig: MonetizationConfig = MonetizationConfig(),
     val appUpdateConfig: AppUpdateConfig = AppUpdateConfig(),
     val aboutContactConfig: AboutContactConfig = AboutContactConfig(),
+    val remoteControlConfig: RemoteControlConfig = RemoteControlConfig(),
+    val broadcastConfig: BroadcastNotificationConfig = BroadcastNotificationConfig(),
+    val analyticsServers: List<AnalyticsServerRecord> = emptyList(),
     val analyticsSnapshot: AdminAnalyticsSnapshot? = null,
     val catalogTotalCount: Int = 0,
     val roomPosterCount: Int = 0,
@@ -172,19 +175,28 @@ object AdminDataCache {
                         }
                     }
 
-                    // 4) Configurations (dons, mise à jour, à propos/contact) en parallèle
+                    // 4) Configurations (dons, mise à jour, à propos/contact, pilotage distant, broadcast, santé lecteurs) en parallèle
                     val configsJob = launch {
                         val moneyDef = async { runCatching { MonetizationRepository.fetchConfig(appContext) } }
                         val updateDef = async { runCatching { AppUpdateRepository.fetchUpdateConfig(appContext) } }
                         val aboutDef = async { runCatching { AboutContactRepository.fetchConfig(appContext) } }
+                        val remoteDef = async { runCatching { RemoteControlRepository.fetchRemoteConfig(appContext) } }
+                        val broadcastDef = async { runCatching { RemoteControlRepository.fetchBroadcastConfig(appContext) } }
+                        val serversDef = async { runCatching { RemoteControlRepository.fetchAnalyticsServersForAdmin(appContext) } }
                         val mRes = moneyDef.await()
                         val uRes = updateDef.await()
                         val aRes = aboutDef.await()
+                        val rRes = remoteDef.await()
+                        val bRes = broadcastDef.await()
+                        val sRes = serversDef.await()
                         _state.update { cur ->
                             cur.copy(
                                 monetizationConfig = mRes.getOrElse { cur.monetizationConfig },
                                 appUpdateConfig = uRes.getOrElse { cur.appUpdateConfig },
-                                aboutContactConfig = aRes.getOrElse { cur.aboutContactConfig }
+                                aboutContactConfig = aRes.getOrElse { cur.aboutContactConfig },
+                                remoteControlConfig = rRes.getOrElse { cur.remoteControlConfig },
+                                broadcastConfig = bRes.getOrElse { cur.broadcastConfig },
+                                analyticsServers = sRes.getOrElse { cur.analyticsServers }
                             )
                         }
                     }

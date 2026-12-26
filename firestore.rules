@@ -1009,6 +1009,147 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isBoundedStringList(arr, maxLen, maxItemLen) {
+      return arr is list &&
+        arr.size() <= maxLen &&
+        (arr.size() == 0 || (arr[0] is string && arr[0].size() <= maxItemLen));
+    }
+
+    function isVisitorNotBlocked(visitorId) {
+      return !exists(/databases/$(database)/documents/app_config/remote_control) ||
+        !(visitorId in get(/databases/$(database)/documents/app_config/remote_control).data.blockedVisitorIds);
+    }
+
+    function isValidRemoteControlConfig(data) {
+      return data.keys().hasAll([
+          'bannerEnabled',
+          'bannerText',
+          'bannerLevel',
+          'bannerActionLabel',
+          'bannerActionUrl',
+          'maintenanceEnabled',
+          'maintenanceMessage',
+          'superSpeedEnabled',
+          'socialEnabled',
+          'commentsEnabled',
+          'transferEnabled',
+          'ratingPromptEnabled',
+          'disabledServers',
+          'serverPriorityOrder',
+          'pinnedWorkIds',
+          'hiddenWorkIds',
+          'blockedVisitorIds',
+          'supabaseUrlOverride',
+          'supabaseAnonKeyOverride',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'bannerEnabled',
+          'bannerText',
+          'bannerLevel',
+          'bannerActionLabel',
+          'bannerActionUrl',
+          'maintenanceEnabled',
+          'maintenanceMessage',
+          'superSpeedEnabled',
+          'socialEnabled',
+          'commentsEnabled',
+          'transferEnabled',
+          'ratingPromptEnabled',
+          'disabledServers',
+          'serverPriorityOrder',
+          'pinnedWorkIds',
+          'hiddenWorkIds',
+          'blockedVisitorIds',
+          'supabaseUrlOverride',
+          'supabaseAnonKeyOverride',
+          'updatedAt'
+        ]) &&
+        data.bannerEnabled is bool &&
+        data.bannerText is string && data.bannerText.size() <= 240 &&
+        data.bannerLevel in ['info', 'promo', 'alert'] &&
+        data.bannerActionLabel is string && data.bannerActionLabel.size() <= 40 &&
+        isValidOptionalHttpsUrl(data.bannerActionUrl) &&
+        data.maintenanceEnabled is bool &&
+        data.maintenanceMessage is string && data.maintenanceMessage.size() <= 500 &&
+        data.superSpeedEnabled is bool &&
+        data.socialEnabled is bool &&
+        data.commentsEnabled is bool &&
+        data.transferEnabled is bool &&
+        data.ratingPromptEnabled is bool &&
+        isBoundedStringList(data.disabledServers, 30, 60) &&
+        isBoundedStringList(data.serverPriorityOrder, 30, 60) &&
+        isBoundedStringList(data.pinnedWorkIds, 20, 160) &&
+        isBoundedStringList(data.hiddenWorkIds, 100, 160) &&
+        isBoundedStringList(data.blockedVisitorIds, 200, 128) &&
+        data.supabaseUrlOverride is string && data.supabaseUrlOverride.size() <= 200 &&
+        (data.supabaseUrlOverride == '' || data.supabaseUrlOverride.matches('^https://.*')) &&
+        data.supabaseAnonKeyOverride is string && data.supabaseAnonKeyOverride.size() <= 400 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidBroadcastConfig(data) {
+      return data.keys().hasAll([
+          'broadcastId',
+          'enabled',
+          'title',
+          'message',
+          'level',
+          'targetPlatform',
+          'actionLabel',
+          'actionUrl',
+          'publishedAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'broadcastId',
+          'enabled',
+          'title',
+          'message',
+          'level',
+          'targetPlatform',
+          'actionLabel',
+          'actionUrl',
+          'publishedAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.broadcastId) &&
+        data.broadcastId.size() <= 64 &&
+        data.enabled is bool &&
+        data.title is string && data.title.size() <= 100 &&
+        data.message is string && data.message.size() <= 500 &&
+        data.level in ['info', 'promo', 'alert'] &&
+        data.targetPlatform in ['all', 'android', 'web'] &&
+        data.actionLabel is string && data.actionLabel.size() <= 40 &&
+        isValidOptionalHttpsUrl(data.actionUrl) &&
+        data.publishedAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidAnalyticsServer(data, serverId) {
+      return data.keys().hasAll([
+          'serverId',
+          'serverName',
+          'failCount',
+          'lastContext',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'serverId',
+          'serverName',
+          'failCount',
+          'lastContext',
+          'updatedAt'
+        ]) &&
+        isValidId(serverId) &&
+        serverId.size() <= 64 &&
+        data.serverId == serverId &&
+        data.serverName is string && data.serverName.size() >= 1 && data.serverName.size() <= 80 &&
+        data.failCount is int && data.failCount >= 0 && data.failCount <= 10000000 &&
+        data.lastContext in ['playback', 'download'] &&
+        data.updatedAt == request.time;
+    }
+
     match /admins/{adminUid} {
       allow get: if isSignedIn() && request.auth.uid == adminUid;
       allow list, create, update, delete: if false;
@@ -1017,7 +1158,9 @@ service cloud.firestore {
     match /comments/{commentId} {
       allow get: if isValidId(commentId);
       allow list: if isAdmin() || (resource.data.workId is string && resource.data.workId.size() >= 1 && resource.data.workId.size() <= 128);
-      allow create: if isValidId(commentId) && isValidCommentCreate(incoming());
+      allow create: if isValidId(commentId) &&
+        isValidCommentCreate(incoming()) &&
+        isVisitorNotBlocked(incoming().visitorId);
       allow update: if isValidId(commentId) &&
         isAdmin() &&
         isValidCommentAdminUpdate(incoming()) &&
@@ -1035,7 +1178,9 @@ service cloud.firestore {
     match /reports/{reportId} {
       allow get: if isValidId(reportId) && isAdmin();
       allow list: if isAdmin() && resource.data.status in ['open', 'resolved'];
-      allow create: if isValidId(reportId) && isValidReportCreate(incoming());
+      allow create: if isValidId(reportId) &&
+        isValidReportCreate(incoming()) &&
+        isVisitorNotBlocked(incoming().visitorId);
       allow update: if isValidId(reportId) &&
         isAdmin() &&
         existing().status == 'open' &&
@@ -1194,6 +1339,7 @@ service cloud.firestore {
         allow create: if isValidId(postId) &&
           isValidId(commentId) &&
           isValidSocialCommentCreate(incoming(), postId) &&
+          isVisitorNotBlocked(incoming().visitorId) &&
           exists(/databases/$(database)/documents/social_posts/$(postId)) &&
           getAfter(/databases/$(database)/documents/social_posts/$(postId)).data.lastActionRef == commentId;
         allow update: if isValidId(postId) &&
@@ -1217,6 +1363,7 @@ service cloud.firestore {
       allow list: if isAdmin() || resource.data.status in ['pending', 'planned', 'added', 'rejected'];
       allow create: if isValidId(requestId) &&
         isValidAnimeRequest(incoming()) &&
+        isVisitorNotBlocked(incoming().visitorId) &&
         ('expiresAt' in incoming().keys()) &&
         isValidTenDayExpiry(incoming().expiresAt) &&
         incoming().status == 'pending' &&
@@ -1280,7 +1427,9 @@ service cloud.firestore {
           (configId == 'app_update' && isValidAppUpdateConfig(incoming())) ||
           (configId == 'about_contact' && isValidAboutContactConfig(incoming())) ||
           (configId == 'published_rating' && isValidPublishedRatingConfig(incoming())) ||
-          (configId == 'monthly_award' && isValidMonthlyAwardConfig(incoming()))
+          (configId == 'monthly_award' && isValidMonthlyAwardConfig(incoming())) ||
+          (configId == 'remote_control' && isValidRemoteControlConfig(incoming())) ||
+          (configId == 'broadcast' && isValidBroadcastConfig(incoming()))
         );
       allow update: if isValidId(configId) &&
         isAdmin() && (
@@ -1288,7 +1437,9 @@ service cloud.firestore {
           (configId == 'app_update' && isValidAppUpdateConfig(incoming())) ||
           (configId == 'about_contact' && isValidAboutContactConfig(incoming())) ||
           (configId == 'published_rating' && isValidPublishedRatingConfig(incoming())) ||
-          (configId == 'monthly_award' && isValidMonthlyAwardConfig(incoming()))
+          (configId == 'monthly_award' && isValidMonthlyAwardConfig(incoming())) ||
+          (configId == 'remote_control' && isValidRemoteControlConfig(incoming())) ||
+          (configId == 'broadcast' && isValidBroadcastConfig(incoming()))
         );
       allow delete: if isValidId(configId) && isAdmin();
     }
@@ -1379,6 +1530,21 @@ service cloud.firestore {
         incoming().downloadCount >= existing().downloadCount &&
         incoming().downloadCount <= existing().downloadCount + 1;
       allow delete: if isValidId(workId) && isAdmin();
+    }
+
+    match /analytics_servers/{serverId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(serverId) &&
+        serverId.size() <= 64 &&
+        isValidAnalyticsServer(incoming(), serverId) &&
+        incoming().failCount <= 1;
+      allow update: if isValidId(serverId) &&
+        serverId.size() <= 64 &&
+        isValidAnalyticsServer(incoming(), serverId) &&
+        incoming().serverId == existing().serverId &&
+        incoming().failCount >= existing().failCount &&
+        incoming().failCount <= existing().failCount + 1;
+      allow delete: if isValidId(serverId) && isAdmin();
     }
 
     match /app_ratings/{visitorId} {

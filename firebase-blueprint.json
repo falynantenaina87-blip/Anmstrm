@@ -1095,6 +1095,97 @@
         "publishedAt",
         "updatedAt"
       ]
+    },
+    "RemoteControlConfig": {
+      "title": "RemoteControlConfig",
+      "description": "Single-document remote configuration for announcements, maintenance mode, feature flags, server control, home curation, blocked visitors, and optional Supabase failover.",
+      "type": "object",
+      "properties": {
+        "bannerEnabled": { "type": "boolean" },
+        "bannerText": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "bannerLevel": { "type": "string", "enum": ["info", "promo", "alert"] },
+        "bannerActionLabel": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "bannerActionUrl": { "type": "string", "minLength": 0, "maxLength": 500, "pattern": "^($|https://.*)" },
+        "maintenanceEnabled": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "superSpeedEnabled": { "type": "boolean" },
+        "socialEnabled": { "type": "boolean" },
+        "commentsEnabled": { "type": "boolean" },
+        "transferEnabled": { "type": "boolean" },
+        "ratingPromptEnabled": { "type": "boolean" },
+        "disabledServers": { "type": "array" },
+        "serverPriorityOrder": { "type": "array" },
+        "pinnedWorkIds": { "type": "array" },
+        "hiddenWorkIds": { "type": "array" },
+        "blockedVisitorIds": { "type": "array" },
+        "supabaseUrlOverride": { "type": "string", "minLength": 0, "maxLength": 200, "pattern": "^($|https://.*)" },
+        "supabaseAnonKeyOverride": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "bannerEnabled",
+        "bannerText",
+        "bannerLevel",
+        "bannerActionLabel",
+        "bannerActionUrl",
+        "maintenanceEnabled",
+        "maintenanceMessage",
+        "superSpeedEnabled",
+        "socialEnabled",
+        "commentsEnabled",
+        "transferEnabled",
+        "ratingPromptEnabled",
+        "disabledServers",
+        "serverPriorityOrder",
+        "pinnedWorkIds",
+        "hiddenWorkIds",
+        "blockedVisitorIds",
+        "supabaseUrlOverride",
+        "supabaseAnonKeyOverride",
+        "updatedAt"
+      ]
+    },
+    "BroadcastNotificationConfig": {
+      "title": "BroadcastNotificationConfig",
+      "description": "Single-document global in-app announcement broadcast readable by all clients.",
+      "type": "object",
+      "properties": {
+        "broadcastId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "enabled": { "type": "boolean" },
+        "title": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "message": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "level": { "type": "string", "enum": ["info", "promo", "alert"] },
+        "targetPlatform": { "type": "string", "enum": ["all", "android", "web"] },
+        "actionLabel": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "actionUrl": { "type": "string", "minLength": 0, "maxLength": 500, "pattern": "^($|https://.*)" },
+        "publishedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "broadcastId",
+        "enabled",
+        "title",
+        "message",
+        "level",
+        "targetPlatform",
+        "actionLabel",
+        "actionUrl",
+        "publishedAt",
+        "updatedAt"
+      ]
+    },
+    "AnalyticsServer": {
+      "title": "AnalyticsServer",
+      "description": "Aggregated playback/download failure counts per video server host to surface broken players quickly.",
+      "type": "object",
+      "properties": {
+        "serverId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serverName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "failCount": { "type": "integer" },
+        "lastContext": { "type": "string", "enum": ["playback", "download"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["serverId", "serverName", "failCount", "lastContext", "updatedAt"]
     }
   },
   "firestore": {
@@ -1140,7 +1231,7 @@
     },
     "/app_config/{configId}": {
       "schema": { "$ref": "#/entities/MonetizationConfig" },
-      "description": "Publicly readable, admin-managed application configuration documents such as voluntary donation settings."
+      "description": "Publicly readable, admin-managed application configuration documents (monetization, app_update, about_contact, published_rating, monthly_award, remote_control, broadcast)."
     },
     "/catalog_cache/{cacheId}": {
       "schema": { "$ref": "#/entities/HomeSpotlightCache" },
@@ -1161,6 +1252,10 @@
     "/analytics_works/{workId}": {
       "schema": { "$ref": "#/entities/AnalyticsWork" },
       "description": "Admin-readable per-anime watch and download totals."
+    },
+    "/analytics_servers/{serverId}": {
+      "schema": { "$ref": "#/entities/AnalyticsServer" },
+      "description": "Admin-readable aggregated server failure counters for player health monitoring."
     },
     "/app_ratings/{visitorId}": {
       "schema": { "$ref": "#/entities/AppRating" },

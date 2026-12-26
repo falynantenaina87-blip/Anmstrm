@@ -48,6 +48,7 @@ import {
   publishRatingSnapshot,
   sendMonthlyAwardNotification
 } from '../services/analyticsService';
+import { AdminAdvancedStatsCards } from './AdminAdvancedStatsCards';
 
 interface AdminStatsSectionProps {
   bundle: AdminAnalyticsBundle | null;
@@ -55,6 +56,7 @@ interface AdminStatsSectionProps {
   onRefresh: () => void;
   onPublishedUpdated: (next: AdminAnalyticsBundle['publishedRating']) => void;
   onMonthlyAwardUpdated?: (next: NonNullable<AdminAnalyticsBundle['monthlyAward']>) => void;
+  reports?: Array<{ workId: string; workTitle: string; reason: string; status: string }>;
   openReportsCount: number;
   resolvedReportsCount: number;
   totalCommentsCount: number;
@@ -84,6 +86,7 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
   onRefresh,
   onPublishedUpdated,
   onMonthlyAwardUpdated,
+  reports = [],
   openReportsCount,
   resolvedReportsCount,
   totalCommentsCount,
@@ -1073,6 +1076,17 @@ export const AdminStatsSection: React.FC<AdminStatsSectionProps> = ({
           </div>
         )}
       </div>
+
+      {/* Statistiques avancées : versions, rétention, comparaison, jours actifs, top signalés, santé lecteurs */}
+      {bundle && (
+        <AdminAdvancedStatsCards
+          users={bundle.users}
+          daily={bundle.daily}
+          servers={bundle.servers || []}
+          reports={reports}
+          selectedDays={range}
+        />
+      )}
     </div>
   );
 };

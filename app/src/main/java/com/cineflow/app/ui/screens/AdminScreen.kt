@@ -10,7 +10,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -20,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -123,9 +127,14 @@ fun AdminScreen(
     var monetizationConfig by remember { mutableStateOf(cachedAdmin.monetizationConfig) }
     var appUpdateConfig by remember { mutableStateOf(cachedAdmin.appUpdateConfig) }
     var aboutContactConfig by remember { mutableStateOf(cachedAdmin.aboutContactConfig) }
+    var remoteControlConfig by remember { mutableStateOf(cachedAdmin.remoteControlConfig) }
+    var broadcastConfig by remember { mutableStateOf(cachedAdmin.broadcastConfig) }
+    var analyticsServers by remember { mutableStateOf(cachedAdmin.analyticsServers) }
     var analyticsSnapshot by remember { mutableStateOf(cachedAdmin.analyticsSnapshot) }
     var isLoadingStats by remember { mutableStateOf(cachedAdmin.isLoadingStats) }
     var isLoadingData by remember { mutableStateOf(cachedAdmin.isLoadingData) }
+    var isTabSyncing by remember { mutableStateOf(false) }
+    var lastSyncedAt by remember { mutableLongStateOf(cachedAdmin.lastLoadedAt) }
     var dataError by remember { mutableStateOf(cachedAdmin.dataError) }
 
     var catalogTotalCount by remember { mutableIntStateOf(cachedAdmin.catalogTotalCount) }
@@ -161,6 +170,9 @@ fun AdminScreen(
         monetizationConfig = cachedAdmin.monetizationConfig
         appUpdateConfig = cachedAdmin.appUpdateConfig
         aboutContactConfig = cachedAdmin.aboutContactConfig
+        remoteControlConfig = cachedAdmin.remoteControlConfig
+        broadcastConfig = cachedAdmin.broadcastConfig
+        analyticsServers = cachedAdmin.analyticsServers
         analyticsSnapshot = cachedAdmin.analyticsSnapshot
         isLoadingStats = cachedAdmin.isLoadingStats
         isLoadingData = cachedAdmin.isLoadingData
@@ -168,8 +180,15 @@ fun AdminScreen(
         catalogTotalCount = cachedAdmin.catalogTotalCount
         roomPosterCount = cachedAdmin.roomPosterCount
         firestorePosterIds = cachedAdmin.firestorePosterIds
+        if (cachedAdmin.lastLoadedAt > 0L) lastSyncedAt = cachedAdmin.lastLoadedAt
         if (cachedAdmin.dataError != null) dataError = cachedAdmin.dataError
         if (cachedAdmin.importError != null) importError = cachedAdmin.importError
+    }
+
+    LaunchedEffect(activeSection) {
+        isTabSyncing = true
+        kotlinx.coroutines.delay(260L)
+        isTabSyncing = false
     }
 
     LaunchedEffect(cachedAdmin.lastPurgeSeq) {
@@ -739,6 +758,76 @@ fun AdminScreen(
                         )
                     }
                 }
+                item {
+                    Surface(
+                        onClick = { activeSection = 8 },
+                        color = if (activeSection == 8) theme.accent else theme.surface,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .border(1.dp, if (activeSection == 8) theme.accent else borderCol, RoundedCornerShape(10.dp))
+                    ) {
+                        Text(
+                            text = "Pilotage & Notif",
+                            color = if (activeSection == 8) theme.textOnAccent else mutedOnSurface,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            // Indicateur clair cache vs synchronisation Firestore en direct
+            Surface(
+                color = theme.surface,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val syncingNow = isLoadingData || isLoadingStats || isSyncingPosters || isTabSyncing || busyItemId != null
+                    if (syncingNow) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 2.dp,
+                            color = theme.gold
+                        )
+                        Text(
+                            text = "Synchronisation en cours depuis Firestore (affichage du cache)…",
+                            color = theme.gold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF34D399))
+                        )
+                        Text(
+                            text = if (lastSyncedAt > 0L) {
+                                "Données synchronisées · ${formatCommunityDate(lastSyncedAt)}"
+                            } else {
+                                "Données en cache"
+                            },
+                            color = mutedOnSurface,
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -1177,34 +1266,102 @@ fun AdminScreen(
                     onConfigSaved = { aboutContactConfig = it },
                     onError = { err -> dataError = mapAdminError(err) }
                 )
-            } else if (activeSection == 7) {
-                AdminStatsSection(
-                    snapshot = analyticsSnapshot,
-                    isLoading = isLoadingStats,
-                    openReportsCount = reports.count { it.status == "open" },
-                    resolvedReportsCount = reports.count { it.status == "resolved" },
-                    totalCommentsCount = comments.size,
-                    unrepliedCommentsCount = comments.count { it.adminReply.isBlank() },
-                    onRefresh = {
-                        scope.launch {
-                            isLoadingStats = true
-                            runCatching { AnalyticsRepository.fetchAdminSnapshot(context) }
-                                .onSuccess { analyticsSnapshot = it }
-                                .onFailure { err -> dataError = mapAdminError(err) }
-                            isLoadingStats = false
+            } else if (activeSection == 8) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 24.dp)
+                ) {
+                    AdminRemoteControlTab(
+                        initialRemote = remoteControlConfig,
+                        initialBroadcast = broadcastConfig,
+                        onRemoteSaved = { saved ->
+                            remoteControlConfig = saved
+                            AdminDataCache.updateState { it.copy(remoteControlConfig = saved) }
+                        },
+                        onBroadcastSaved = { saved ->
+                            broadcastConfig = saved
+                            AdminDataCache.updateState { it.copy(broadcastConfig = saved) }
+                        },
+                        onMessage = { msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         }
-                    },
-                    onPublishedUpdated = { updated ->
-                        analyticsSnapshot = (analyticsSnapshot ?: AdminAnalyticsSnapshot()).copy(
-                            publishedRating = updated
-                        )
-                    },
-                    onMonthlyAwardUpdated = { award ->
-                        analyticsSnapshot = (analyticsSnapshot ?: AdminAnalyticsSnapshot()).copy(
-                            monthlyAward = award
+                    )
+                }
+            } else if (activeSection == 7) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        AdminStatsSection(
+                            snapshot = analyticsSnapshot,
+                            isLoading = isLoadingStats,
+                            openReportsCount = reports.count { it.status == "open" },
+                            resolvedReportsCount = reports.count { it.status == "resolved" },
+                            totalCommentsCount = comments.size,
+                            unrepliedCommentsCount = comments.count { it.adminReply.isBlank() },
+                            onRefresh = {
+                                scope.launch {
+                                    isLoadingStats = true
+                                    runCatching { AnalyticsRepository.fetchAdminSnapshot(context) }
+                                        .onSuccess { analyticsSnapshot = it }
+                                        .onFailure { err -> dataError = mapAdminError(err) }
+                                    analyticsServers = com.cineflow.app.data.repository.RemoteControlRepository.fetchAnalyticsServersForAdmin(context)
+                                    isLoadingStats = false
+                                }
+                            },
+                            onPublishedUpdated = { updated ->
+                                analyticsSnapshot = (analyticsSnapshot ?: AdminAnalyticsSnapshot()).copy(
+                                    publishedRating = updated
+                                )
+                            },
+                            onMonthlyAwardUpdated = { award ->
+                                analyticsSnapshot = (analyticsSnapshot ?: AdminAnalyticsSnapshot()).copy(
+                                    monthlyAward = award
+                                )
+                            }
                         )
                     }
-                )
+
+                    val snapUsers = analyticsSnapshot?.users.orEmpty()
+                    if (snapUsers.isNotEmpty() || analyticsServers.isNotEmpty() || reports.isNotEmpty()) {
+                        val versionGroups = snapUsers.groupBy { it.appVersion.ifBlank { "?" } }
+                            .entries.sortedByDescending { it.value.size }.take(3)
+                            .joinToString(" · ") { "v${it.key}: ${it.value.size}" }
+                        val returning = snapUsers.count { it.activeDaysCount >= 2 }
+                        val activated = snapUsers.count { it.watchedCount > 0 || it.downloadedCount > 0 }
+                        val topSrv = analyticsServers.firstOrNull()
+                        val topRep = reports.groupBy { it.workTitle }.entries
+                            .maxByOrNull { it.value.size }
+                        Surface(
+                            color = theme.surface,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
+                                .border(1.dp, borderCol, RoundedCornerShape(12.dp))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "Versions : ${versionGroups.ifBlank { "—" }}",
+                                    color = theme.textOnSurface,
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "Fidèles (≥2j) : $returning · Activés : $activated/${snapUsers.size}" +
+                                        (topRep?.let { " · +Signalé : ${it.key} (${it.value.size})" } ?: "") +
+                                        (topSrv?.let { " · Erreurs ${it.serverName} : ${it.failCount}" } ?: ""),
+                                    color = mutedOnSurface,
+                                    fontSize = 10.sp,
+                                    maxLines = 2
+                                )
+                            }
+                        }
+                    }
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),

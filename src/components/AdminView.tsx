@@ -15,11 +15,23 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  Sliders,
   Trash2
 } from 'lucide-react';
 import { auth, googleProvider } from '../firebase';
 import { AdminStatsSection } from './AdminStatsSection';
+import { AdminRemoteControlPanel } from './AdminRemoteControlPanel';
 import { AdminAnalyticsBundle, fetchAdminAnalyticsBundle } from '../services/analyticsService';
+import {
+  fetchBroadcastConfig,
+  fetchRemoteControlConfig
+} from '../services/remoteControlService';
+import {
+  BroadcastNotificationConfig,
+  DEFAULT_BROADCAST_CONFIG,
+  DEFAULT_REMOTE_CONTROL_CONFIG,
+  RemoteControlConfig
+} from '../utils/remoteControlLogic';
 import {
   AnimeComment,
   AnimeReport,
@@ -52,7 +64,7 @@ interface AdminViewProps {
   onNotify?: (msg: string) => void;
 }
 
-type AdminTab = 'stats' | 'reports' | 'comments' | 'donations' | 'updates';
+type AdminTab = 'stats' | 'reports' | 'comments' | 'donations' | 'updates' | 'control';
 
 const REASON_LABELS: Record<ReportReason, string> = {
   indisponible: 'Indisponible',
@@ -96,8 +108,16 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
   const [updateConfig, setUpdateConfig] = useState<AppUpdateConfig>(
     initialCache.updateConfig || DEFAULT_APP_UPDATE
   );
+  const [remoteConfig, setRemoteConfig] = useState<RemoteControlConfig>(
+    initialCache.remoteControlConfig || DEFAULT_REMOTE_CONTROL_CONFIG
+  );
+  const [broadcastConfig, setBroadcastConfig] = useState<BroadcastNotificationConfig>(
+    initialCache.broadcastConfig || DEFAULT_BROADCAST_CONFIG
+  );
   const [isSavingConfig, setIsSavingConfig] = useState(false);
   const [isLoadingData, setIsLoadingData] = useState(false);
+  const [isTabSyncing, setIsTabSyncing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number>(initialCache.loadedAt);
   const [dataError, setDataError] = useState<string | null>(null);
 
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
@@ -111,6 +131,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
       setAnalyticsBundle(snap.analyticsBundle);
       setMonetizationConfig(snap.monetizationConfig);
       setUpdateConfig(snap.updateConfig);
+      setRemoteConfig(snap.remoteControlConfig);
+      setBroadcastConfig(snap.broadcastConfig);
+      if (snap.loadedAt > 0) setLastSyncedAt(snap.loadedAt);
     });
     return unsub;
   }, []);
@@ -150,14 +173,23 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
     setDataError(null);
     try {
       await loadAdminCacheWithDedupe(async () => {
-        const [fetchedReports, fetchedComments, fetchedMoney, fetchedUpdate, fetchedStats] =
-          await Promise.all([
-            fetchAllReportsForAdmin(),
-            fetchRecentCommentsForAdmin(),
-            fetchMonetizationConfig(),
-            fetchAppUpdateConfig(),
-            fetchAdminAnalyticsBundle().catch(() => null)
-          ]);
+        const [
+          fetchedReports,
+          fetchedComments,
+          fetchedMoney,
+          fetchedUpdate,
+          fetchedRemote,
+          fetchedBroadcast,
+          fetchedStats
+        ] = await Promise.all([
+          fetchAllReportsForAdmin(),
+          fetchRecentCommentsForAdmin(),
+          fetchMonetizationConfig(),
+          fetchAppUpdateConfig(),
+          fetchRemoteControlConfig(),
+          fetchBroadcastConfig(),
+          fetchAdminAnalyticsBundle().catch(() => null)
+        ]);
         const resolvedUpdate =
           fetchedUpdate.updatedAt > 0
             ? fetchedUpdate
@@ -167,6 +199,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
           comments: fetchedComments,
           monetizationConfig: fetchedMoney,
           updateConfig: resolvedUpdate,
+          remoteControlConfig: fetchedRemote,
+          broadcastConfig: fetchedBroadcast,
           ...(fetchedStats ? { analyticsBundle: fetchedStats } : {})
         };
       }, force);
@@ -177,8 +211,23 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
     } finally {
       setIsLoadingData(false);
       setIsLoadingStats(false);
+      setIsTabSyncing(false);
     }
   }, [adminUser]);
+
+  const handleSelectTab = useCallback(
+    (tab: AdminTab) => {
+      setActiveTab(tab);
+      setIsTabSyncing(true);
+      window.setTimeout(() => {
+        setIsTabSyncing(false);
+      }, 280);
+      if (adminUser) {
+        void loadAdminData(false);
+      }
+    },
+    [adminUser, loadAdminData]
+  );
 
   useEffect(() => {
     if (authReady && adminUser) {
@@ -365,7 +414,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
-              onClick={() => setActiveTab('stats')}
+              onClick={() => handleSelectTab('stats')}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                 activeTab === 'stats'
                   ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
@@ -378,7 +427,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
 
             <button
               type="button"
-              onClick={() => setActiveTab('reports')}
+              onClick={() => handleSelectTab('reports')}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                 activeTab === 'reports'
                   ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
@@ -396,7 +445,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
 
             <button
               type="button"
-              onClick={() => setActiveTab('comments')}
+              onClick={() => handleSelectTab('comments')}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                 activeTab === 'comments'
                   ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
@@ -414,7 +463,20 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
 
             <button
               type="button"
-              onClick={() => setActiveTab('donations')}
+              onClick={() => handleSelectTab('control')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
+                activeTab === 'control'
+                  ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
+                  : 'bg-[var(--as-surface)] border border-white/10 text-[var(--as-surface-text)]/80 hover:text-[var(--as-surface-text)]'
+              }`}
+            >
+              <Sliders className="w-4 h-4 text-[var(--as-gold)]" />
+              <span>Pilotage & Notif</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectTab('donations')}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                 activeTab === 'donations'
                   ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
@@ -427,7 +489,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
 
             <button
               type="button"
-              onClick={() => setActiveTab('updates')}
+              onClick={() => handleSelectTab('updates')}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                 activeTab === 'updates'
                   ? 'bg-[var(--as-accent)] text-[var(--as-accent-text)]'
@@ -439,7 +501,51 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
             </button>
           </div>
 
-          {activeTab === 'stats' ? (
+          {/* Indicateur de cache / synchronisation en direct */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 rounded-2xl bg-[#11131B] border border-white/[0.06] text-xs">
+            <div className="flex items-center gap-2">
+              {isLoadingData || isLoadingStats || isTabSyncing || isSavingConfig || Boolean(busyId) ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--as-gold)]" />
+                  <span className="text-[var(--as-gold)] font-medium">
+                    Synchronisation en cours depuis Firestore (affichage du cache temporaire)…
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <span className="text-zinc-400">
+                    Données synchronisées{' '}
+                    {lastSyncedAt > 0 ? `· Dernière maj ${formatDate(lastSyncedAt)}` : '· Cache actif'}
+                  </span>
+                </>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadAdminData(true)}
+              disabled={isLoadingData}
+              className="text-[var(--as-gold)] hover:underline font-semibold cursor-pointer disabled:opacity-50"
+            >
+              Forcer la maj
+            </button>
+          </div>
+
+          {activeTab === 'control' ? (
+            <AdminRemoteControlPanel
+              initialRemote={remoteConfig}
+              initialBroadcast={broadcastConfig}
+              onRemoteSaved={saved => {
+                setRemoteConfig(saved);
+                updateAdminCache({ remoteControlConfig: saved });
+              }}
+              onBroadcastSaved={saved => {
+                setBroadcastConfig(saved);
+                updateAdminCache({ broadcastConfig: saved });
+              }}
+              onNotify={onNotify}
+            />
+          ) : activeTab === 'stats' ? (
             <AdminStatsSection
               bundle={analyticsBundle}
               isLoading={isLoadingStats}
@@ -454,6 +560,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onExit, onNotify }) => {
                   prev ? { ...prev, monthlyAward: nextAward } : prev
                 )
               }
+              reports={reports}
               openReportsCount={openReportsCount}
               resolvedReportsCount={resolvedReportsCount}
               totalCommentsCount={comments.length}
