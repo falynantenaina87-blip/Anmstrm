@@ -222,47 +222,26 @@ class WebViewStreamExtractor(private val context: Context) {
             lower.contains("format=mp4")
     }
 
-    private fun parseQualityHeight(labelOrUrl: String?): Int? {
-        if (labelOrUrl.isNullOrBlank()) return null
-        val match = Regex("(2160|1440|1080|720|480|360|240|144)p?", RegexOption.IGNORE_CASE)
-            .find(labelOrUrl)
-        if (match != null) {
-            return match.groupValues.getOrNull(1)?.toIntOrNull()
-        }
-        val voeMatch = Regex("""_(n|h|l|m|s)(?:/index|-v\d|\.m3u8)""", RegexOption.IGNORE_CASE)
-            .find(labelOrUrl)
-        return when (voeMatch?.groupValues?.getOrNull(1)?.lowercase()) {
-            "n" -> 1080
-            "h" -> 720
-            "l" -> 480
-            "m", "s" -> 360
-            else -> null
-        }
-    }
+    private fun parseQualityHeight(labelOrUrl: String?): Int? =
+        HlsParser.parseHeightFromText(labelOrUrl)
 
     private fun extractQualityLabelsFromText(text: String?): List<String> {
         if (text.isNullOrBlank()) return emptyList()
         val found = linkedSetOf<String>()
-        Regex("(2160|1440|1080|720|480|360|240)p?", RegexOption.IGNORE_CASE)
-            .findAll(text)
-            .forEach { m ->
-                m.groupValues.getOrNull(1)?.toIntOrNull()?.let { h ->
-                    found.add(HlsParser.mapHeightToLabel(h))
-                }
-            }
-        val voeMatch = Regex("""_(n|h|l|m|s)(?:/index|-v\d|\.m3u8)""", RegexOption.IGNORE_CASE)
-            .find(text)
-        if (voeMatch != null) {
-            when (voeMatch.groupValues[1].lowercase()) {
-                "n" -> { found.add("1080p"); found.add("480p") }
-                "h" -> { found.add("720p"); found.add("480p") }
-                "l" -> { found.add("480p"); found.add("1080p") }
-                "m", "s" -> found.add("360p")
+        HlsParser.parseAllHeightsFromText(text).forEach { h ->
+            found.add(HlsParser.mapHeightToLabel(h))
+        }
+        // Mots-clés qualité explicites en mots entiers uniquement (évite les faux positifs dans les URLs)
+        if (found.isEmpty()) {
+            val upper = text.uppercase()
+            when {
+                Regex("\\b(4K|UHD)\\b").containsMatchIn(upper) -> found.add("2160p")
+                Regex("\\bQHD\\b").containsMatchIn(upper) -> found.add("1440p")
+                Regex("\\b(FHD|FULL[\\s_-]?HD)\\b").containsMatchIn(upper) -> found.add("1080p")
+                Regex("\\bHD\\b").containsMatchIn(upper) -> found.add("720p")
+                Regex("\\bSD\\b").containsMatchIn(upper) -> found.add("480p")
             }
         }
-        val upper = text.uppercase()
-        if (upper.contains("FHD")) found.add("1080p")
-        if (upper.contains("HD") && !upper.contains("FHD") && found.isEmpty()) found.add("720p")
         return HlsParser.sortQualityLabels(found)
     }
 
@@ -317,7 +296,8 @@ class WebViewStreamExtractor(private val context: Context) {
                     label = lbl,
                     height = h,
                     estimatedSizeBytes = estBytes,
-                    sizeLabel = estSizeLabel
+                    sizeLabel = estSizeLabel,
+                    isVerified = false
                 )
             }
         )
@@ -349,10 +329,19 @@ class WebViewStreamExtractor(private val context: Context) {
             }
         }.flatMap { it.await() }
 
-        val mergedDetails = HlsParser.mergeQualityDetails(inspectedLists + extraDetails + result.qualityDetails)
-        val mergedLabels = HlsParser.sortQualityLabels(
-            mergedDetails.map { it.label } + result.detectedQualities
-        )
+        val allDetails = inspectedLists + extraDetails + result.qualityDetails
+        val verifiedOnly = allDetails.filter { it.isVerified }
+        // Si de vraies variantes vérifiées ont été lues (HLS/playlist), ne jamais les polluer avec des devinettes texte
+        val mergedDetails = if (verifiedOnly.isNotEmpty()) {
+            HlsParser.mergeQualityDetails(verifiedOnly)
+        } else {
+            HlsParser.mergeQualityDetails(allDetails)
+        }
+        val mergedLabels = if (verifiedOnly.isNotEmpty()) {
+            HlsParser.sortQualityLabels(mergedDetails.map { it.label })
+        } else {
+            HlsParser.sortQualityLabels(mergedDetails.map { it.label } + result.detectedQualities)
+        }
         result.copy(
             detectedQualities = mergedLabels,
             qualityDetails = mergedDetails
@@ -799,7 +788,12 @@ class WebViewStreamExtractor(private val context: Context) {
                 )
                 val directMultiDetails = extractQualityDetailsFromCandidates(discovered)
                 val inspectedDetails = inspectQualitiesForStream(best.url, headers, lecteur.qualite)
-                val mergedDetails = HlsParser.mergeQualityDetails(inspectedDetails + directMultiDetails)
+                val hasVerifiedInspected = inspectedDetails.any { it.isVerified }
+                val mergedDetails = if (hasVerifiedInspected) {
+                    HlsParser.mergeQualityDetails(inspectedDetails.filter { it.isVerified })
+                } else {
+                    HlsParser.mergeQualityDetails(inspectedDetails + directMultiDetails)
+                }
                 val qLabels = HlsParser.sortQualityLabels(
                     mergedDetails.map { it.label }.ifEmpty {
                         extractQualityLabelsFromText("${lecteur.qualite} ${best.url}")
@@ -913,12 +907,13 @@ class WebViewStreamExtractor(private val context: Context) {
         }
 
         val firstLecteur = candidates.first()
+        val backupCandidates = candidates.drop(1).take(4)
 
-        // Réutiliser le cache uniquement s'il provient du 1er lecteur avec de vraies qualités multi-résolutions
-        if (!forcePlayProbe) {
+        // Réutiliser le cache du 1er lecteur uniquement s'il est frais et contient de vraies qualités vérifiées
+        val cachedFirstResult: StreamResult? = if (!forcePlayProbe) {
             StreamFreshnessStore.getFreshCachedStream(context, episode.key, strictLang?.label)?.let { cached ->
                 if (cached.lecteurId == firstLecteur.id &&
-                    (cached.qualityDetails.size >= 2 || isMasterPlaylist(cached.streamUrl))
+                    (cached.qualityDetails.any { it.isVerified } || cached.qualityDetails.size >= 2 || isMasterPlaylist(cached.streamUrl))
                 ) {
                     val cachedResult = StreamResult(
                         streamUrl = cached.streamUrl,
@@ -935,19 +930,14 @@ class WebViewStreamExtractor(private val context: Context) {
                     } else {
                         cachedResult
                     }
-                    if (enriched.qualityDetails.isNotEmpty() || enriched.detectedQualities.isNotEmpty()) {
-                        return@withContext DetectedEpisodeQualities(
-                            qualities = enriched.detectedQualities,
-                            qualityDetails = enriched.qualityDetails,
-                            bestStream = enriched
-                        )
-                    }
-                }
+                    enriched.takeIf { it.qualityDetails.isNotEmpty() || it.detectedQualities.isNotEmpty() }
+                } else null
             }
-        }
+        } else null
 
-        suspend fun probeLecteurWithPlay(lecteur: ResolvedLecteur): StreamResult? {
+        suspend fun probeLecteurFastOnly(lecteur: ResolvedLecteur): StreamResult? {
             val cleanUrl = normalizeUrl(lecteur.urlIframe)
+            if (cleanUrl.isBlank()) return null
             if (isDirectMediaUrl(cleanUrl) && !cleanUrl.contains(".html", ignoreCase = true)) {
                 val (ua, ck) = getEffectiveHeadersForUrl(cleanUrl, cleanUrl)
                 val uri = runCatching { Uri.parse(cleanUrl) }.getOrNull()
@@ -963,16 +953,32 @@ class WebViewStreamExtractor(private val context: Context) {
                 )
                 return enrichStreamResult(baseRes)
             }
+            return withTimeoutOrNull(3_000L) {
+                runCatching {
+                    tryFastHttpSniff(cleanUrl, lecteur, DownloadQuality.AUTO)
+                }.getOrNull()
+            }
+        }
+
+        suspend fun probeLecteurWithPlay(
+            lecteur: ResolvedLecteur,
+            precomputedFastSniff: StreamResult? = null
+        ): StreamResult? {
+            val cleanUrl = normalizeUrl(lecteur.urlIframe)
+            if (isDirectMediaUrl(cleanUrl) && !cleanUrl.contains(".html", ignoreCase = true)) {
+                return precomputedFastSniff ?: probeLecteurFastOnly(lecteur)
+            }
 
             // 1. Sniff HTTP rapide sur ce lecteur
-            val fastSniff = withTimeoutOrNull(3_200L) {
+            val fastSniff = precomputedFastSniff ?: withTimeoutOrNull(3_200L) {
                 runCatching {
                     tryFastHttpSniff(cleanUrl, lecteur, DownloadQuality.AUTO)
                 }.getOrNull()
             }
 
             val hasCompleteMaster = fastSniff != null &&
-                (fastSniff.qualityDetails.size >= 2 || isMasterPlaylist(fastSniff.streamUrl))
+                (fastSniff.qualityDetails.count { it.isVerified } >= 2 ||
+                    (fastSniff.qualityDetails.any { it.isVerified } && isMasterPlaylist(fastSniff.streamUrl)))
 
             if (hasCompleteMaster && !forcePlayProbe) {
                 return fastSniff
@@ -995,27 +1001,61 @@ class WebViewStreamExtractor(private val context: Context) {
             }
         }
 
-        // Toujours exécuter la détection en priorité stricte sur le 1er lecteur
-        var winningResult: StreamResult? = probeLecteurWithPlay(firstLecteur)
+        // Sonder le 1er lecteur en priorité stricte ET les serveurs secondaires en parallèle (HTTP léger uniquement)
+        val (primaryResult, backupFastResults) = coroutineScope {
+            val primaryDeferred = async(Dispatchers.IO) {
+                cachedFirstResult ?: probeLecteurWithPlay(firstLecteur)
+            }
+            val backupDeferreds = backupCandidates.map { backup ->
+                async(Dispatchers.IO) {
+                    probeLecteurFastOnly(backup)
+                }
+            }
+            val primary = primaryDeferred.await()
+            val backups = backupDeferreds.mapNotNull { it.await() }
+            primary to backups
+        }
 
-        // Repli sur les lecteurs suivants uniquement si le 1er lecteur n'a rien renvoyé
+        // Le 1er lecteur reste strictement prioritaire comme bestStream ;
+        // repli vers les secondaires uniquement si le 1er lecteur n'a rien renvoyé
+        var winningResult: StreamResult? = primaryResult ?: backupFastResults.firstOrNull {
+            it.qualityDetails.any { d -> d.isVerified }
+        } ?: backupFastResults.firstOrNull()
+
         if (winningResult == null) {
-            for (fallbackCand in candidates.drop(1).take(3)) {
+            for (fallbackCand in backupCandidates.take(3)) {
                 winningResult = probeLecteurWithPlay(fallbackCand)
                 if (winningResult != null) break
             }
         }
 
         if (winningResult != null) {
-            cacheCapturedStream(episode.key, strictLang, winningResult)
-            val mergedDetails = HlsParser.mergeQualityDetails(winningResult.qualityDetails)
-            val combinedLabels = HlsParser.sortQualityLabels(
-                mergedDetails.map { it.label }.ifEmpty { winningResult.detectedQualities }
+            // Fusionner toutes les qualités trouvées sur le 1er lecteur + les lecteurs secondaires répondants
+            val allCollectedDetails = winningResult.qualityDetails + backupFastResults.flatMap { it.qualityDetails }
+            val verifiedDetails = allCollectedDetails.filter { it.isVerified }
+            val mergedDetails = if (verifiedDetails.isNotEmpty()) {
+                HlsParser.mergeQualityDetails(verifiedDetails)
+            } else {
+                HlsParser.mergeQualityDetails(allCollectedDetails)
+            }
+            val combinedLabels = if (verifiedDetails.isNotEmpty()) {
+                HlsParser.sortQualityLabels(mergedDetails.map { it.label })
+            } else {
+                HlsParser.sortQualityLabels(
+                    mergedDetails.map { it.label }.ifEmpty {
+                        winningResult.detectedQualities + backupFastResults.flatMap { it.detectedQualities }
+                    }
+                )
+            }
+            val mergedWinning = winningResult.copy(
+                detectedQualities = combinedLabels,
+                qualityDetails = mergedDetails
             )
+            cacheCapturedStream(episode.key, strictLang, mergedWinning)
             return@withContext DetectedEpisodeQualities(
                 qualities = combinedLabels,
                 qualityDetails = mergedDetails,
-                bestStream = winningResult
+                bestStream = mergedWinning
             )
         }
 

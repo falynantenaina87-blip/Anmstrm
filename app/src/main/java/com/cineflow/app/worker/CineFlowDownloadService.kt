@@ -176,7 +176,8 @@ object StreamFreshnessStore {
 
     private fun encodeQualityDetails(details: List<DetectedQualityInfo>): String {
         return details.joinToString(";;") { d ->
-            "${d.label.replace("|", "")}|${d.height}|${d.estimatedSizeBytes}|${d.sizeLabel.replace("|", "")}"
+            val verifiedFlag = if (d.isVerified) "1" else "0"
+            "${d.label.replace("|", "")}|${d.height}|${d.estimatedSizeBytes}|${d.sizeLabel.replace("|", "")}|$verifiedFlag"
         }
     }
 
@@ -188,12 +189,14 @@ object StreamFreshnessStore {
             val height = parts.getOrNull(1)?.toIntOrNull() ?: 0
             val estBytes = parts.getOrNull(2)?.toLongOrNull() ?: 0L
             val sizeLabel = parts.getOrNull(3)?.trim().orEmpty()
+            val isVerified = parts.getOrNull(4)?.trim() == "1"
             if (label.isBlank() || height <= 0) null
             else DetectedQualityInfo(
                 label = label,
                 height = height,
                 estimatedSizeBytes = estBytes,
-                sizeLabel = sizeLabel
+                sizeLabel = sizeLabel,
+                isVerified = isVerified
             )
         }
     }

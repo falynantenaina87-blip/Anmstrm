@@ -17,9 +17,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 private const val ADMIN_EMAIL = "julianomail08@gmail.com"
-private const val ADMIN_CACHE_TTL_MS = 2L * 60L * 1000L
-private const val POSTER_SYNC_TTL_MS = 10L * 60L * 1000L
-private const val PURGE_TTL_MS = 15L * 60L * 1000L
+private const val ADMIN_CACHE_TTL_MS = 15L * 60L * 1000L
+private const val PURGE_TTL_MS = 24L * 60L * 60L * 1000L
+private const val ADMIN_META_PREFS = "animstream_admin_cache_meta"
+private const val KEY_CACHED_POSTER_COUNT = "cached_poster_count"
+private const val KEY_LAST_PURGE_AT = "last_purge_at_ms"
 
 data class AdminCachedState(
     val reports: List<AnimeReport> = emptyList(),
@@ -35,6 +37,7 @@ data class AdminCachedState(
     val analyticsSnapshot: AdminAnalyticsSnapshot? = null,
     val catalogTotalCount: Int = 0,
     val roomPosterCount: Int = 0,
+    val cachedPosterCount: Int = 0,
     val firestorePosterIds: Set<String> = emptySet(),
     val isLoadingData: Boolean = false,
     val isLoadingStats: Boolean = false,
@@ -73,16 +76,24 @@ object AdminDataCache {
     }
 
     /**
-     * Déclenche un préchargement silencieux dès le lancement de l'application si
-     * l'utilisateur connecté est l'administrateur, même s'il n'ouvre jamais l'écran Admin.
+     * Hydrate uniquement les métadonnées locales (0 lecture Firestore au démarrage).
+     * L'administration se charge à la demande lors de l'ouverture de l'écran Admin
+     * afin d'économiser le quota quotidien Firestore.
      */
     fun preloadIfAdminSignedIn(context: Context) {
-        val appContext = context.applicationContext
-        if (!FirebaseCommunityClient.isConfigured(appContext)) return
-        val user = FirebaseCommunityClient.getAuth(appContext)?.currentUser ?: return
-        if (!isAdminEmail(user.email)) return
-        if (isFresh() && _state.value.lastPosterSyncAt > 0L) return
-        ensureLoaded(appContext, forceRefresh = false, forcePosterSync = false, forcePurge = false)
+        hydrateLocalMeta(context.applicationContext)
+    }
+
+    private fun hydrateLocalMeta(appContext: Context) {
+        val prefs = appContext.getSharedPreferences(ADMIN_META_PREFS, Context.MODE_PRIVATE)
+        val savedPosterCount = prefs.getInt(KEY_CACHED_POSTER_COUNT, 0)
+        val savedLastPurgeAt = prefs.getLong(KEY_LAST_PURGE_AT, 0L)
+        _state.update { cur ->
+            cur.copy(
+                cachedPosterCount = if (cur.cachedPosterCount > 0) cur.cachedPosterCount else savedPosterCount,
+                lastPurgeAt = if (cur.lastPurgeAt > 0L) cur.lastPurgeAt else savedLastPurgeAt
+            )
+        }
     }
 
     fun ensureLoaded(
@@ -93,6 +104,7 @@ object AdminDataCache {
         errorMapper: (Throwable) -> String = { it.localizedMessage ?: "Une erreur est survenue." }
     ) {
         val appContext = context.applicationContext
+        hydrateLocalMeta(appContext)
         if (activeLoadJob?.isActive == true) {
             return
         }
@@ -100,9 +112,9 @@ object AdminDataCache {
             return
         }
 
-        val shouldSyncPosters = forcePosterSync ||
-            _state.value.lastPosterSyncAt <= 0L ||
-            (System.currentTimeMillis() - _state.value.lastPosterSyncAt) >= POSTER_SYNC_TTL_MS
+        // Ne jamais relire les ~6 000 documents /anime_posters automatiquement :
+        // uniquement sur clic manuel dans l'onglet Affiches (forcePosterSync = true).
+        val shouldSyncPosters = forcePosterSync
 
         val shouldPurge = forcePurge ||
             _state.value.lastPurgeAt <= 0L ||
@@ -224,9 +236,14 @@ object AdminDataCache {
                                     cDef.await() + sDef.await()
                                 }
                             }.getOrDefault(0)
+                            val purgeNowMs = System.currentTimeMillis()
+                            appContext.getSharedPreferences(ADMIN_META_PREFS, Context.MODE_PRIVATE)
+                                .edit()
+                                .putLong(KEY_LAST_PURGE_AT, purgeNowMs)
+                                .apply()
                             _state.update { cur ->
                                 cur.copy(
-                                    lastPurgeAt = System.currentTimeMillis(),
+                                    lastPurgeAt = purgeNowMs,
                                     lastPurgedCount = purged,
                                     lastPurgeSeq = if (purged > 0) cur.lastPurgeSeq + 1 else cur.lastPurgeSeq
                                 )
@@ -339,10 +356,16 @@ object AdminDataCache {
             .map { it.workId }
             .toSet()
 
+        appContext.getSharedPreferences(ADMIN_META_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_CACHED_POSTER_COUNT, ids.size)
+            .apply()
+
         _state.update {
             it.copy(
                 catalogTotalCount = initialTotal,
                 roomPosterCount = finalRoomPoster,
+                cachedPosterCount = ids.size,
                 firestorePosterIds = ids,
                 lastPosterSyncAt = System.currentTimeMillis(),
                 isSyncingPosters = false

@@ -16,7 +16,7 @@ import {
 } from '../utils/remoteControlLogic';
 
 export const ADMIN_EMAIL = 'julianomail08@gmail.com';
-export const ADMIN_CACHE_TTL_MS = 2 * 60 * 1000;
+export const ADMIN_CACHE_TTL_MS = 15 * 60 * 1000;
 
 export interface AdminCacheState {
   reports: AnimeReport[];

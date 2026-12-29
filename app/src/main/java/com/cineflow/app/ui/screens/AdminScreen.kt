@@ -214,8 +214,8 @@ fun AdminScreen(
         AdminDataCache.ensureLoaded(
             context = context,
             forceRefresh = force,
-            forcePosterSync = force,
-            forcePurge = force,
+            forcePosterSync = false,
+            forcePurge = false,
             errorMapper = ::mapAdminError
         )
     }
@@ -677,7 +677,7 @@ fun AdminScreen(
                             .border(1.dp, if (activeSection == 2) theme.accent else borderCol, RoundedCornerShape(10.dp))
                     ) {
                         Text(
-                            text = "Affiches (${firestorePosterIds.size})",
+                            text = "Affiches (${if (firestorePosterIds.isNotEmpty()) firestorePosterIds.size else cachedAdmin.cachedPosterCount})",
                             color = if (activeSection == 2) theme.textOnAccent else mutedOnSurface,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,

@@ -1392,12 +1392,13 @@ private fun AnimstreamApp() {
             publishedRatingConfig = AnalyticsRepository.fetchPublishedRating(context)
         }
         launch {
-            val remoteCfg = com.cineflow.app.data.repository.RemoteControlRepository.fetchRemoteConfig(context)
             com.cineflow.app.data.repository.RemoteControlRepository.fetchBroadcastConfig(context)
             AnalyticsRepository.recordDailyHeartbeat(context)
             AnalyticsRepository.syncCompletedDownloadsBackfill(context)
-            if (remoteCfg.ratingPromptEnabled && AnalyticsRepository.shouldShowRatingPrompt(context)) {
-                kotlinx.coroutines.delay(2800L)
+            kotlinx.coroutines.delay(2800L)
+            if (com.cineflow.app.data.repository.RemoteControlRepository.remoteConfig.value.ratingPromptEnabled &&
+                AnalyticsRepository.shouldShowRatingPrompt(context)
+            ) {
                 showRatingDialog = true
             }
         }
@@ -1424,14 +1425,11 @@ private fun AnimstreamApp() {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     val nowResumeMs = System.currentTimeMillis()
-                    if (nowResumeMs - lastResumeConfigCheckRef.get() >= 180_000L) {
+                    if (nowResumeMs - lastResumeConfigCheckRef.get() >= 1_800_000L) {
                         lastResumeConfigCheckRef.set(nowResumeMs)
                         scope.launch {
                             runCatching {
                                 monetizationConfig = MonetizationRepository.fetchConfig(context)
-                            }
-                            runCatching {
-                                com.cineflow.app.data.repository.RemoteControlRepository.fetchRemoteConfig(context)
                             }
                             runCatching {
                                 val cfg = AppUpdateRepository.fetchUpdateConfig(context)

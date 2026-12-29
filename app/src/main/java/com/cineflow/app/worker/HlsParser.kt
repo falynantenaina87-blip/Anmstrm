@@ -11,7 +11,8 @@ data class HlsMasterVariant(
     val height: Int = 0,
     val label: String = "",
     val bandwidth: Long = 0L,
-    val name: String = ""
+    val name: String = "",
+    val isAverageBandwidth: Boolean = false
 )
 
 data class HlsByteRange(
@@ -52,7 +53,8 @@ data class DetectedQualityInfo(
     val label: String,
     val height: Int,
     val estimatedSizeBytes: Long = 0L,
-    val sizeLabel: String = ""
+    val sizeLabel: String = "",
+    val isVerified: Boolean = false
 )
 
 /**
@@ -67,7 +69,34 @@ object HlsParser {
     private val bandwidthRegex = Regex("(?:^|,)BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE)
     private val avgBandwidthRegex = Regex("AVERAGE-BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE)
     private val nameRegex = Regex("NAME=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
-    private val heightHintRegex = Regex("(2160|1440|1080|720|480|360|240)p?", RegexOption.IGNORE_CASE)
+    private val resolutionTextRegex = Regex("\\b\\d{3,4}x(2160|1440|1080|900|720|540|480|360|240|144)\\b", RegexOption.IGNORE_CASE)
+    private val explicitPRegex = Regex("(?:^|[^0-9])(2160|1440|1080|900|720|540|480|360|240|144)p(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE)
+    private val boundedHintRegex = Regex("(?:^|[_\\-/=?&#:\\s])(2160|1440|1080|720|480|360|240)(?:[_\\-./?&#:\\s]|$)", RegexOption.IGNORE_CASE)
+    private val nonQualityKeySuffixRegex = Regex(
+        "(?:^|[?&#;/\\s])(id|ep|episode|season|time|ts|page|token|hash|sig|exp|expires|num|vid|file_id|user|uid|chapter|part)[=\\-_/]?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val voeHeightRegex = Regex("""_(n|h|l|m|s)(?:/index|-v\d|\.m3u8)""", RegexOption.IGNORE_CASE)
+
+    private val qualityOrder = mapOf(
+        "2160p" to 0,
+        "1440p" to 1,
+        "1080p" to 2,
+        "900p" to 3,
+        "720p" to 4,
+        "540p" to 5,
+        "480p" to 6,
+        "360p" to 7,
+        "240p" to 8,
+        "144p" to 9
+    )
+
+    private fun isPrecededByNonQualityKey(raw: String, matchStart: Int): Boolean {
+        if (matchStart <= 0) return false
+        val endIdx = (matchStart + 1).coerceAtMost(raw.length)
+        val before = raw.substring(0, endIdx)
+        return nonQualityKeySuffixRegex.containsMatchIn(before)
+    }
 
     fun resolveUri(baseUrl: String, relativeOrAbsolute: String): String {
         val clean = relativeOrAbsolute.trim()
@@ -78,48 +107,98 @@ object HlsParser {
     fun isMasterPlaylist(text: String): Boolean =
         text.contains("#EXT-X-STREAM-INF", ignoreCase = true)
 
-    fun mapHeightToLabel(height: Int): String = when {
-        height >= 900 -> "1080p"
-        height >= 600 -> "720p"
-        height >= 420 -> "480p"
-        height >= 300 -> "360p"
-        else -> "240p"
+    fun mapHeightToLabel(height: Int, width: Int = 0): String = when {
+        height >= 1900 || width >= 3600 -> "2160p"
+        height >= 1300 || width >= 2400 -> "1440p"
+        height >= 1000 || width >= 1800 -> "1080p"
+        height >= 850 -> "900p"
+        height >= 660 || width >= 1200 -> "720p"
+        height >= 520 -> "540p"
+        height >= 440 || width >= 800 -> "480p"
+        height >= 320 || width >= 560 -> "360p"
+        height >= 200 -> "240p"
+        else -> "144p"
     }
 
-    fun parseHeightFromText(raw: String?): Int? {
-        if (raw.isNullOrBlank()) return null
-        val explicit = heightHintRegex.find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        if (explicit != null) return explicit
-        val voeMatch = Regex("""_(n|h|l|m|s)(?:/index|-v\d|\.m3u8)""", RegexOption.IGNORE_CASE).find(raw)
-        return when (voeMatch?.groupValues?.getOrNull(1)?.lowercase()) {
-            "n" -> 1080
-            "h" -> 720
-            "l" -> 480
-            "m", "s" -> 360
-            else -> null
+    fun parseAllHeightsFromText(raw: String?): List<Int> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val results = linkedSetOf<Int>()
+
+        // 1. Priorité aux dimensions explicites (ex: 1920x1080)
+        resolutionTextRegex.findAll(raw).forEach { m ->
+            m.groupValues.getOrNull(1)?.toIntOrNull()?.let { results.add(it) }
         }
+        // 2. Priorité aux mentions explicites avec suffixe "p" (ex: 1080p, 720p)
+        explicitPRegex.findAll(raw).forEach { m ->
+            m.groupValues.getOrNull(1)?.toIntOrNull()?.let { results.add(it) }
+        }
+        if (results.isNotEmpty()) {
+            return results.sortedDescending()
+        }
+
+        // 3. Repli strict sur nombre borné par séparateurs (hors IDs / numéros d'épisode)
+        boundedHintRegex.findAll(raw).forEach { m ->
+            if (!isPrecededByNonQualityKey(raw, m.range.first)) {
+                m.groupValues.getOrNull(1)?.toIntOrNull()?.let { results.add(it) }
+            }
+        }
+        if (results.isNotEmpty()) {
+            return results.sortedDescending()
+        }
+
+        // 4. Codes internes VOE (_n, _h, _l, _m, _s)
+        val voeMatch = voeHeightRegex.find(raw)
+        when (voeMatch?.groupValues?.getOrNull(1)?.lowercase()) {
+            "n" -> results.add(1080)
+            "h" -> results.add(720)
+            "l" -> results.add(480)
+            "m", "s" -> results.add(360)
+        }
+        return results.sortedDescending()
     }
+
+    fun parseHeightFromText(raw: String?): Int? =
+        parseAllHeightsFromText(raw).firstOrNull()
 
     fun sortQualityLabels(labels: Iterable<String>): List<String> {
-        val order = mapOf("1080p" to 0, "720p" to 1, "480p" to 2, "360p" to 3, "240p" to 4)
-        return labels.distinct().sortedBy { order[it] ?: 99 }
+        return labels.distinct().sortedBy { qualityOrder[it] ?: 99 }
     }
 
     fun mergeQualityDetails(items: Iterable<DetectedQualityInfo>): List<DetectedQualityInfo> {
-        val order = mapOf("1080p" to 0, "720p" to 1, "480p" to 2, "360p" to 3, "240p" to 4)
         val byLabel = linkedMapOf<String, DetectedQualityInfo>()
         for (item in items) {
             if (item.label.isBlank()) continue
             val existing = byLabel[item.label]
-            if (existing == null || item.estimatedSizeBytes > existing.estimatedSizeBytes) {
+            if (existing == null) {
+                byLabel[item.label] = item
+                continue
+            }
+            val shouldReplace = when {
+                item.isVerified && !existing.isVerified -> true
+                !item.isVerified && existing.isVerified -> false
+                item.estimatedSizeBytes > 0L && existing.estimatedSizeBytes <= 0L -> true
+                item.estimatedSizeBytes <= 0L && existing.estimatedSizeBytes > 0L -> false
+                item.estimatedSizeBytes > 0L && existing.estimatedSizeBytes > 0L -> {
+                    // Éviter de retenir systématiquement l'estimation la plus gonflée (bitrate de pointe)
+                    val itemRealistic = item.estimatedSizeBytes >= 1_000_000L
+                    val existingRealistic = existing.estimatedSizeBytes >= 1_000_000L
+                    when {
+                        itemRealistic && !existingRealistic -> true
+                        !itemRealistic && existingRealistic -> false
+                        else -> item.estimatedSizeBytes < existing.estimatedSizeBytes
+                    }
+                }
+                else -> item.height > existing.height
+            }
+            if (shouldReplace) {
                 byLabel[item.label] = item
             }
         }
         return byLabel.values.sortedWith(
             compareBy<DetectedQualityInfo>(
-                { order[it.label] ?: 99 },
+                { qualityOrder[it.label] ?: 99 },
                 { -it.height },
-                { -it.estimatedSizeBytes }
+                { if (it.estimatedSizeBytes > 0L) it.estimatedSizeBytes else Long.MAX_VALUE }
             )
         )
     }
@@ -138,9 +217,10 @@ object HlsParser {
 
                 val width = resMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
                 var height = resMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
-                val bandwidth = avgBwMatch?.groupValues?.getOrNull(1)?.toLongOrNull()
-                    ?: bwMatch?.groupValues?.getOrNull(1)?.toLongOrNull()
-                    ?: 0L
+                val avgBw = avgBwMatch?.groupValues?.getOrNull(1)?.toLongOrNull()
+                val peakBw = bwMatch?.groupValues?.getOrNull(1)?.toLongOrNull()
+                val isAvgBw = avgBw != null && avgBw > 0L
+                val bandwidth = avgBw?.takeIf { it > 0L } ?: peakBw ?: 0L
 
                 var j = i + 1
                 while (j < lines.size && (lines[j].isEmpty() || lines[j].startsWith("#"))) {
@@ -151,7 +231,7 @@ object HlsParser {
                     if (height <= 0) {
                         height = parseHeightFromText(name) ?: parseHeightFromText(resolvedUrl) ?: 0
                     }
-                    val label = if (height > 0) mapHeightToLabel(height) else ""
+                    val label = if (height > 0 || width > 0) mapHeightToLabel(height, width) else ""
                     variants.add(
                         HlsMasterVariant(
                             url = resolvedUrl,
@@ -159,7 +239,8 @@ object HlsParser {
                             height = height,
                             label = label,
                             bandwidth = bandwidth,
-                            name = name
+                            name = name,
+                            isAverageBandwidth = isAvgBw
                         )
                     )
                     i = j
@@ -303,9 +384,15 @@ object HlsParser {
         )
     }
 
-    fun estimateVariantSizeBytes(bandwidthBps: Long, totalDurationSeconds: Double): Long {
+    fun estimateVariantSizeBytes(
+        bandwidthBps: Long,
+        totalDurationSeconds: Double,
+        isAverageBandwidth: Boolean = true
+    ): Long {
         if (bandwidthBps <= 0L || totalDurationSeconds <= 0.0) return 0L
-        return ((bandwidthBps.toDouble() / 8.0) * totalDurationSeconds).toLong().coerceAtLeast(0L)
+        // Le champ BANDWIDTH seul représente un débit de pointe : pondération ~0.72 pour les flux VBR anime
+        val effectiveBps = if (isAverageBandwidth) bandwidthBps.toDouble() else bandwidthBps.toDouble() * 0.72
+        return ((effectiveBps / 8.0) * totalDurationSeconds).toLong().coerceAtLeast(0L)
     }
 
     fun formatEstimatedSize(bytes: Long): String {
@@ -333,25 +420,11 @@ object HlsParser {
         }.getOrNull()
     }
 
-    /**
-     * Analyse une URL .m3u8 via Http.client :
-     * - Si playlist maître : remonte toutes les variantes (1080p, 720p, 480p...) triées décroissant
-     * - Estime la taille de chaque variante via la durée totale d'une playlist média
-     */
-    fun inspectMasterWithSizes(
+    private fun buildMasterQualityDetails(
         context: Context,
-        m3u8Url: String,
+        variants: List<HlsMasterVariant>,
         headers: VideoHttpHeaders
     ): List<DetectedQualityInfo> {
-        val text = fetchPlaylistText(context, m3u8Url, headers) ?: return emptyList()
-        if (!isMasterPlaylist(text)) {
-            return emptyList()
-        }
-
-        val variants = parseMaster(text, m3u8Url)
-        if (variants.isEmpty()) return emptyList()
-
-        // Obtenir la durée totale de l'épisode à partir de la première variante média disponible
         var totalDurationSeconds = 0.0
         val probeVariant = variants.firstOrNull()
         if (probeVariant != null) {
@@ -380,17 +453,37 @@ object HlsParser {
                 v.height > 0 -> v.height
                 else -> parseHeightFromText(v.name) ?: parseHeightFromText(v.url) ?: 0
             }
-            if (h <= 0) return@mapNotNull null
-            val label = mapHeightToLabel(h)
-            val estBytes = estimateVariantSizeBytes(v.bandwidth, totalDurationSeconds)
+            if (h <= 0 && v.width <= 0) return@mapNotNull null
+            val label = mapHeightToLabel(h, v.width)
+            val estBytes = estimateVariantSizeBytes(v.bandwidth, totalDurationSeconds, v.isAverageBandwidth)
             DetectedQualityInfo(
                 label = label,
                 height = h,
                 estimatedSizeBytes = estBytes,
-                sizeLabel = formatEstimatedSize(estBytes)
+                sizeLabel = formatEstimatedSize(estBytes),
+                isVerified = true
             )
         }
         return mergeQualityDetails(rawDetails)
+    }
+
+    /**
+     * Analyse une URL .m3u8 via Http.client :
+     * - Si playlist maître : remonte toutes les variantes (2160p, 1440p, 1080p, 720p, 480p...) triées décroissant
+     * - Estime la taille de chaque variante via la durée totale d'une playlist média
+     */
+    fun inspectMasterWithSizes(
+        context: Context,
+        m3u8Url: String,
+        headers: VideoHttpHeaders
+    ): List<DetectedQualityInfo> {
+        val text = fetchPlaylistText(context, m3u8Url, headers) ?: return emptyList()
+        if (!isMasterPlaylist(text)) {
+            return emptyList()
+        }
+        val variants = parseMaster(text, m3u8Url)
+        if (variants.isEmpty()) return emptyList()
+        return buildMasterQualityDetails(context, variants, headers)
     }
 
     private fun probeRemoteFileSizeBytes(
@@ -429,55 +522,17 @@ object HlsParser {
         if (isMasterPlaylist(text)) {
             val variants = parseMaster(text, m3u8Url)
             if (variants.isEmpty()) return emptyList()
-
-            var totalDurationSeconds = 0.0
-            val probeVariant = variants.firstOrNull()
-            if (probeVariant != null) {
-                val mediaText = fetchPlaylistText(context, probeVariant.url, headers)
-                if (mediaText != null) {
-                    if (isMasterPlaylist(mediaText)) {
-                        val sub = parseMaster(mediaText, probeVariant.url).firstOrNull()
-                        if (sub != null) {
-                            val subText = fetchPlaylistText(context, sub.url, headers)
-                            if (subText != null && !isMasterPlaylist(subText)) {
-                                totalDurationSeconds = runCatching {
-                                    parseMedia(subText, sub.url).totalDurationSeconds
-                                }.getOrDefault(0.0)
-                            }
-                        }
-                    } else {
-                        totalDurationSeconds = runCatching {
-                            parseMedia(mediaText, probeVariant.url).totalDurationSeconds
-                        }.getOrDefault(0.0)
-                    }
-                }
-            }
-
-            val rawDetails = variants.mapNotNull { v ->
-                val h = when {
-                    v.height > 0 -> v.height
-                    else -> parseHeightFromText(v.name) ?: parseHeightFromText(v.url) ?: 0
-                }
-                if (h <= 0) return@mapNotNull null
-                val label = mapHeightToLabel(h)
-                val estBytes = estimateVariantSizeBytes(v.bandwidth, totalDurationSeconds)
-                DetectedQualityInfo(
-                    label = label,
-                    height = h,
-                    estimatedSizeBytes = estBytes,
-                    sizeLabel = formatEstimatedSize(estBytes)
-                )
-            }
-            return mergeQualityDetails(rawDetails)
+            return buildMasterQualityDetails(context, variants, headers)
         }
 
         val height = parseHeightFromText(m3u8Url) ?: return emptyList()
         if (height <= 0) return emptyList()
         val media = runCatching { parseMedia(text, m3u8Url) }.getOrNull()
-        val firstSegUrl = media?.segments?.firstOrNull()?.url
         val segCount = media?.segments?.size ?: 0
-        val estBytes = if (!firstSegUrl.isNullOrBlank() && segCount > 0) {
-            val segSize = probeRemoteFileSizeBytes(context, firstSegUrl, headers)
+        // Sonder le segment central plutôt que le premier (souvent un écran noir ou un jingle)
+        val probeSegUrl = if (segCount > 0) media?.segments?.get(segCount / 2)?.url else null
+        val estBytes = if (!probeSegUrl.isNullOrBlank() && segCount > 0) {
+            val segSize = probeRemoteFileSizeBytes(context, probeSegUrl, headers)
             if (segSize > 0L) segSize * segCount.toLong() else 0L
         } else 0L
 
@@ -486,7 +541,8 @@ object HlsParser {
                 label = mapHeightToLabel(height),
                 height = height,
                 estimatedSizeBytes = estBytes,
-                sizeLabel = formatEstimatedSize(estBytes)
+                sizeLabel = formatEstimatedSize(estBytes),
+                isVerified = true
             )
         )
     }

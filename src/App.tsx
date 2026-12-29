@@ -551,28 +551,29 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    let ratingPromptChecked = false;
     void recordVisitorHeartbeat('web');
-    void Promise.all([fetchRemoteControlConfig(), fetchBroadcastConfig()]).then(
-      ([remoteCfg, bcCfg]) => {
-        if (!active) return;
-        setRemoteControl(remoteCfg);
-        setBroadcastConfig(bcCfg);
+    void fetchBroadcastConfig().then(bcCfg => {
+      if (!active) return;
+      setBroadcastConfig(bcCfg);
+    });
+    const unsubRemote = subscribeRemoteControlConfig(cfg => {
+      if (!active) return;
+      setRemoteControl(cfg);
+      if (!cfg.socialEnabled) {
+        setPrimaryTab(prev => (prev === 'social' ? 'anime' : prev));
+      }
+      if (!ratingPromptChecked) {
+        ratingPromptChecked = true;
         const state = ensureLocalFirstSeenAt();
         if (
-          remoteCfg.ratingPromptEnabled &&
+          cfg.ratingPromptEnabled &&
           shouldShowRatingPrompt(state.firstSeenAt, state.snoozedUntil, state.submitted)
         ) {
           window.setTimeout(() => {
             if (active) setShowRatingModal(true);
           }, 2800);
         }
-      }
-    );
-    const unsubRemote = subscribeRemoteControlConfig(cfg => {
-      if (!active) return;
-      setRemoteControl(cfg);
-      if (!cfg.socialEnabled) {
-        setPrimaryTab(prev => (prev === 'social' ? 'anime' : prev));
       }
     });
     return () => {
@@ -583,42 +584,7 @@ export default function App() {
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, user => {
-      if (!user || !isAdminEmail(user.email)) {
-        if (!user) clearAdminCache();
-        return;
-      }
-      void loadAdminCacheWithDedupe(async () => {
-        const [
-          fetchedReports,
-          fetchedComments,
-          fetchedMoney,
-          fetchedUpdate,
-          fetchedRemote,
-          fetchedBroadcast,
-          fetchedStats
-        ] = await Promise.all([
-          fetchAllReportsForAdmin(),
-          fetchRecentCommentsForAdmin(),
-          fetchMonetizationConfig(),
-          fetchAppUpdateConfig(),
-          fetchRemoteControlConfig(),
-          fetchBroadcastConfig(),
-          fetchAdminAnalyticsBundle().catch(() => null)
-        ]);
-        const resolvedUpdate =
-          fetchedUpdate.updatedAt > 0
-            ? fetchedUpdate
-            : { ...fetchedUpdate, latestVersionCode: 14, latestVersionName: '1.4.7' };
-        return {
-          reports: fetchedReports,
-          comments: fetchedComments,
-          monetizationConfig: fetchedMoney,
-          updateConfig: resolvedUpdate,
-          remoteControlConfig: fetchedRemote,
-          broadcastConfig: fetchedBroadcast,
-          ...(fetchedStats ? { analyticsBundle: fetchedStats } : {})
-        };
-      }, false).catch(() => undefined);
+      if (!user) clearAdminCache();
     });
     return unsub;
   }, []);
