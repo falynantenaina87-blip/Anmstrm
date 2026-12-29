@@ -376,11 +376,26 @@ export async function submitAppRating(stars: number, comment: string): Promise<v
   }
 }
 
-export async function fetchPublishedRating(): Promise<PublishedRatingConfig> {
+const PUBLISHED_RATING_TTL_MS = 30 * 60 * 1000;
+let publishedRatingCacheMem: { value: PublishedRatingConfig; at: number } | null = null;
+
+export async function fetchPublishedRating(
+  forceRefresh = false
+): Promise<PublishedRatingConfig> {
+  if (
+    !forceRefresh &&
+    publishedRatingCacheMem &&
+    Date.now() - publishedRatingCacheMem.at < PUBLISHED_RATING_TTL_MS
+  ) {
+    return publishedRatingCacheMem.value;
+  }
   const path = 'app_config/published_rating';
   try {
     const snap = await getDoc(doc(db, 'app_config', 'published_rating'));
-    if (!snap.exists()) return DEFAULT_PUBLISHED_RATING;
+    if (!snap.exists()) {
+      publishedRatingCacheMem = { value: DEFAULT_PUBLISHED_RATING, at: Date.now() };
+      return DEFAULT_PUBLISHED_RATING;
+    }
     const data = snap.data();
     const rawCounts = Array.isArray(data.starCounts) ? data.starCounts : [0, 0, 0, 0, 0];
     const starCounts: [number, number, number, number, number] = [
@@ -390,7 +405,7 @@ export async function fetchPublishedRating(): Promise<PublishedRatingConfig> {
       Math.max(0, Number(rawCounts[3] || 0)),
       Math.max(0, Number(rawCounts[4] || 0))
     ];
-    return {
+    const cfg: PublishedRatingConfig = {
       enabled: Boolean(data.enabled),
       averageRating: Math.max(0, Math.min(5, Number(data.averageRating || 0))),
       totalRatings: Math.max(0, Math.round(Number(data.totalRatings || 0))),
@@ -399,8 +414,10 @@ export async function fetchPublishedRating(): Promise<PublishedRatingConfig> {
       publishedAt: toMillis(data.publishedAt),
       updatedAt: toMillis(data.updatedAt)
     };
+    publishedRatingCacheMem = { value: cfg, at: Date.now() };
+    return cfg;
   } catch {
-    return DEFAULT_PUBLISHED_RATING;
+    return publishedRatingCacheMem?.value ?? DEFAULT_PUBLISHED_RATING;
   }
 }
 
@@ -544,7 +561,7 @@ export async function publishRatingSnapshot(
   try {
     await setDoc(doc(db, 'app_config', 'published_rating'), payload);
     const now = Date.now();
-    return {
+    const saved: PublishedRatingConfig = {
       enabled: payload.enabled,
       averageRating: payload.averageRating,
       totalRatings: payload.totalRatings,
@@ -553,6 +570,8 @@ export async function publishRatingSnapshot(
       publishedAt: now,
       updatedAt: now
     };
+    publishedRatingCacheMem = { value: saved, at: now };
+    return saved;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'app_config/published_rating');
   }

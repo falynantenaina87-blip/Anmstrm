@@ -34,7 +34,14 @@ private suspend fun <T> Task<T>.awaitAboutResult(): T = suspendCancellableCorout
 object AboutContactRepository {
     private const val COLLECTION_APP_CONFIG = "app_config"
     private const val DOC_ABOUT_CONTACT = "about_contact"
+    private const val CACHE_TTL_MS = 30L * 60L * 1000L
     private val emailRegex = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
+
+    @Volatile
+    private var cachedConfig: AboutContactConfig? = null
+
+    @Volatile
+    private var cachedAtMs: Long = 0L
 
     private fun cleanText(raw: String, maxLen: Int): String =
         raw.replace("\r", "").trim().take(maxLen)
@@ -52,14 +59,23 @@ object AboutContactRepository {
         return cleaned.isBlank() || emailRegex.matches(cleaned)
     }
 
-    suspend fun fetchConfig(context: Context): AboutContactConfig = withContext(Dispatchers.IO) {
-        val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext AboutContactConfig()
+    suspend fun fetchConfig(
+        context: Context,
+        forceRefresh: Boolean = false
+    ): AboutContactConfig = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cached = cachedConfig
+        if (!forceRefresh && cached != null && (now - cachedAtMs) in 0L until CACHE_TTL_MS) {
+            return@withContext cached
+        }
+        val db = FirebaseCommunityClient.getFirestore(context)
+            ?: return@withContext cached ?: AboutContactConfig()
         runCatching {
             val doc = db.collection(COLLECTION_APP_CONFIG)
                 .document(DOC_ABOUT_CONTACT)
                 .get()
                 .awaitAboutResult()
-            if (!doc.exists()) {
+            val cfg = if (!doc.exists()) {
                 AboutContactConfig()
             } else {
                 val defaults = AboutContactConfig()
@@ -75,7 +91,10 @@ object AboutContactRepository {
                     updatedAt = doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
                 )
             }
-        }.getOrElse { AboutContactConfig() }
+            cachedConfig = cfg
+            cachedAtMs = System.currentTimeMillis()
+            cfg
+        }.getOrElse { cached ?: AboutContactConfig() }
     }
 
     suspend fun saveConfigAsAdmin(
@@ -115,7 +134,7 @@ object AboutContactRepository {
             .set(payload)
             .awaitAboutResult()
 
-        AboutContactConfig(
+        val saved = AboutContactConfig(
             appTitle = safeTitle,
             aboutDescription = safeDescription,
             developerNote = safeDevNote,
@@ -125,5 +144,8 @@ object AboutContactRepository {
             availabilityNote = safeAvailability,
             updatedAt = System.currentTimeMillis()
         )
+        cachedConfig = saved
+        cachedAtMs = System.currentTimeMillis()
+        saved
     }
 }

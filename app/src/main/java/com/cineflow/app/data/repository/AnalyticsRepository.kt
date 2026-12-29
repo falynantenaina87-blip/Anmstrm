@@ -542,24 +542,47 @@ object AnalyticsRepository {
         }
     }
 
-    suspend fun fetchPublishedRating(context: Context): PublishedRatingConfig = withContext(Dispatchers.IO) {
-        val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext PublishedRatingConfig()
+    @Volatile
+    private var cachedPublishedRating: PublishedRatingConfig? = null
+
+    @Volatile
+    private var cachedPublishedRatingAtMs: Long = 0L
+
+    private const val PUBLISHED_RATING_TTL_MS = 30L * 60L * 1000L
+
+    suspend fun fetchPublishedRating(
+        context: Context,
+        forceRefresh: Boolean = false
+    ): PublishedRatingConfig = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cached = cachedPublishedRating
+        if (!forceRefresh && cached != null && (now - cachedPublishedRatingAtMs) in 0L until PUBLISHED_RATING_TTL_MS) {
+            return@withContext cached
+        }
+        val db = FirebaseCommunityClient.getFirestore(context)
+            ?: return@withContext cached ?: PublishedRatingConfig()
         runCatching {
             val snap = db.collection(COL_APP_CONFIG).document(DOC_PUBLISHED_RATING).get().awaitAnalytics()
-            if (!snap.exists()) return@runCatching PublishedRatingConfig()
-            val rawCounts = (snap.get("starCounts") as? List<*>)
-                ?.map { (it as? Number)?.toInt()?.coerceAtLeast(0) ?: 0 }
-                .orEmpty()
-            val padded = List(5) { idx -> rawCounts.getOrElse(idx) { 0 } }
-            PublishedRatingConfig(
-                enabled = snap.getBoolean("enabled") ?: false,
-                averageRating = (snap.getDouble("averageRating") ?: 0.0).coerceIn(0.0, 5.0),
-                totalRatings = (snap.getLong("totalRatings") ?: 0L).toInt().coerceAtLeast(0),
-                starCounts = padded,
-                message = cleanSingleLine(snap.getString("message").orEmpty(), 300),
-                publishedAt = snap.getTimestamp("publishedAt")?.toDate()?.time ?: 0L
-            )
-        }.getOrElse { PublishedRatingConfig() }
+            val cfg = if (!snap.exists()) {
+                PublishedRatingConfig()
+            } else {
+                val rawCounts = (snap.get("starCounts") as? List<*>)
+                    ?.map { (it as? Number)?.toInt()?.coerceAtLeast(0) ?: 0 }
+                    .orEmpty()
+                val padded = List(5) { idx -> rawCounts.getOrElse(idx) { 0 } }
+                PublishedRatingConfig(
+                    enabled = snap.getBoolean("enabled") ?: false,
+                    averageRating = (snap.getDouble("averageRating") ?: 0.0).coerceIn(0.0, 5.0),
+                    totalRatings = (snap.getLong("totalRatings") ?: 0L).toInt().coerceAtLeast(0),
+                    starCounts = padded,
+                    message = cleanSingleLine(snap.getString("message").orEmpty(), 300),
+                    publishedAt = snap.getTimestamp("publishedAt")?.toDate()?.time ?: 0L
+                )
+            }
+            cachedPublishedRating = cfg
+            cachedPublishedRatingAtMs = System.currentTimeMillis()
+            cfg
+        }.getOrElse { cached ?: PublishedRatingConfig() }
     }
 
     suspend fun fetchMonthlyAwardConfig(context: Context): MonthlyAwardConfig? = withContext(Dispatchers.IO) {

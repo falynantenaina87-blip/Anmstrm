@@ -4,7 +4,6 @@ import android.content.Context
 import com.cineflow.app.data.FirebaseCommunityClient
 import com.google.android.gms.tasks.Task
 import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.Source
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -37,6 +36,13 @@ private suspend fun <T> Task<T>.awaitDonationResult(): T = suspendCancellableCor
 object MonetizationRepository {
     private const val COLLECTION_APP_CONFIG = "app_config"
     private const val DOC_MONETIZATION = "monetization"
+    private const val CACHE_TTL_MS = 30L * 60L * 1000L
+
+    @Volatile
+    private var cachedConfig: MonetizationConfig? = null
+
+    @Volatile
+    private var cachedAtMs: Long = 0L
 
     private fun cleanHttps(raw: String): String {
         val cleaned = raw.replace("\r", "").replace("\n", "").trim().take(500)
@@ -46,13 +52,21 @@ object MonetizationRepository {
     private fun cleanText(raw: String, maxLen: Int): String =
         raw.replace("\r", "").replace("\n", " ").trim().take(maxLen)
 
-    suspend fun fetchConfig(context: Context): MonetizationConfig = withContext(Dispatchers.IO) {
-        val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext MonetizationConfig()
+    suspend fun fetchConfig(
+        context: Context,
+        forceRefresh: Boolean = false
+    ): MonetizationConfig = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cached = cachedConfig
+        if (!forceRefresh && cached != null && (now - cachedAtMs) in 0L until CACHE_TTL_MS) {
+            return@withContext cached
+        }
+        val db = FirebaseCommunityClient.getFirestore(context)
+            ?: return@withContext cached ?: MonetizationConfig()
         runCatching {
             val docRef = db.collection(COLLECTION_APP_CONFIG).document(DOC_MONETIZATION)
-            val doc = runCatching { docRef.get(Source.SERVER).awaitDonationResult() }
-                .getOrElse { docRef.get().awaitDonationResult() }
-            if (!doc.exists()) {
+            val doc = docRef.get().awaitDonationResult()
+            val cfg = if (!doc.exists()) {
                 MonetizationConfig()
             } else {
                 val rawEnabled = doc.getBoolean("enabled") ?: doc.getBoolean("donateEnabled") ?: false
@@ -69,7 +83,10 @@ object MonetizationRepository {
                     updatedAt = doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
                 )
             }
-        }.getOrElse { MonetizationConfig() }
+            cachedConfig = cfg
+            cachedAtMs = System.currentTimeMillis()
+            cfg
+        }.getOrElse { cached ?: MonetizationConfig() }
     }
 
     suspend fun saveConfigAsAdmin(
@@ -106,7 +123,7 @@ object MonetizationRepository {
             .set(payload)
             .awaitDonationResult()
 
-        config.copy(
+        val saved = config.copy(
             supportMessage = safeMsg,
             binancePayId = safeBinance,
             usdtAddress = safeUsdt,
@@ -115,5 +132,8 @@ object MonetizationRepository {
             donateLinkUrl = rawDonateUrl,
             updatedAt = System.currentTimeMillis()
         )
+        cachedConfig = saved
+        cachedAtMs = System.currentTimeMillis()
+        saved
     }
 }

@@ -3,7 +3,6 @@ import {
   deleteDoc,
   doc,
   getDoc,
-  getDocFromServer,
   getDocs,
   increment,
   limit,
@@ -368,7 +367,8 @@ export async function resolveReportAndNotify(
     episodeLabel: report.episodeLabel.slice(0, 120),
     message: fullMessage,
     read: false,
-    createdAt: serverTimestamp()
+    createdAt: serverTimestamp(),
+    expiresAt: computeTenDayExpiryTimestamp()
   });
 
   try {
@@ -1034,14 +1034,25 @@ export async function toggleAnimeRequestUpvote(
   }
 }
 
-export async function fetchAboutContactConfig(): Promise<AboutContactConfig> {
+const APP_CONFIG_TTL_MS = 30 * 60 * 1000;
+let cachedAboutContact: { value: AboutContactConfig; at: number } | null = null;
+let cachedMonetization: { value: MonetizationConfig; at: number } | null = null;
+let cachedAppUpdate: { value: AppUpdateConfig; at: number } | null = null;
+
+export async function fetchAboutContactConfig(forceRefresh = false): Promise<AboutContactConfig> {
+  if (!forceRefresh && cachedAboutContact && Date.now() - cachedAboutContact.at < APP_CONFIG_TTL_MS) {
+    return cachedAboutContact.value;
+  }
   try {
     const snap = await getDoc(doc(db, 'app_config', 'about_contact'));
-    if (!snap.exists()) return DEFAULT_ABOUT_CONTACT;
+    if (!snap.exists()) {
+      cachedAboutContact = { value: DEFAULT_ABOUT_CONTACT, at: Date.now() };
+      return DEFAULT_ABOUT_CONTACT;
+    }
     const data = snap.data();
     const emailRaw = cleanSingleLine(String(data.contactEmail || ''), 120);
     const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailRaw) ? emailRaw : '';
-    return {
+    const cfg: AboutContactConfig = {
       appTitle: cleanSingleLine(String(data.appTitle || ''), 80) || DEFAULT_ABOUT_CONTACT.appTitle,
       aboutDescription:
         String(data.aboutDescription || '').trim().slice(0, 1200) ||
@@ -1054,23 +1065,26 @@ export async function fetchAboutContactConfig(): Promise<AboutContactConfig> {
       availabilityNote: cleanSingleLine(String(data.availabilityNote || ''), 120),
       updatedAt: toNullableMillis(data.updatedAt) || 0
     };
+    cachedAboutContact = { value: cfg, at: Date.now() };
+    return cfg;
   } catch {
-    return DEFAULT_ABOUT_CONTACT;
+    return cachedAboutContact?.value ?? DEFAULT_ABOUT_CONTACT;
   }
 }
 
-export async function fetchMonetizationConfig(): Promise<MonetizationConfig> {
+export async function fetchMonetizationConfig(forceRefresh = false): Promise<MonetizationConfig> {
+  if (!forceRefresh && cachedMonetization && Date.now() - cachedMonetization.at < APP_CONFIG_TTL_MS) {
+    return cachedMonetization.value;
+  }
   try {
     const ref = doc(db, 'app_config', 'monetization');
-    let snap;
-    try {
-      snap = await getDocFromServer(ref);
-    } catch {
-      snap = await getDoc(ref);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      cachedMonetization = { value: DEFAULT_MONETIZATION, at: Date.now() };
+      return DEFAULT_MONETIZATION;
     }
-    if (!snap.exists()) return DEFAULT_MONETIZATION;
     const data = snap.data();
-    return {
+    const cfg: MonetizationConfig = {
       enabled: Boolean(data.enabled ?? data.donateEnabled),
       supportMessage: cleanSingleLine(String(data.supportMessage || ''), 280),
       binancePayId: cleanSingleLine(String(data.binancePayId || ''), 80),
@@ -1081,8 +1095,10 @@ export async function fetchMonetizationConfig(): Promise<MonetizationConfig> {
       donateLinkUrl: cleanHttpsUrl(String(data.donateLinkUrl || '')),
       updatedAt: toNullableMillis(data.updatedAt) || 0
     };
+    cachedMonetization = { value: cfg, at: Date.now() };
+    return cfg;
   } catch {
-    return DEFAULT_MONETIZATION;
+    return cachedMonetization?.value ?? DEFAULT_MONETIZATION;
   }
 }
 
@@ -1115,24 +1131,26 @@ export async function saveMonetizationConfigAsAdmin(
       donateLinkUrl: safe.donateLinkUrl,
       updatedAt: serverTimestamp()
     });
+    cachedMonetization = { value: safe, at: Date.now() };
     return safe;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'app_config/monetization');
   }
 }
 
-export async function fetchAppUpdateConfig(): Promise<AppUpdateConfig> {
+export async function fetchAppUpdateConfig(forceRefresh = false): Promise<AppUpdateConfig> {
+  if (!forceRefresh && cachedAppUpdate && Date.now() - cachedAppUpdate.at < APP_CONFIG_TTL_MS) {
+    return cachedAppUpdate.value;
+  }
   try {
     const ref = doc(db, 'app_config', 'app_update');
-    let snap;
-    try {
-      snap = await getDocFromServer(ref);
-    } catch {
-      snap = await getDoc(ref);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      cachedAppUpdate = { value: DEFAULT_APP_UPDATE, at: Date.now() };
+      return DEFAULT_APP_UPDATE;
     }
-    if (!snap.exists()) return DEFAULT_APP_UPDATE;
     const data = snap.data();
-    return {
+    const cfg: AppUpdateConfig = {
       latestVersionCode: Math.max(1, Number(data.latestVersionCode || 1)),
       latestVersionName: cleanSingleLine(String(data.latestVersionName || ''), 30) || '1.0.0',
       minSupportedVersionCode: Math.max(1, Number(data.minSupportedVersionCode || 1)),
@@ -1141,8 +1159,10 @@ export async function fetchAppUpdateConfig(): Promise<AppUpdateConfig> {
       forceUpdate: Boolean(data.forceUpdate),
       updatedAt: toNullableMillis(data.updatedAt) || 0
     };
+    cachedAppUpdate = { value: cfg, at: Date.now() };
+    return cfg;
   } catch {
-    return DEFAULT_APP_UPDATE;
+    return cachedAppUpdate?.value ?? DEFAULT_APP_UPDATE;
   }
 }
 
@@ -1160,7 +1180,9 @@ export async function saveAppUpdateConfigAsAdmin(
       forceUpdate: safe.forceUpdate,
       updatedAt: serverTimestamp()
     });
-    return { ...safe, updatedAt: Date.now() };
+    const saved = { ...safe, updatedAt: Date.now() };
+    cachedAppUpdate = { value: saved, at: Date.now() };
+    return saved;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'app_config/app_update');
   }
@@ -1174,27 +1196,88 @@ export interface CachedAnimePosterEntry {
   rating: number;
 }
 
+const POSTER_CACHE_KEY = 'animstream_fs_poster_cache_v1';
+const POSTER_HIT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const POSTER_MISS_TTL_MS = 24 * 60 * 60 * 1000;
+const POSTER_CACHE_MAX_ENTRIES = 500;
+
+type PosterCacheRecord = { v: CachedAnimePosterEntry | null; at: number };
+let posterCacheMem: Record<string, PosterCacheRecord> | null = null;
+
+function loadPosterCache(): Record<string, PosterCacheRecord> {
+  if (posterCacheMem) return posterCacheMem;
+  try {
+    const raw = localStorage.getItem(POSTER_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, PosterCacheRecord>;
+      if (parsed && typeof parsed === 'object') {
+        posterCacheMem = parsed;
+        return posterCacheMem;
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  posterCacheMem = {};
+  return posterCacheMem;
+}
+
+function savePosterCache(cache: Record<string, PosterCacheRecord>): void {
+  try {
+    const keys = Object.keys(cache);
+    if (keys.length > POSTER_CACHE_MAX_ENTRIES) {
+      keys
+        .sort((a, b) => (cache[b]?.at || 0) - (cache[a]?.at || 0))
+        .slice(POSTER_CACHE_MAX_ENTRIES)
+        .forEach(k => {
+          delete cache[k];
+        });
+    }
+    localStorage.setItem(POSTER_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export async function fetchAnimePosterFromFirestore(
   workId: string
 ): Promise<CachedAnimePosterEntry | null> {
   const safeId = sanitizeId(workId, 128);
   if (!safeId) return null;
+  const cache = loadPosterCache();
+  const cached = cache[safeId];
+  const now = Date.now();
+  if (cached) {
+    const ttl = cached.v ? POSTER_HIT_TTL_MS : POSTER_MISS_TTL_MS;
+    if (now - cached.at >= 0 && now - cached.at < ttl) {
+      return cached.v;
+    }
+  }
   try {
     const snap = await getDoc(doc(db, 'anime_posters', safeId));
-    if (!snap.exists()) return null;
+    if (!snap.exists()) {
+      cache[safeId] = { v: null, at: now };
+      savePosterCache(cache);
+      return null;
+    }
     const data = snap.data();
     const posterUrl = cleanHttpsUrl(String(data.posterUrl || ''));
-    if (!posterUrl) return null;
-    return {
+    if (!posterUrl) {
+      cache[safeId] = { v: null, at: now };
+      savePosterCache(cache);
+      return null;
+    }
+    const entry: CachedAnimePosterEntry = {
       workId: safeId,
       posterUrl,
       backdropUrl: cleanHttpsUrl(String(data.backdropUrl || '')) || posterUrl,
       releaseYear: Number(data.releaseYear || 0),
       rating: Number(data.rating || 0)
     };
+    cache[safeId] = { v: entry, at: now };
+    savePosterCache(cache);
+    return entry;
   } catch {
-    return null;
+    return cached?.v ?? null;
   }
 }
-
-

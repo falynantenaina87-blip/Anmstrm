@@ -769,32 +769,34 @@ const AtoZCatalogList: React.FC<{
 
   useEffect(() => {
     const missing = works
-      .slice(0, 24)
+      .slice(0, 12)
       .filter(w => !w.poster_url && !fetchedIdsRef.current.has(w.id));
     if (missing.length === 0) return;
 
     let cancelled = false;
-    missing.forEach(w => fetchedIdsRef.current.add(w.id));
-
-    void (async () => {
-      const results = await Promise.all(
-        missing.map(async w => {
-          const entry = await fetchAnimePosterFromFirestore(w.id);
-          return entry ? ([w.id, entry] as const) : null;
-        })
-      );
-      if (cancelled) return;
-      const updates: Record<string, CachedAnimePosterEntry> = {};
-      for (const pair of results) {
-        if (pair) updates[pair[0]] = pair[1];
-      }
-      if (Object.keys(updates).length > 0) {
-        setCachedPosters(prev => ({ ...prev, ...updates }));
-      }
-    })();
+    const timer = window.setTimeout(() => {
+      missing.forEach(w => fetchedIdsRef.current.add(w.id));
+      void (async () => {
+        const results = await Promise.all(
+          missing.map(async w => {
+            const entry = await fetchAnimePosterFromFirestore(w.id);
+            return entry ? ([w.id, entry] as const) : null;
+          })
+        );
+        if (cancelled) return;
+        const updates: Record<string, CachedAnimePosterEntry> = {};
+        for (const pair of results) {
+          if (pair) updates[pair[0]] = pair[1];
+        }
+        if (Object.keys(updates).length > 0) {
+          setCachedPosters(prev => ({ ...prev, ...updates }));
+        }
+      })();
+    }, 350);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [works]);
 

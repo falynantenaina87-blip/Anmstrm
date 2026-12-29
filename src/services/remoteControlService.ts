@@ -260,10 +260,21 @@ export function getCachedBroadcastConfig(): BroadcastNotificationConfig {
   }
 }
 
-export async function fetchBroadcastConfig(): Promise<BroadcastNotificationConfig> {
+const BROADCAST_TTL_MS = 30 * 60 * 1000;
+let broadcastCacheMem: { value: BroadcastNotificationConfig; at: number } | null = null;
+
+export async function fetchBroadcastConfig(
+  forceRefresh = false
+): Promise<BroadcastNotificationConfig> {
+  if (!forceRefresh && broadcastCacheMem && Date.now() - broadcastCacheMem.at < BROADCAST_TTL_MS) {
+    return broadcastCacheMem.value;
+  }
   try {
     const snap = await getDoc(doc(db, 'app_config', 'broadcast'));
-    if (!snap.exists()) return DEFAULT_BROADCAST_CONFIG;
+    if (!snap.exists()) {
+      broadcastCacheMem = { value: DEFAULT_BROADCAST_CONFIG, at: Date.now() };
+      return DEFAULT_BROADCAST_CONFIG;
+    }
     const d = snap.data();
     const cfg: BroadcastNotificationConfig = {
       broadcastId: cleanSingleLine(String(d.broadcastId || 'broadcast_init'), 64) || 'broadcast_init',
@@ -277,6 +288,7 @@ export async function fetchBroadcastConfig(): Promise<BroadcastNotificationConfi
       publishedAt: toMillis(d.publishedAt),
       updatedAt: toMillis(d.updatedAt)
     };
+    broadcastCacheMem = { value: cfg, at: Date.now() };
     try {
       localStorage.setItem(BROADCAST_CACHE_KEY, JSON.stringify(cfg));
     } catch {
@@ -284,7 +296,7 @@ export async function fetchBroadcastConfig(): Promise<BroadcastNotificationConfi
     }
     return cfg;
   } catch {
-    return getCachedBroadcastConfig();
+    return broadcastCacheMem?.value ?? getCachedBroadcastConfig();
   }
 }
 
@@ -339,6 +351,7 @@ export async function publishBroadcastConfigAsAdmin(input: {
       publishedAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
+    broadcastCacheMem = { value: payload, at: Date.now() };
     try {
       localStorage.setItem(BROADCAST_CACHE_KEY, JSON.stringify(payload));
     } catch {

@@ -980,7 +980,14 @@ private fun AnimstreamApp() {
         }
     }
 
+    val lastSocialFetchRef = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+
     fun loadSocial(silent: Boolean = false) {
+        val nowMs = System.currentTimeMillis()
+        val lastMs = lastSocialFetchRef.get()
+        if (silent && lastMs > 0L && (nowMs - lastMs) in 0L until 5L * 60L * 1000L) {
+            return
+        }
         scope.launch {
             if (!silent) {
                 isLoadingSocial = true
@@ -991,6 +998,7 @@ private fun AnimstreamApp() {
                 val loadedRequests = SocialRepository.fetchAnimeRequests(context)
                 loadedPosts to loadedRequests
             }.onSuccess { (posts, requests) ->
+                lastSocialFetchRef.set(System.currentTimeMillis())
                 socialPosts = posts
                 animeRequests = requests
                 if (activeTab == "social") {
@@ -1380,7 +1388,6 @@ private fun AnimstreamApp() {
     LaunchedEffect(Unit) {
         ensureReportNotificationChannel(context)
         loadCatalog()
-        loadSocial(silent = false)
         lastResumeConfigCheckRef.set(System.currentTimeMillis())
         launch {
             monetizationConfig = MonetizationRepository.fetchConfig(context)
@@ -1551,12 +1558,13 @@ private fun AnimstreamApp() {
         val missing = list
             .asSequence()
             .filter { it.posterUrl.isBlank() && it.id !in hydratedSearchIds }
-            .take(24)
+            .take(12)
             .toList()
         if (missing.isEmpty()) return@LaunchedEffect
+        kotlinx.coroutines.delay(400L)
         missing.forEach { hydratedSearchIds.add(it.id) }
         val updates = runCatching {
-            repository.hydrateWorksPostersFromCache(context, missing, maxItems = 24)
+            repository.hydrateWorksPostersFromCache(context, missing, maxItems = 12)
         }.getOrDefault(emptyMap())
         if (updates.isNotEmpty()) {
             searchResults = searchResults?.map { updates[it.id] ?: it }
@@ -1638,7 +1646,9 @@ private fun AnimstreamApp() {
                     AdminScreen(
                         onBack = {
                             showAdminScreen = false
-                            loadSocial(silent = true)
+                            if (activeTab == "social") {
+                                loadSocial(silent = true)
+                            }
                             scope.launch {
                                 monetizationConfig = MonetizationRepository.fetchConfig(context)
                                 aboutContactConfig = AboutContactRepository.fetchConfig(context)

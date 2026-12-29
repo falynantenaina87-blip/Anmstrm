@@ -10,7 +10,6 @@ import androidx.core.content.FileProvider
 import com.cineflow.app.data.FirebaseCommunityClient
 import com.google.android.gms.tasks.Task
 import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.Source
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -51,6 +50,13 @@ private suspend fun <T> Task<T>.awaitUpdateResult(): T = suspendCancellableCorou
 object AppUpdateRepository {
     private const val COLLECTION_APP_CONFIG = "app_config"
     private const val DOC_APP_UPDATE = "app_update"
+    private const val CACHE_TTL_MS = 30L * 60L * 1000L
+
+    @Volatile
+    private var cachedConfig: AppUpdateConfig? = null
+
+    @Volatile
+    private var cachedAtMs: Long = 0L
 
     private fun cleanHttps(raw: String): String {
         val cleaned = raw.replace("\r", "").replace("\n", "").trim().take(500)
@@ -60,13 +66,21 @@ object AppUpdateRepository {
     private fun cleanText(raw: String, maxLen: Int): String =
         raw.replace("\r", "").trim().take(maxLen)
 
-    suspend fun fetchUpdateConfig(context: Context): AppUpdateConfig = withContext(Dispatchers.IO) {
-        val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext AppUpdateConfig()
+    suspend fun fetchUpdateConfig(
+        context: Context,
+        forceRefresh: Boolean = false
+    ): AppUpdateConfig = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cached = cachedConfig
+        if (!forceRefresh && cached != null && (now - cachedAtMs) in 0L until CACHE_TTL_MS) {
+            return@withContext cached
+        }
+        val db = FirebaseCommunityClient.getFirestore(context)
+            ?: return@withContext cached ?: AppUpdateConfig()
         runCatching {
             val docRef = db.collection(COLLECTION_APP_CONFIG).document(DOC_APP_UPDATE)
-            val doc = runCatching { docRef.get(Source.SERVER).awaitUpdateResult() }
-                .getOrElse { docRef.get().awaitUpdateResult() }
-            if (!doc.exists()) {
+            val doc = docRef.get().awaitUpdateResult()
+            val cfg = if (!doc.exists()) {
                 AppUpdateConfig()
             } else {
                 val latestCode = (doc.getLong("latestVersionCode")?.toInt() ?: 1).coerceAtLeast(1)
@@ -87,7 +101,10 @@ object AppUpdateRepository {
                     updatedAt = updated
                 )
             }
-        }.getOrElse { AppUpdateConfig() }
+            cachedConfig = cfg
+            cachedAtMs = System.currentTimeMillis()
+            cfg
+        }.getOrElse { cached ?: AppUpdateConfig() }
     }
 
     suspend fun saveUpdateConfigAsAdmin(
@@ -122,7 +139,7 @@ object AppUpdateRepository {
             .set(payload)
             .awaitUpdateResult()
 
-        config.copy(
+        val saved = config.copy(
             latestVersionCode = safeLatestCode,
             latestVersionName = safeName,
             minSupportedVersionCode = safeMinCode,
@@ -130,6 +147,9 @@ object AppUpdateRepository {
             changelog = safeChangelog,
             updatedAt = System.currentTimeMillis()
         )
+        cachedConfig = saved
+        cachedAtMs = System.currentTimeMillis()
+        saved
     }
 }
 

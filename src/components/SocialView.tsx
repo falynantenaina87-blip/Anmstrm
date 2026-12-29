@@ -38,6 +38,9 @@ import {
 } from '../services/communityService';
 import { getVisitorIdentity } from '../utils/visitorIdentity';
 
+const SOCIAL_CACHE_TTL_MS = 2 * 60 * 1000;
+let socialCacheMem: { posts: SocialPost[]; requests: AnimeRequest[]; at: number } | null = null;
+
 interface SocialViewProps {
   works: GroupedWork[];
   onOpenWork: (work: GroupedWork) => void;
@@ -140,7 +143,13 @@ export const SocialView: React.FC<SocialViewProps> = ({ works, onOpenWork, onNot
     return map;
   }, [works]);
 
-  const loadSocial = useCallback(async () => {
+  const loadSocial = useCallback(async (forceRefresh = false) => {
+    if (!forceRefresh && socialCacheMem && Date.now() - socialCacheMem.at < SOCIAL_CACHE_TTL_MS) {
+      setPosts(socialCacheMem.posts);
+      setRequests(socialCacheMem.requests);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -148,6 +157,7 @@ export const SocialView: React.FC<SocialViewProps> = ({ works, onOpenWork, onNot
         fetchSocialPosts(),
         fetchAnimeRequests()
       ]);
+      socialCacheMem = { posts: fetchedPosts, requests: fetchedRequests, at: Date.now() };
       setPosts(fetchedPosts);
       setRequests(fetchedRequests);
     } catch {
@@ -158,7 +168,7 @@ export const SocialView: React.FC<SocialViewProps> = ({ works, onOpenWork, onNot
   }, []);
 
   useEffect(() => {
-    void loadSocial();
+    void loadSocial(false);
   }, [loadSocial]);
 
   const filteredPosts = useMemo(
@@ -176,9 +186,11 @@ export const SocialView: React.FC<SocialViewProps> = ({ works, onOpenWork, onNot
     try {
       const res = await toggleSocialPostLike(post.id);
       setLikedPostIds(getLocalLikedPostIds());
-      setPosts(prev =>
-        prev.map(p => (p.id === post.id ? { ...p, likeCount: res.likeCount } : p))
-      );
+      setPosts(prev => {
+        const next = prev.map(p => (p.id === post.id ? { ...p, likeCount: res.likeCount } : p));
+        if (socialCacheMem) socialCacheMem = { ...socialCacheMem, posts: next };
+        return next;
+      });
     } catch {
       onNotify('Action impossible pour le moment.');
     } finally {
@@ -192,9 +204,11 @@ export const SocialView: React.FC<SocialViewProps> = ({ works, onOpenWork, onNot
     try {
       const res = await voteOnSocialPost(post.id, optionIndex);
       setVotedOptions(getLocalVotedOptions());
-      setPosts(prev =>
-        prev.map(p => (p.id === post.id ? { ...p, pollCounts: res.pollCounts } : p))
-      );
+      setPosts(prev => {
+        const next = prev.map(p => (p.id === post.id ? { ...p, pollCounts: res.pollCounts } : p));
+        if (socialCacheMem) socialCacheMem = { ...socialCacheMem, posts: next };
+        return next;
+      });
       onNotify(post.postType === 'quiz' ? 'Réponse enregistrée.' : 'Vote enregistré.');
     } catch {
       onNotify('Impossible d’enregistrer votre vote.');
@@ -232,9 +246,13 @@ export const SocialView: React.FC<SocialViewProps> = ({ works, onOpenWork, onNot
         ...prev,
         [postId]: [created, ...(prev[postId] || [])]
       }));
-      setPosts(prev =>
-        prev.map(p => (p.id === postId ? { ...p, commentCount: p.commentCount + 1 } : p))
-      );
+      setPosts(prev => {
+        const next = prev.map(p =>
+          p.id === postId ? { ...p, commentCount: p.commentCount + 1 } : p
+        );
+        if (socialCacheMem) socialCacheMem = { ...socialCacheMem, posts: next };
+        return next;
+      });
       setCommentDrafts(prev => ({ ...prev, [postId]: '' }));
     } catch {
       onNotify('Impossible d’envoyer le commentaire.');
@@ -248,9 +266,11 @@ export const SocialView: React.FC<SocialViewProps> = ({ works, onOpenWork, onNot
     try {
       const res = await toggleAnimeRequestUpvote(req.id);
       setUpvotedRequestIds(getLocalUpvotedRequestIds());
-      setRequests(prev =>
-        prev.map(r => (r.id === req.id ? { ...r, upvoteCount: res.upvoteCount } : r))
-      );
+      setRequests(prev => {
+        const next = prev.map(r => (r.id === req.id ? { ...r, upvoteCount: res.upvoteCount } : r));
+        if (socialCacheMem) socialCacheMem = { ...socialCacheMem, requests: next };
+        return next;
+      });
     } catch {
       onNotify('Vote impossible pour le moment.');
     } finally {
@@ -271,7 +291,11 @@ export const SocialView: React.FC<SocialViewProps> = ({ works, onOpenWork, onNot
         category: ideaCategory,
         details: ideaDetails
       });
-      setRequests(prev => [created, ...prev]);
+      setRequests(prev => {
+        const next = [created, ...prev];
+        if (socialCacheMem) socialCacheMem = { ...socialCacheMem, requests: next };
+        return next;
+      });
       setUpvotedRequestIds(getLocalUpvotedRequestIds());
       setIdeaTitle('');
       setIdeaDetails('');
@@ -333,7 +357,7 @@ export const SocialView: React.FC<SocialViewProps> = ({ works, onOpenWork, onNot
 
           <button
             type="button"
-            onClick={() => void loadSocial()}
+            onClick={() => void loadSocial(true)}
             disabled={loading}
             aria-label="Actualiser la communauté"
             title="Actualiser"
@@ -354,7 +378,7 @@ export const SocialView: React.FC<SocialViewProps> = ({ works, onOpenWork, onNot
           <p className="text-sm text-white/85">{error}</p>
           <button
             type="button"
-            onClick={() => void loadSocial()}
+            onClick={() => void loadSocial(true)}
             className="px-5 py-2.5 rounded-xl bg-[var(--as-accent)] hover:bg-[var(--as-accent-hover)] text-[var(--as-accent-text)] text-xs font-semibold cursor-pointer"
           >
             Réessayer

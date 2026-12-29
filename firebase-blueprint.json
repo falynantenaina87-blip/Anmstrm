@@ -792,6 +792,12 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp when the homepage snapshot was last updated."
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Optional cache payload schema version used by clients to avoid stale formats."
         }
       },
       "required": [
@@ -854,6 +860,12 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp when the cached episode list was last updated."
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Optional cache payload schema version used by clients to avoid stale formats."
         }
       },
       "required": [

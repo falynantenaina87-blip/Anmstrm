@@ -317,17 +317,29 @@ object RemoteControlRepository {
         normalized
     }
 
-    suspend fun fetchBroadcastConfig(context: Context): BroadcastNotificationConfig = withContext(Dispatchers.IO) {
+    @Volatile
+    private var lastBroadcastFetchMs: Long = 0L
+
+    private const val BROADCAST_TTL_MS = 30L * 60L * 1000L
+
+    suspend fun fetchBroadcastConfig(
+        context: Context,
+        forceRefresh: Boolean = false
+    ): BroadcastNotificationConfig = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && lastBroadcastFetchMs > 0L && (now - lastBroadcastFetchMs) in 0L until BROADCAST_TTL_MS) {
+            return@withContext _broadcastConfig.value
+        }
         val db = FirebaseCommunityClient.getFirestore(context) ?: return@withContext _broadcastConfig.value
         runCatching {
             val doc = db.collection(COLLECTION_APP_CONFIG)
                 .document(DOC_BROADCAST)
                 .get()
                 .awaitRemoteResult()
-            if (!doc.exists()) {
+            val cfg = if (!doc.exists()) {
                 BroadcastNotificationConfig()
             } else {
-                val cfg = BroadcastNotificationConfig(
+                BroadcastNotificationConfig(
                     broadcastId = cleanSingleLine(doc.getString("broadcastId").orEmpty(), 64).ifBlank { "broadcast_init" },
                     enabled = doc.getBoolean("enabled") ?: false,
                     title = cleanSingleLine(doc.getString("title").orEmpty(), 100),
@@ -339,9 +351,10 @@ object RemoteControlRepository {
                     publishedAt = doc.getTimestamp("publishedAt")?.toDate()?.time ?: 0L,
                     updatedAt = doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
                 )
-                _broadcastConfig.value = cfg
-                cfg
             }
+            _broadcastConfig.value = cfg
+            lastBroadcastFetchMs = System.currentTimeMillis()
+            cfg
         }.getOrElse { _broadcastConfig.value }
     }
 
@@ -400,6 +413,7 @@ object RemoteControlRepository {
             .awaitRemoteResult()
 
         _broadcastConfig.value = normalized
+        lastBroadcastFetchMs = System.currentTimeMillis()
         normalized
     }
 

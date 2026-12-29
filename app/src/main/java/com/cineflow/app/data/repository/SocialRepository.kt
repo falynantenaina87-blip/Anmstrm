@@ -884,7 +884,7 @@ object SocialRepository {
         val postsSnap = runCatching {
             db.collection("social_posts")
                 .whereIn("postType", SocialPostType.ALL_WIRE_VALUES)
-                .limit(100)
+                .limit(50)
                 .get()
                 .awaitSocialResult()
         }.getOrNull()
@@ -907,8 +907,7 @@ object SocialRepository {
                 }
                 deletedCount += removed
                 runCatching {
-                    val freshPost = postDoc.reference.get().awaitSocialResult()
-                    val currentCount = (freshPost.getLong("commentCount") ?: 0L).toInt()
+                    val currentCount = (postDoc.getLong("commentCount") ?: 0L).toInt()
                     val nextCount = (currentCount - removed).coerceAtLeast(0)
                     postDoc.reference.update(
                         mapOf(

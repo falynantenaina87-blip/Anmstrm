@@ -794,7 +794,8 @@ service cloud.firestore {
           'popular',
           'newest',
           'updatedByVisitorId',
-          'updatedAt'
+          'updatedAt',
+          'schemaVersion'
         ]) &&
         data.cacheId == 'home_spotlight' &&
         data.popular is list && data.popular.size() <= 20 &&
@@ -802,7 +803,8 @@ service cloud.firestore {
         data.newest is list && data.newest.size() <= 20 &&
         (data.newest.size() == 0 || isValidSpotlightCardMap(data.newest[0])) &&
         isValidVisitorId(data.updatedByVisitorId) &&
-        data.updatedAt == request.time;
+        data.updatedAt == request.time &&
+        (!('schemaVersion' in data.keys()) || (data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100));
     }
 
     function isValidEpisodeMetaMap(item) {
@@ -843,7 +845,8 @@ service cloud.firestore {
           'episodeCount',
           'episodes',
           'updatedByVisitorId',
-          'updatedAt'
+          'updatedAt',
+          'schemaVersion'
         ]) &&
         isValidId(data.workId) &&
         data.canonicalWorkId is string && data.canonicalWorkId.size() >= 1 && data.canonicalWorkId.size() <= 160 &&
@@ -855,7 +858,8 @@ service cloud.firestore {
         data.episodes is list && data.episodes.size() <= 2500 &&
         (data.episodes.size() == 0 || isValidEpisodeMetaMap(data.episodes[0])) &&
         isValidVisitorId(data.updatedByVisitorId) &&
-        data.updatedAt == request.time;
+        data.updatedAt == request.time &&
+        (!('schemaVersion' in data.keys()) || (data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100));
     }
 
     function isValidDayKey(dayKey) {

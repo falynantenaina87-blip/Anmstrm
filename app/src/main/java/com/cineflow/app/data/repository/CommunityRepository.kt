@@ -285,6 +285,7 @@ object CommunityRepository {
                 return@callbackFlow
             }
 
+            val deletedExpiredIds = mutableSetOf<String>()
             val registration = db.collection("visitors")
                 .document(visitorId)
                 .collection("notifications")
@@ -297,7 +298,9 @@ object CommunityRepository {
                         val createdAt = doc.getMillis("createdAt", nowMs)
                         val rawExpiry = doc.getNullableMillis("expiresAt")
                         if (!isNotExpired(createdAt, rawExpiry, nowMs)) {
-                            doc.reference.delete()
+                            if (deletedExpiredIds.add(doc.id)) {
+                                doc.reference.delete()
+                            }
                             return@mapNotNull null
                         }
                         VisitorNotification(

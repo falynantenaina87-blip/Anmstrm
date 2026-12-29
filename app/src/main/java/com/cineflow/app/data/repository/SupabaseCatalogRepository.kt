@@ -1704,6 +1704,26 @@ class SupabaseCatalogRepository {
         val db = runCatching { AppDatabase.getDatabase(context) }.getOrNull()
         val hasFirestore = FirebaseCommunityClient.isConfigured(context)
         val updated = ConcurrentHashMap<String, GroupedWork>()
+        val missPrefs = context.applicationContext.getSharedPreferences("poster_miss_cache", Context.MODE_PRIVATE)
+        val nowMs = System.currentTimeMillis()
+        val missTtlMs = 24L * 60L * 60L * 1000L
+        val knownMisses = ConcurrentHashMap<String, Long>()
+        runCatching {
+            val raw = missPrefs.getString("entries", "").orEmpty()
+            if (raw.isNotBlank()) {
+                raw.split(";").forEach { token ->
+                    val sep = token.lastIndexOf(':')
+                    if (sep > 0) {
+                        val id = token.substring(0, sep)
+                        val ts = token.substring(sep + 1).toLongOrNull() ?: 0L
+                        if ((nowMs - ts) in 0L until missTtlMs) {
+                            knownMisses[id] = ts
+                        }
+                    }
+                }
+            }
+        }
+        val missCacheDirty = java.util.concurrent.atomic.AtomicBoolean(false)
 
         coroutineScope {
             candidates.map { work ->
@@ -1727,10 +1747,18 @@ class SupabaseCatalogRepository {
                     }
 
                     if (!hasFirestore) return@async
+                    val missTs = knownMisses[work.id]
+                    if (missTs != null && (nowMs - missTs) in 0L until missTtlMs) {
+                        return@async
+                    }
                     val fsEntry = runCatching {
                         CommunityRepository.fetchAnimePoster(context, work.id)
-                    }.getOrNull() ?: return@async
-                    if (fsEntry.posterUrl.isBlank()) return@async
+                    }.getOrNull()
+                    if (fsEntry == null || fsEntry.posterUrl.isBlank()) {
+                        knownMisses[work.id] = nowMs
+                        missCacheDirty.set(true)
+                        return@async
+                    }
 
                     val meta = EnrichedMetadata(
                         posterUrl = fsEntry.posterUrl,
@@ -1757,6 +1785,15 @@ class SupabaseCatalogRepository {
                     updated[work.id] = applyEnrichedMetadata(work, meta)
                 }
             }.forEach { it.await() }
+        }
+        if (missCacheDirty.get()) {
+            runCatching {
+                val serialized = knownMisses.entries
+                    .sortedByDescending { it.value }
+                    .take(400)
+                    .joinToString(";") { "${it.key}:${it.value}" }
+                missPrefs.edit().putString("entries", serialized).apply()
+            }
         }
         updated.toMap()
     }
